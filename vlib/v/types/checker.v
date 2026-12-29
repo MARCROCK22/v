@@ -10986,7 +10986,9 @@ fn (mut tc TypeChecker) annotate_node(id flat.NodeId) {
 							tc.annotate_expected_expr(rhs_id, typ)
 						} else {
 							raw_type := tc.resolve_type(rhs_id)
-							typ = tc.mut_param_expr_base(rhs_id, raw_type) or { raw_type }
+							typ = tc.mut_param_expr_base(rhs_id, raw_type) or {
+								tc.dumped_value_type(rhs_id, raw_type)
+							}
 							// The condition of `if x := opt {` binds the value it unwraps,
 							// as in check_if_guard.
 							parent_id := tc.direct_parent_id(current_id)
@@ -11789,8 +11791,10 @@ fn (mut tc TypeChecker) annotate_for_in(_id flat.NodeId, node flat.Node) {
 		yields_ref := node.op == .amp || source_yields_ref
 		if array_elem := for_in_array_element(clean) {
 			tc.insert_for_in_bindings(key_id, val_id, builtin_int_type, for_in_ref_binding_type(array_elem, yields_ref), node.op == .amp, source_yields_ref)
+			tc.mark_reference_element(&node, array_elem)
 		} else if clean is Map {
 			tc.insert_for_in_bindings(key_id, val_id, clean.key_type, for_in_ref_binding_type(clean.value_type, yields_ref), node.op == .amp, source_yields_ref)
+			tc.mark_reference_element(&node, clean.value_type)
 		} else if clean is String {
 			tc.insert_for_in_bindings(key_id, val_id, builtin_int_type, builtin_u8_type, false, false)
 		} else if elem_type := tc.iterator_for_in_elem_type(clean) {
@@ -12151,6 +12155,24 @@ fn (mut tc TypeChecker) insert_mut_loop_var_with_source(id flat.NodeId, typ Type
 		tc.fn_context.mut_param_base_types[v.value] = typ.base_type
 	} else {
 		tc.fn_context.mut_param_base_types.delete(v.value)
+	}
+}
+
+// mark_reference_element records that the element which the `for mut` variable of `node` holds,
+// with type `elem_type`, is itself a reference.
+fn (mut tc TypeChecker) mark_reference_element(node &flat.Node, elem_type &Type) {
+	if node.op != .amp || unalias_type(elem_type) !is Pointer {
+		return
+	}
+	val_id := tc.a.child(node, 1)
+	binding := tc.binding_ident(if int(val_id) >= 0 { val_id } else { tc.a.child(node, 0) }) or {
+		return
+	}
+	owner := tc.fn_context.mut_local_owners[binding.value] or { return }
+	tc.prepare_mut_local_owner_write()
+	tc.fn_context.mut_local_owners[binding.value] = ScopeBindingOwner{
+		...owner
+		is_reference_element: true
 	}
 }
 
@@ -24312,6 +24334,7 @@ fn (mut tc TypeChecker) check_comptime_static_body(id flat.NodeId, var_name stri
 		val_id := tc.a.child(&node, 1)
 		mut key_type := unknown_type('runtime loop variable in static comptime body')
 		mut value_type := key_type
+		mut elem_type := Type(Unknown{})
 		// Metadata collections such as field.attrs have a known element type even
 		// before the enclosing reflection loop is unrolled against a concrete type.
 		if container_type := tc.comptime_static_metadata_expr_type(tc.a.child(&node, 2), var_name, loop_kind) {
@@ -24326,7 +24349,6 @@ fn (mut tc TypeChecker) check_comptime_static_body(id flat.NodeId, var_name stri
 			// `for v in obj.$(field.name)` iterates the reflected field itself; when
 			// every field the loop can reach has the same type, so do its bindings.
 			has_val := int(val_id) >= 0
-			mut elem_type := Type(Unknown{})
 			mut index_type := Type(int_)
 			clean := unalias_type(unwrap_pointer(container_type))
 			if clean is Array {
@@ -24351,6 +24373,7 @@ fn (mut tc TypeChecker) check_comptime_static_body(id flat.NodeId, var_name stri
 			} else {
 				tc.insert_mut_loop_var(key_id, key_type)
 			}
+			tc.mark_reference_element(&node, elem_type)
 		} else {
 			tc.insert_loop_var(key_id, key_type)
 			tc.insert_loop_var(val_id, value_type)
