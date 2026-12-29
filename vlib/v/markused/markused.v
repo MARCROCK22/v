@@ -1953,6 +1953,7 @@ fn mark_used_with_test_files(a &flat.FlatAst, tc &types.TypeChecker, test_files 
 	}
 	if collector.detect_generics && !uses_generics {
 		uses_generics = collector.emitted_type_declarations_use_generics()
+			|| collector.comparison_operators_use_generics()
 	}
 	if trace_markused {
 		eprintln('total_callees:')
@@ -5576,6 +5577,39 @@ fn (c &CallCollector) emitted_type_declarations_use_generics() bool {
 				}
 			}
 			else {}
+		}
+	}
+	return false
+}
+
+// comparison_operators_use_generics reports whether an overloaded `==` or `<` reaches generic code.
+// The lowering also calls these operators where the source does not name them: for `in`, `contains`,
+// `sort` and the comparison of a value that contains the type. It marks them as used itself, but
+// their generic calls need the monomorphization that this pass decides.
+fn (c &CallCollector) comparison_operators_use_generics() bool {
+	mut seen := map[int]bool{}
+	mut pending := []FnDeclInfo{}
+	for name, info in c.fn_decls {
+		if (name.ends_with('.==') || name.ends_with('.<')) && !seen[int(info.node_id)] {
+			seen[int(info.node_id)] = true
+			pending << info
+		}
+	}
+	for pending.len > 0 {
+		info := pending.pop()
+		node := c.a.node(info.node_id)
+		// The use of a concrete type of a generic receiver counts on its own.
+		if node.generic_params().len > 0 || node.value.contains('[') { continue }
+		body := c.collect_body_with_generic_detection(node, info.module, c.imports(info.import_context), true)
+		if body.uses_generics { return true }
+		mut callees := c.tc.direct_dependencies(int(info.node_id))
+		callees << body.calls
+		for callee in callees {
+			callee_info := c.fn_decls[callee] or { continue }
+			if !seen[int(callee_info.node_id)] {
+				seen[int(callee_info.node_id)] = true
+				pending << callee_info
+			}
 		}
 	}
 	return false
