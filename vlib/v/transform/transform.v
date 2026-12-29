@@ -30021,6 +30021,11 @@ fn (mut t Transformer) make_prefix_typed(op Op, expr NodeId, typ u32) NodeId {
 
 // make_ident builds make ident data for transform.
 pub fn (mut t Transformer) make_ident(name string) NodeId {
+	want := os.getenv('V_DBG_IDENT')
+	if want != '' && name.contains(want) {
+		eprintln('DBGI make_ident ${name} fn=${t.cur_fn_name} mod=${t.cur_module} skip=${t.skip_generics} scan=${t.in_monomorphize_scan} clone=${t.cloning_generic_fn_depth}')
+		print_backtrace()
+	}
 	id := t.a.add_val(.ident, name)
 	typ := t.var_type(name)
 	if typ != 0 {

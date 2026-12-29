@@ -1,5 +1,7 @@
 module transform
 
+import os
+
 import v.gen.c.naming { sum_field_name }
 import strings
 import time
@@ -394,7 +396,7 @@ fn (mut t Transformer) monomorphize_pass() []string {
 					decl := decls[decl_key] or { continue }
 					if !t.call_has_source_generic_args(node)
 						&& t.generic_args_contain_alias(args_source_ids, decl.module) {
-						t.set_node_call_type_args(i, args_source_ids)
+						t.record_inferred_call_type_args(i, decl, args_source_ids)
 					}
 					if i !in recorded_call_sites {
 						generic_call_sites << GenericCallSite{
@@ -1152,7 +1154,7 @@ fn (mut t Transformer) collect_generic_call_sites_after_type_refresh(generic_str
 
 		decl := decls[decl_key] or { continue }
 		if !t.call_has_source_generic_args(node) && t.generic_args_contain_alias(args_source_ids, decl.module) {
-			t.set_node_call_type_args(i, args_source_ids)
+			t.record_inferred_call_type_args(i, decl, args_source_ids)
 		}
 		if i !in recorded_call_sites {
 			sites << GenericCallSite{
@@ -6437,7 +6439,7 @@ fn (mut t Transformer) rewrite_generic_call_sites(decls map[string]GenericFnDecl
 
 		decl := decls[decl_key] or { continue }
 		if !t.call_has_source_generic_args(node) && t.generic_args_contain_alias(args_source_ids, decl.module) {
-			t.set_node_call_type_args(i, args_source_ids)
+			t.record_inferred_call_type_args(i, decl, args_source_ids)
 		}
 		concrete_args_source_ids := t.canonical_generic_specialization_args(args_source_ids)
 
@@ -6695,7 +6697,7 @@ fn (mut t Transformer) concrete_generic_call_return_type(id NodeId, node Node) u
 		args:     flat.TypeTextList{ ids: args.clone() }
 	}
 	if !t.call_has_source_generic_args(node) && t.generic_args_contain_alias(args, t.cur_module) {
-		t.set_node_call_type_args(int(id), args)
+		t.record_inferred_call_type_args(int(id), decl, args)
 	}
 	ret_type := t.specialized_fn_return_type_text(decl, args)
 
@@ -6797,7 +6799,7 @@ fn (mut t Transformer) concrete_generic_call_param_types(id NodeId, node Node) ?
 		args:     flat.TypeTextList{ ids: args.clone() }
 	}
 	if !t.call_has_source_generic_args(node) && t.generic_args_contain_alias(args, t.cur_module) {
-		t.set_node_call_type_args(int(id), args)
+		t.record_inferred_call_type_args(int(id), decl, args)
 	}
 	params := t.generic_fn_param_names(decl.node, decl.module)
 	mut result := []types.Type{}
@@ -7062,7 +7064,13 @@ fn (t &Transformer) generic_fn_value_base_may_match(id NodeId, base_id NodeId, b
 
 fn (mut t Transformer) inference_argument_type(child &Node, arg_id NodeId, inference_param_type u32,
 	is_recv_param bool, node Node, call_id NodeId, call_module string) u32 {
-	mut inferred_arg_type := t.generic_call_arg_type_for_inference(arg_id)
+	mut inferred_arg_type := t.checked_alias_of_inferred_type(arg_id, t.generic_call_arg_type_for_inference(arg_id),
+		call_module)
+	if os.getenv('V_DBG') != '' {
+		dn := t.node_value(arg_id)
+		dc := t.tc.expr_type(arg_id) or { types.Type(types.void_) }
+		eprintln('DBGA call=${int(call_id)} arg=${int(arg_id)} ${dn.kind} ${dn.value_text()} callee=${if dn.children_count > 0 { t.first_child_node(dn).value_text() } else { '' }} typ=${source_type_name(dn.typ)} call_args=${dn.call_type_args().map(source_type_name(it))} raw=${source_type_name(t.generic_call_arg_type_for_inference(arg_id))} checked=${source_type_name(dc.source_type_id())} got=${source_type_name(inferred_arg_type)} param=${source_type_name(inference_param_type)} fn=${t.cur_fn_name} scan=${t.in_monomorphize_scan} clone=${t.cloning_generic_fn_depth}')
+	}
 	if !flat.source_type_query(inference_param_type).has(.generic_fn_name) {
 		inferred_arg_type = t.generic_composite_inference_alias_type(inferred_arg_type,
 			call_module)
@@ -7276,6 +7284,9 @@ fn (mut t Transformer) rewrite_generic_plain_call(id NodeId, node Node, decl Gen
 	concrete_args_source_ids := t.canonical_generic_specialization_args(args_ids)
 	spec_value := specialized_generic_fn_value(decl.node.value_text(), concrete_args_source_ids)
 	spec_name := transform_qualified_fn_name(decl.module, spec_value)
+	if os.getenv('V_DBG') != '' {
+		eprintln('DBGW rewrite id=${int(id)} ${decl.key} -> ${spec_name} args=${args_ids.map(source_type_name(it))} fn=${t.cur_fn_name}')
+	}
 	t.record_generic_specialization_args_for_names([spec_name, c_name(spec_name)], concrete_args_source_ids)
 	ret_typ := t.specialized_fn_return_type_text(decl, concrete_args_source_ids)
 
@@ -7635,6 +7646,9 @@ fn (mut t Transformer) rewrite_method_level_generic_call(id NodeId, node Node, d
 	concrete_args_source_ids := t.canonical_generic_specialization_args(args_ids)
 	spec_value := specialized_generic_fn_value(decl.node.value_text(), concrete_args_source_ids)
 	spec_name := transform_qualified_fn_name(decl.module, spec_value)
+	if os.getenv('V_DBG') != '' {
+		eprintln('DBGW rewrite id=${int(id)} ${decl.key} -> ${spec_name} args=${args_ids.map(source_type_name(it))} fn=${t.cur_fn_name}')
+	}
 	t.record_generic_specialization_args_for_names([spec_name, c_name(spec_name)], concrete_args_source_ids)
 	ret_typ := t.specialized_signature_type_text(decl, t.generic_fn_return_type_text(decl), concrete_args_source_ids, t.active_generic_params)
 
@@ -10743,6 +10757,22 @@ fn (mut t Transformer) generic_call_arg_type_for_inference(id NodeId) u32 {
 	return typ
 }
 
+// checked_alias_of_inferred_type returns the type that the checker recorded for an argument, if
+// it differs from the inferred one only by an alias: `h.value` and `h.get()` of a `Holder[Id]`
+// are an `Id`, but the types of lowered nodes have the target of the alias.
+fn (mut t Transformer) checked_alias_of_inferred_type(id NodeId, inferred u32, module_name string) u32 {
+	// In a cloned body, the recorded types are those of the template.
+	if inferred == 0 || isnil(t.tc) || t.cloning_generic_fn_depth > 0 { return inferred }
+	checked := t.tc.expr_type(id) or { return inferred }
+	checked_id := checked.source_type_id()
+	if checked_id == inferred || !generic_inference_arg_type_usable(checked_id)
+		|| !t.generic_type_text_contains_alias(checked_id, module_name)
+		|| t.normalize_type_alias(checked_id) != t.normalize_type_alias(inferred) {
+		return inferred
+	}
+	return t.generic_inference_argument_type(checked_id, t.node_module_or(int(id), t.cur_module))
+}
+
 fn generic_inference_arg_type_usable(typ_id u32) bool {
 	clean_id := transform_trimmed_type_id(typ_id)
 	return decl_type_is_usable(clean_id) && clean_id != flat.source_type_void
@@ -12170,7 +12200,10 @@ fn (mut t Transformer) clone_generic_node_from(node Node, args_ids []u32, is_roo
 			} else {
 				u32(0)
 			}
-			mut rhs_typ := (if rhs_raw_typ != 0 {
+			mut rhs_typ := (if rhs_node.kind == .fn_literal {
+				// The annotation of a function literal is its return type.
+				t.fn_literal_type_text(rhs_node)
+			} else if rhs_raw_typ != 0 {
 				rhs_raw_typ
 			} else if decl_type_is_usable(rhs_node.typ)
 				&& !t.generic_arg_is_unresolved(rhs_node.typ) {
@@ -13980,6 +14013,39 @@ fn (t &Transformer) generic_decl_is_receiver_method(node Node) bool {
 	method_name := generic_fn_decl_base_value(node.value_text())
 	return t.receiver_param_matches_method_name(t.normalize_type_alias(first_type), method_name)
 		|| t.receiver_param_matches_method_name(first_type, method_name)
+}
+
+// record_inferred_call_type_args stores the inferred arguments of a call on its node, as if the
+// source had spelled them. `args` has the order of a specialization, where the method's own
+// parameters come before those of its receiver, while an explicit list is read as `[U]` or as
+// `[T, U]`. So keep only the method's own ones: the receiver value supplies the others.
+fn (mut t Transformer) record_inferred_call_type_args(idx int, decl GenericFnDecl, args []u32) {
+	if os.getenv('V_DBG') != '' {
+		eprintln('DBGR record call=${idx} ${decl.key} args=${args.map(source_type_name(it))}')
+	}
+	if !t.generic_decl_is_receiver_method(decl.node) {
+		t.set_node_call_type_args(idx, args)
+		return
+	}
+	param_names := t.generic_fn_param_names(decl.node, decl.module)
+	receiver_params := t.generic_receiver_param_names(decl)
+	mut own_args := []u32{cap: args.len}
+	if param_names.len == args.len {
+		for i, name in param_names {
+			if name !in receiver_params {
+				own_args << args[i]
+			}
+		}
+	}
+	if own_args.len == 0 {
+		t.set_node_call_type_args(idx, args)
+		return
+	}
+	// The list exists to keep an alias that a later pass can not infer again. When only the
+	// receiver has one, there is nothing to keep, and that pass may know the types better.
+	if t.generic_args_contain_alias(own_args, decl.module) {
+		t.set_node_call_type_args(idx, own_args)
+	}
 }
 
 fn (mut t Transformer) generic_decl_has_method_level_params(decl GenericFnDecl) bool {

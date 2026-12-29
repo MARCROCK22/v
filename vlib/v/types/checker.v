@@ -13015,6 +13015,11 @@ pub fn (mut tc TypeChecker) remember_method_value_call(id flat.NodeId, name stri
 
 // remember_resolved_call supports remember resolved call handling for TypeChecker.
 fn (mut tc TypeChecker) remember_resolved_call(id flat.NodeId, name string) {
+	want := os.getenv('V_DBG_IDENT')
+	if want != '' && name.contains(want) {
+		eprintln('DBGI remember_resolved_call ${int(id)} ${name}')
+		print_backtrace()
+	}
 	idx := int(id)
 	if idx < 0 {
 		return
