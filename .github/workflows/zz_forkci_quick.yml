@@ -1,0 +1,50 @@
+# One job for quick iterations on one patch of this fork: builds the patched compiler, then compares it
+# with the base one on the changed tests and on small programs. Never part of a pull request.
+name: forkci-quick
+run-name: "quick ${{ github.ref_name }}"
+on:
+  push:
+    branches: ['q/**']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: quick-${{ github.ref }}
+  cancel-in-progress: true
+defaults:
+  run:
+    shell: bash
+jobs:
+  quick:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    env: { GH_TOKEN: '${{ github.token }}' }
+    steps:
+      - run: git config --global core.autocrlf false && git config --global core.eol lf
+      - uses: actions/checkout@v7
+        with: { persist-credentials: false, path: new }
+      - uses: actions/checkout@v7
+        with: { persist-credentials: false, path: base, ref: '8b5595c7eeecc1e94fedbda81ae32bc64e9a4a28' }
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: cd new; .\.github\workflows\setup_windows_tool_cache.ps1
+      - run: gh run download 52624607664 -R "$GITHUB_REPOSITORY" -n "base-windows-2025" -D dl && tar -xf dl/base.tar -C base
+      - name: Build the patched compiler
+        run: bash new/.forkci/forkci.sh build_new
+      - name: Programs, with both compilers
+        if: '!cancelled()'
+        run: bash new/.forkci/forkci.sh probes
+      - name: New and changed tests, with both compilers
+        if: '!cancelled()'
+        run: bash new/.forkci/forkci.sh newtests
+      - name: Formatting
+        if: runner.os == 'Linux' && !cancelled()
+        run: bash new/.forkci/forkci.sh fmt
+      - name: Extra commands
+        if: '!cancelled()'
+        run: bash new/.forkci/forkci.sh extra
+      - if: '!cancelled()'
+        run: mkdir -p result && cat result/summary*.txt > result/REPORT.txt; true
+      - uses: actions/upload-artifact@v7
+        if: '!cancelled()'
+        with: { name: report, path: result, retention-days: 14 }
