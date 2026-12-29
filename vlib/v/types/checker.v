@@ -7044,6 +7044,49 @@ pub fn (tc &TypeChecker) bare_const_key_is_visible_in_module(key string, module_
 	return owner == 'builtin'
 }
 
+// const_key_in_module returns the key of the constant that the bare `name` names in the
+// code of `module_name`: one of that module or of builtin, never one of another module.
+pub fn (tc &TypeChecker) const_key_in_module(name string, module_name string) ?string {
+	if module_name != 'builtin' && !is_main_module_name(module_name) {
+		key := '${module_name}.${name}'
+		if key in tc.const_types { return key }
+	}
+	if key := tc.shadowed_builtin_const_key_in_module(name, module_name) { return key }
+	if name in tc.const_types && tc.bare_const_key_is_visible_in_module(name, module_name) {
+		return name
+	}
+	return none
+}
+
+// const_key_for_ident returns the key of the constant that an identifier names. The module
+// that the identifier was written in decides: a field default, a constant initializer or a
+// generic body can be lowered while another module is current.
+pub fn (tc &TypeChecker) const_key_for_ident(node &flat.Node) ?string {
+	name := node.value
+	if name.contains('.') {
+		if name in tc.const_types { return name }
+		return none
+	}
+	if tc.const_suffix_key_count == tc.const_types.len && name !in tc.const_suffixes
+		&& name !in tc.const_types {
+		return none
+	}
+	return tc.const_key_in_module(name, tc.source_module_at(node.pos) or { tc.cur_module })
+}
+
+// source_module_at returns the module of the code at `pos`, or none for a synthesized
+// position. The code of a template belongs to the file that expands it.
+pub fn (tc &TypeChecker) source_module_at(pos token.Pos) ?string {
+	if !pos.is_valid() { return none }
+	mut file_id := int(pos.id)
+	for _ in 0 .. 8 {
+		call_site := tc.a.template_call_sites[file_id] or { break }
+		file_id = int(call_site.id)
+	}
+	file := tc.a.source_files[file_id] or { return none }
+	return tc.file_modules[file.name] or { 'main' }
+}
+
 // main_const_key returns the bare key of a const of `main` that a later stage names `main.name`.
 fn (tc &TypeChecker) main_const_key(name string) ?string {
 	if !name.starts_with('main.') || name in tc.const_types { return none }

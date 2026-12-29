@@ -37,12 +37,7 @@ fn (t &Transformer) collection_const_expr_for_ident(id NodeId) ?NodeId {
 	node := t.node_value(id)
 	if node.kind != .ident || node.value.len == 0 { return none }
 	if _ := t.local_binding_before(node.value, id) { return none }
-	if qualifies_names(t.cur_module) {
-		if expr_id := t.const_expr_for_name('${t.cur_module}.${node.value}') {
-			return expr_id
-		}
-	}
-	return t.const_expr_for_name(node.value)
+	return t.const_expr_for_ident(node)
 }
 
 // returned_const_map recognizes direct reads of a constant map, including a
