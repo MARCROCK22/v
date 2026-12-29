@@ -6765,6 +6765,20 @@ fn (mut t Transformer) raw_generic_call_return_type(id NodeId, node Node) u32 {
 	return ret_type
 }
 
+// A mutable capture is read through a synthetic storage pointer. Keep the
+// method's inferred arguments before lowering replaces the value with that
+// pointer, since the later specialization scan no longer has the local scope.
+fn (t &Transformer) generic_method_has_storage_arg(node Node) bool {
+	if t.pointer_value_rvalues.len == 0 || !t.call_is_selector_form(node) { return false }
+	for i in 1 .. node.children_count {
+		arg := t.node_value(t.unwrap_parens(t.child(node, i)))
+		if arg.kind == .ident && !arg.is_mut && t.pointer_value_rvalues[arg.value] {
+			return true
+		}
+	}
+	return false
+}
+
 fn (mut t Transformer) concrete_generic_call_param_types(id NodeId, node Node) ?[]types.Type {
 	if t.skip_generics || !is_call(node) || isnil(t.tc) {
 		return none
@@ -6796,7 +6810,8 @@ fn (mut t Transformer) concrete_generic_call_param_types(id NodeId, node Node) ?
 		decl_key: decl_key
 		args:     flat.TypeTextList{ ids: args.clone() }
 	}
-	if !t.call_has_source_generic_args(node) && t.generic_args_contain_alias(args, t.cur_module) {
+	if !t.call_has_source_generic_args(node)
+		&& (t.generic_args_contain_alias(args, t.cur_module) || t.generic_method_has_storage_arg(node)) {
 		t.set_node_call_type_args(int(id), args)
 	}
 	params := t.generic_fn_param_names(decl.node, decl.module)
@@ -10460,8 +10475,11 @@ fn (t &Transformer) generic_arg_expr_type(id NodeId) u32 {
 				if right_type != 0 { return right_type }
 			}
 		}
-		.prefix, .paren {
+		.prefix {
 			if node.children_count > 0 { return t.first_child_type(node) }
+		}
+		.paren, .dump_expr {
+			if node.children_count > 0 { return t.generic_arg_expr_type(t.first_child(node)) }
 		}
 		.index {
 			typ_type := t.node_type(id)
@@ -10525,9 +10543,23 @@ fn (t &Transformer) generic_qualified_alias_name(name_id u32, module_name string
 
 fn (mut t Transformer) generic_call_arg_type_for_inference(id NodeId) u32 {
 	node := t.checked_node(id) or { return 0 }
+	// The checker records a captured value's source type on the identifier.
+	// Looking up the enclosing parentheses instead can expose its storage.
+	if node.kind == .paren && node.children_count == 1 && t.pointer_value_rvalues.len > 0 {
+		inner_id := t.unwrap_parens(id)
+		inner := t.node_value(inner_id)
+		if inner.kind == .ident && t.pointer_value_rvalues[inner.value] {
+			return t.generic_call_arg_type_for_inference(inner_id)
+		}
+	}
 	if view_type := mut_optional_arg_view_type(node) {
 		// The `&?&T` built for a `mut a ?T` parameter: `T` is the payload's type.
 		return view_type
+	}
+	if node.kind in [.paren, .dump_expr] && node.children_count == 1 {
+		// Transparent wrappers have the type of their operand. Their own type is read from
+		// the operand's binding, which can be the pointer that stores a mutable variable.
+		return t.generic_call_arg_type_for_inference(t.first_child(node))
 	}
 	if t.scans_parsed_tree && t.cloning_generic_fn_depth == 0 && !isnil(t.tc) {
 		// A tree that was not lowered still has `s` here, where a build has the
@@ -10689,7 +10721,7 @@ fn (mut t Transformer) generic_call_arg_type_for_inference(id NodeId) u32 {
 		var_typ := t.var_type(node.value_text())
 
 		raw_var_typ := t.raw_var_type(node.value_text())
-		scoped_var_typ := (if raw_var_typ != 0 {
+		scoped_var_typ := t.pointer_storage_read_type(node.value_text(), if raw_var_typ != 0 {
 			raw_var_typ
 		} else {
 			var_typ
@@ -10706,7 +10738,7 @@ fn (mut t Transformer) generic_call_arg_type_for_inference(id NodeId) u32 {
 				if fn_name_id := fn_value_type_name_from_type(checked) {
 					return t.normalize_type_alias(fn_name_id)
 				}
-				checked_id := checked.source_type_id()
+				checked_id := t.pointer_storage_read_type(node.value_text(), checked.source_type_id())
 				if generic_inference_arg_type_usable(checked_id)
 					&& !t.generic_arg_is_unresolved(t.normalize_type_alias(checked_id)) {
 					return t.generic_inference_argument_type(checked_id, t.node_module_or(int(id),
@@ -10741,6 +10773,20 @@ fn (mut t Transformer) generic_call_arg_type_for_inference(id NodeId) u32 {
 		typ = t.generic_arg_expr_type(id)
 	}
 	return typ
+}
+
+// pointer_storage_read_type returns the type that the local `name` reads as when `typ` is the
+// pointer that stores it: a `for mut` binding, a mutable capture, a local moved to the heap or
+// a `mut` interface parameter is a `&T`, but its value is a `T`. Other types, also a `&T` held
+// in such storage, are returned as they are.
+fn (t &Transformer) pointer_storage_read_type(name string, typ u32) u32 {
+	if !is_pointer_type(typ) { return typ }
+	if !t.pointer_value_rvalues[name] && !t.fixed_array_value_rvalues[name]
+		&& !(t.mut_param_values[name] && t.is_interface_type(raw_base(typ))) {
+		return typ
+	}
+	if t.normalize_type_alias(typ) != t.normalize_type_alias(t.var_type(name)) { return typ }
+	return raw_base(typ)
 }
 
 fn generic_inference_arg_type_usable(typ_id u32) bool {
@@ -12592,7 +12638,6 @@ fn (mut t Transformer) seed_cloned_generic_for_in_bindings(node Node, key_id Nod
 		}
 	}
 	if elem == 0 { return }
-	if indexed && node.op == .amp { elem = pointer_to(elem) }
 	t.annotate(item_id, elem)
 	t.set_var_type(t.node_value(item_id).value, elem)
 }
