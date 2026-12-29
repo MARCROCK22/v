@@ -1,0 +1,4 @@
+doc/docs.md
+vlib/v/skills/v-lang/SKILL.md
+vlib/v/tests/generics/nested_generic_plain_arg_test.v
+vlib/v/transform/monomorphize.v
