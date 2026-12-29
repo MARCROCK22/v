@@ -1,0 +1,1 @@
+"$V" $F -o a.exe . && ./a.exe >/dev/null && echo "// changed" >> main.v && "$V" $F -o b.exe . && ./b.exe
