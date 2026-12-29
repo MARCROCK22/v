@@ -1,0 +1,2 @@
+vlib/v/tests/generics/generic_method_mut_capture_test.v
+vlib/v/transform/monomorphize.v
