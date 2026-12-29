@@ -1,0 +1,6 @@
+BASE_SHA=8b5595c7eeecc1e94fedbda81ae32bc64e9a4a28
+FLAGS='default|-cc gcc|-no-parallel'
+SUITE_LINUX='vlib/builtin'
+SUITE_WINDOWS='vlib/builtin'
+SHARDS_LINUX=1
+SHARDS_WINDOWS=1
