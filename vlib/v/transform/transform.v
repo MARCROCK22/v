@@ -32419,7 +32419,13 @@ fn (t &Transformer) resolve_interface_pattern(pattern_id u32, subject_type_id u3
 			}
 		} else if t.tc.named_type_implements_interface(candidate_source_id_3, iface) {
 			// Use the canonical type ID registered for interface implementations.
-			return t.tc.parse_resolution_type_in_file(candidate_source_id_3, t.cur_file).source_type_id()
+			resolved := t.tc.parse_resolution_type_in_file(candidate_source_id_3, t.cur_file).source_type_id()
+			// Parsing drops the `main.` lock of a pattern, which this module still needs.
+			return if source_type_syntax(candidate_source_id_3).main_fragment() {
+				t.lock_colliding_main_generic_type_text(resolved, t.cur_module)
+			} else {
+				resolved
+			}
 		}
 	}
 	return none

@@ -6173,7 +6173,9 @@ fn (tc &TypeChecker) interface_actual_field(concrete_name_id u32, field_name str
 			candidates << qname_id
 		}
 	}
-	if underlying_name_id != 0 && !flat.source_type_shape(underlying_name_id).has(.dotted) {
+	// A `main.` lock already names the declaration; this module can have a homonym.
+	if underlying_name_id != 0 && !flat.source_type_shape(underlying_name_id).has(.dotted)
+		&& !flat.source_type_query(concrete_name_id).has(.main_prefix) {
 		qname_id := tc.qualify_type_name(underlying_name_id)
 		if qname_id !in candidates {
 			candidates << qname_id
