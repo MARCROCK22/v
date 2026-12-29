@@ -10499,7 +10499,7 @@ fn (mut g FlatGen) gen_call(id flat.NodeId, node &flat.Node) {
 						} else if !receiver_wants_ptr && is_ptr_base {
 							g.write('*')
 						}
-						g.gen_expr(receiver_expr_id)
+						g.gen_receiver_expr(receiver_expr_id)
 						if materialize_receiver {
 							g.write('})[0]')
 						}
@@ -11432,6 +11432,15 @@ fn (mut g FlatGen) gen_stack_value_free_receiver(base_id flat.NodeId, method_nam
 	base_ct := g.tc.c_type(base_type)
 	g.write(g.heap_local_memdup_expr(g.expr_to_string(value_id).trim_space(), base_type, base_ct, false))
 	return true
+}
+
+// gen_receiver_expr generates the receiver of a method call. The type that the context expects is
+// the one of the call's result: in `println(same(x).str())`, `same(x)` is not a `string`.
+fn (mut g FlatGen) gen_receiver_expr(id flat.NodeId) {
+	old_expected := g.expected_expr_type
+	g.expected_expr_type = cgen_void_type
+	g.gen_expr(id)
+	g.expected_expr_type = old_expected
 }
 
 fn (mut g FlatGen) gen_deref_method_receiver(receiver_id flat.NodeId, expected types.Type) bool {
@@ -17737,7 +17746,7 @@ fn (mut g FlatGen) gen_transformed_method_ident_call(id flat.NodeId, node flat.N
 		} else if !receiver_wants_ptr && receiver_is_ptr {
 			g.write('*')
 		}
-		g.gen_expr(receiver_expr_id)
+		g.gen_receiver_expr(receiver_expr_id)
 		if materialize_receiver {
 			g.write('})[0]')
 		}
