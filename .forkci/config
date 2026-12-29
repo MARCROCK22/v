@@ -1,0 +1,5 @@
+BASE_SHA=8b5595c7eeecc1e94fedbda81ae32bc64e9a4a28
+BASE_RUN_CFG=52624607664
+FLAGS='default|-cc gcc|-no-parallel'
+SUITE_LINUX='vlib/v/driver vlib/v/modulecache vlib/v/pref vlib/v/compiler_tests/*module* vlib/v/compiler_tests/*import* vlib/v/compiler_tests/*cache* vlib/v/compiler_tests/*collision* vlib/v/compiler_tests/*same_name*'
+SHARDS_LINUX=2

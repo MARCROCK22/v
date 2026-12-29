@@ -1,0 +1,135 @@
+# Checks one patch of this fork on its own: builds the base compiler and the patched one, compares
+# them on small programs, and runs the test suites. Never part of a pull request.
+name: forkci
+run-name: "forkci ${{ github.ref_name }}"
+on:
+  push:
+    branches: ['ci/**']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: forkci-${{ github.ref }}
+  cancel-in-progress: true
+defaults:
+  run:
+    shell: bash
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      oses: ${{ steps.p.outputs.oses }}
+      suites: ${{ steps.p.outputs.suites }}
+      base: ${{ steps.p.outputs.base }}
+      base_run: ${{ steps.p.outputs.base_run }}
+    steps:
+      - uses: actions/checkout@v7
+        with: { persist-credentials: false, sparse-checkout: .forkci }
+      - id: p
+        run: bash .forkci/forkci.sh plan | tee -a "$GITHUB_OUTPUT"
+
+  build:
+    needs: plan
+    strategy: { fail-fast: false, matrix: { os: '${{ fromJSON(needs.plan.outputs.oses) }}' } }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env: { BASE: '${{ needs.plan.outputs.base }}', BASE_RUN: '${{ needs.plan.outputs.base_run }}', GH_TOKEN: '${{ github.token }}' }
+    steps:
+      - run: git config --global core.autocrlf false && git config --global core.eol lf
+      - uses: actions/checkout@v7
+        with: { persist-credentials: false, path: new }
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: cd new; .\.github\workflows\setup_windows_tool_cache.ps1
+      - name: Base compiler of an earlier run
+        if: needs.plan.outputs.base_run != ''
+        run: gh run download "$BASE_RUN" -R "$GITHUB_REPOSITORY" -n "base-${{ matrix.os }}" -D dl
+      - uses: actions/checkout@v7
+        if: needs.plan.outputs.base_run == ''
+        with: { persist-credentials: false, path: base, ref: '${{ needs.plan.outputs.base }}' }
+      - name: Build the base compiler
+        if: needs.plan.outputs.base_run == ''
+        run: bash new/.forkci/forkci.sh build_base
+      - uses: actions/upload-artifact@v7
+        if: needs.plan.outputs.base_run == ''
+        with: { name: 'base-${{ matrix.os }}', path: dl, retention-days: 30 }
+      - name: Build the patched compiler
+        run: bash new/.forkci/forkci.sh build_new
+      - uses: actions/upload-artifact@v7
+        with: { name: 'new-${{ matrix.os }}', path: up, retention-days: 7 }
+
+  programs:
+    needs: [plan, build]
+    strategy: { fail-fast: false, matrix: { os: '${{ fromJSON(needs.plan.outputs.oses) }}' } }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env: { BASE: '${{ needs.plan.outputs.base }}', BASE_RUN: '${{ needs.plan.outputs.base_run }}', GH_TOKEN: '${{ github.token }}' }
+    steps:
+      - run: git config --global core.autocrlf false && git config --global core.eol lf
+      - uses: actions/checkout@v7
+        with: { persist-credentials: false, path: new }
+      - uses: actions/checkout@v7
+        with: { persist-credentials: false, path: base, ref: '${{ needs.plan.outputs.base }}' }
+      - run: bash new/.forkci/forkci.sh fetch "${{ matrix.os }}" "$GITHUB_RUN_ID"
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: cd new; .\.github\workflows\setup_windows_tool_cache.ps1
+      - name: Formatting
+        if: runner.os == 'Linux' && !cancelled()
+        run: bash new/.forkci/forkci.sh fmt
+      - name: New and changed tests, with both compilers
+        if: '!cancelled()'
+        run: bash new/.forkci/forkci.sh newtests
+      - name: Programs, with both compilers
+        if: '!cancelled()'
+        run: bash new/.forkci/forkci.sh probes
+      - name: The patched compiler builds itself
+        if: '!cancelled()'
+        run: bash new/.forkci/forkci.sh selfbuild
+      - name: Extra commands
+        if: '!cancelled()'
+        run: bash new/.forkci/forkci.sh extra
+      - uses: actions/upload-artifact@v7
+        if: '!cancelled()'
+        with: { name: 'result-programs-${{ matrix.os }}', path: result, retention-days: 14, if-no-files-found: ignore }
+
+  suite:
+    needs: [plan, build]
+    if: needs.plan.outputs.suites != '[]'
+    strategy: { fail-fast: false, matrix: { include: '${{ fromJSON(needs.plan.outputs.suites) }}' } }
+    name: suite ${{ matrix.os }} ${{ matrix.shard }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    env: { BASE: '${{ needs.plan.outputs.base }}', BASE_RUN: '${{ needs.plan.outputs.base_run }}', GH_TOKEN: '${{ github.token }}' }
+    steps:
+      - run: git config --global core.autocrlf false && git config --global core.eol lf
+      - uses: actions/checkout@v7
+        with: { persist-credentials: false, path: new }
+      - run: bash new/.forkci/forkci.sh fetch "${{ matrix.os }}" "$GITHUB_RUN_ID"
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: cd new; .\.github\workflows\setup_windows_tool_cache.ps1
+      - if: runner.os == 'Linux'
+        run: bash new/.forkci/forkci.sh deps
+      - run: bash new/.forkci/forkci.sh suite "${{ matrix.shard }}" "${{ matrix.shards }}"
+      - uses: actions/checkout@v7
+        if: env.SUITE_FAILED == '1' && !cancelled()
+        with: { persist-credentials: false, path: base, ref: '${{ needs.plan.outputs.base }}' }
+      - name: Compare the failures with the base compiler
+        if: env.SUITE_FAILED == '1' && !cancelled()
+        run: bash new/.forkci/forkci.sh classify "${{ matrix.shard }}"
+      - uses: actions/upload-artifact@v7
+        if: '!cancelled()'
+        with: { name: 'result-suite-${{ matrix.os }}-${{ matrix.shard }}', path: result, retention-days: 14, if-no-files-found: ignore }
+
+  report:
+    needs: [build, programs, suite]
+    if: '!cancelled()'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v8
+        with: { pattern: result-*, path: all }
+        continue-on-error: true
+      - run: mkdir -p all; cat all/*/summary*.txt 2>/dev/null | tee all/REPORT.txt; { echo '```'; head -c 900000 all/REPORT.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        with: { name: report, path: all, retention-days: 30 }
