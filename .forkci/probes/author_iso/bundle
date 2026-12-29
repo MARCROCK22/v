@@ -1,0 +1,107 @@
+@@@ v.mod
+Module { name: 'iso' }
+@@@ main.v
+module main
+
+import a.sites
+
+fn main() {
+	println(sites.own_sizes())
+}
+@@@ a/other/other.v
+module other
+
+struct Server {}
+
+const server = Server{}
+
+fn (s Server) start() ! {}
+
+pub fn run() ! {
+	server.start()!
+}
+@@@ a/generic/generic.v
+@[has_globals]
+module generic
+
+pub const classes = [1, 2]
+
+pub enum Color {
+	red
+	green
+}
+
+pub struct Box {
+pub mut:
+	size int
+}
+
+pub fn Box.new(size int) Box {
+	return Box{
+		size: size
+	}
+}
+
+pub fn make(size int) Box {
+	return Box{
+		size: size
+	}
+}
+
+pub __global counter = 10
+@@@ a/store/store.v
+@[has_globals]
+module store
+
+pub const items = ['a', 'b', 'c']
+
+pub fn total() int {
+	return items.len
+}
+
+pub __global hits = 1
+@@@ a/sites/names.v
+@[has_globals]
+module sites
+
+// These share the names of the modules that sites.v imports. This file imports none
+// of them, so here the names are the ones of the module.
+struct Info {
+	size int
+}
+
+const server = Info{
+	size: 20
+}
+
+__global store = Info{
+	size: 30
+}
+
+fn generic() Info {
+	return Info{
+		size: 10
+	}
+}
+
+pub fn own_sizes() []int {
+	f := generic
+	return [generic().size, f().size, server.size, store.size]
+}
+@@@ a/sites/sites.v
+module sites
+
+import a.generic
+
+pub fn uses() int {
+	return generic.make(4).size
+}
+@@@ a/server/server.v
+@[has_globals]
+module server
+
+pub fn start() !int {
+	return 3
+}
+
+pub __global starts = 7

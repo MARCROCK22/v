@@ -1,0 +1,90 @@
+@@@ clash/v.mod
+Module { name: 'repro' }
+@@@ clash/a/shape/shape.v
+@[has_globals]
+module shape
+pub const size = 5
+pub const sides = [3, 4]
+pub fn make(n int) int { return n }
+pub fn id[T](x T) T { return x }
+pub struct P { pub mut: x int }
+pub fn P.new(x int) P { return P{x: x} }
+pub fn (p P) twice() int { return p.x * 2 }
+pub __global counter = 10
+pub __global cfg = 10
+@@@ clash/a/sites/sites.v
+module sites
+
+import a.shape
+
+pub fn run() { println(gen(1))
+ println(gen('s')) }
+@@@ clash/a/sites/names.v
+module sites
+
+struct Info {
+mut:
+	size int = 77
+	sides []int = [70, 71, 72]
+	tab map[string]int = {'q': 1}
+	cb fn (int) int = plus
+}
+fn plus(n int) int { return n + 100 }
+fn (i Info) make(n int) int { return 1000 + n }
+fn (i Info) again() Info { return i }
+fn shape() Info { return Info{} }
+fn gen[T](v T) string { f := shape
+ return '${v} ${shape().size} ${f().size}' }
+@@@ clash/main.v
+module main
+
+import a.sites
+
+fn main() {
+	sites.run()
+}
+@@@ ctl/v.mod
+Module { name: 'repro' }
+@@@ ctl/a/shape/shape.v
+@[has_globals]
+module shape
+pub const size = 5
+pub const sides = [3, 4]
+pub fn make(n int) int { return n }
+pub fn id[T](x T) T { return x }
+pub struct P { pub mut: x int }
+pub fn P.new(x int) P { return P{x: x} }
+pub fn (p P) twice() int { return p.x * 2 }
+pub __global counter = 10
+pub __global cfg = 10
+@@@ ctl/a/sites/sites.v
+module sites
+
+import a.shape
+
+pub fn run() { println(gen(1))
+ println(gen('s')) }
+@@@ ctl/a/sites/names.v
+module sites
+
+struct Info {
+mut:
+	size int = 77
+	sides []int = [70, 71, 72]
+	tab map[string]int = {'q': 1}
+	cb fn (int) int = plus
+}
+fn plus(n int) int { return n + 100 }
+fn (i Info) make(n int) int { return 1000 + n }
+fn (i Info) again() Info { return i }
+fn shapx() Info { return Info{} }
+fn gen[T](v T) string { f := shapx
+ return '${v} ${shapx().size} ${f().size}' }
+@@@ ctl/main.v
+module main
+
+import a.sites
+
+fn main() {
+	sites.run()
+}

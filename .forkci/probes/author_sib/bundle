@@ -1,0 +1,326 @@
+@@@ clash/v.mod
+Module { name: 'sib' }
+@@@ clash/main.v
+module main
+
+import a.sites
+
+fn main() {
+	println(sites.arg())
+	println(sites.len_of())
+	println(sites.index())
+	println(sites.scalar())
+	println(sites.call())
+	println(sites.method())
+	println(sites.struct_init())
+	println(sites.enum_value())
+	println(sites.static_call())
+	println(sites.generic_call())
+	println(sites.fn_value())
+	println(sites.cast())
+	println(sites.loop())
+	println(sites.interp())
+	println(sites.closure())
+	println(sites.result_field())
+	println(sites.own_value())
+}
+@@@ clash/a/gadget/gadget.v
+module gadget
+
+pub const classes = [1, 2]
+pub const answer = 42
+
+pub enum Color {
+	red
+	green
+}
+
+pub struct Box {
+pub:
+	x int
+}
+
+pub fn (b Box) twice() int {
+	return b.x * 2
+}
+
+pub fn make(x int) Box {
+	return Box{
+		x: x
+	}
+}
+
+pub fn Box.new(x int) Box {
+	return Box{
+		x: x
+	}
+}
+
+pub fn id[T](x T) T {
+	return x
+}
+
+pub type Num = int
+@@@ clash/a/sites/more.v
+module sites
+
+struct Res {
+	x int
+}
+
+fn gadget() Res {
+	return Res{
+		x: 11
+	}
+}
+
+pub fn result_field() int {
+	return gadget().x
+}
+
+pub fn own_value() int {
+	f := gadget
+	return f().x
+}
+@@@ clash/a/sites/sites.v
+module sites
+
+import a.gadget
+
+pub fn arg() int {
+	return count(gadget.classes)
+}
+
+pub fn len_of() int {
+	return gadget.classes.len
+}
+
+pub fn index() int {
+	return gadget.classes[1]
+}
+
+pub fn scalar() int {
+	return gadget.answer
+}
+
+pub fn call() int {
+	return gadget.make(3).x
+}
+
+pub fn method() int {
+	return gadget.make(3).twice()
+}
+
+pub fn struct_init() int {
+	b := gadget.Box{
+		x: 5
+	}
+	return b.x
+}
+
+pub fn enum_value() gadget.Color {
+	return gadget.Color.green
+}
+
+pub fn static_call() int {
+	return gadget.Box.new(6).x
+}
+
+pub fn generic_call() int {
+	return gadget.id[int](7) + gadget.id(1)
+}
+
+pub fn fn_value() int {
+	f := gadget.make
+	return f(4).x
+}
+
+pub fn cast() int {
+	return int(gadget.Num(9))
+}
+
+pub fn loop() int {
+	mut s := 0
+	for c in gadget.classes {
+		s += c
+	}
+	return s
+}
+
+pub fn interp() string {
+	return '${gadget.answer} ${gadget.classes}'
+}
+
+pub fn closure() int {
+	f := fn () int {
+		return gadget.answer + gadget.classes[0]
+	}
+	return f()
+}
+
+fn count(a []int) int {
+	return a.len
+}
+@@@ ctl/v.mod
+Module { name: 'sib' }
+@@@ ctl/main.v
+module main
+
+import a.sites
+
+fn main() {
+	println(sites.arg())
+	println(sites.len_of())
+	println(sites.index())
+	println(sites.scalar())
+	println(sites.call())
+	println(sites.method())
+	println(sites.struct_init())
+	println(sites.enum_value())
+	println(sites.static_call())
+	println(sites.generic_call())
+	println(sites.fn_value())
+	println(sites.cast())
+	println(sites.loop())
+	println(sites.interp())
+	println(sites.closure())
+	println(sites.result_field())
+	println(sites.own_value())
+}
+@@@ ctl/a/gadget/gadget.v
+module gadget
+
+pub const classes = [1, 2]
+pub const answer = 42
+
+pub enum Color {
+	red
+	green
+}
+
+pub struct Box {
+pub:
+	x int
+}
+
+pub fn (b Box) twice() int {
+	return b.x * 2
+}
+
+pub fn make(x int) Box {
+	return Box{
+		x: x
+	}
+}
+
+pub fn Box.new(x int) Box {
+	return Box{
+		x: x
+	}
+}
+
+pub fn id[T](x T) T {
+	return x
+}
+
+pub type Num = int
+@@@ ctl/a/sites/more.v
+module sites
+
+struct Res {
+	x int
+}
+
+fn twinx() Res {
+	return Res{
+		x: 11
+	}
+}
+
+pub fn result_field() int {
+	return twinx().x
+}
+
+pub fn own_value() int {
+	f := twinx
+	return f().x
+}
+@@@ ctl/a/sites/sites.v
+module sites
+
+import a.gadget
+
+pub fn arg() int {
+	return count(gadget.classes)
+}
+
+pub fn len_of() int {
+	return gadget.classes.len
+}
+
+pub fn index() int {
+	return gadget.classes[1]
+}
+
+pub fn scalar() int {
+	return gadget.answer
+}
+
+pub fn call() int {
+	return gadget.make(3).x
+}
+
+pub fn method() int {
+	return gadget.make(3).twice()
+}
+
+pub fn struct_init() int {
+	b := gadget.Box{
+		x: 5
+	}
+	return b.x
+}
+
+pub fn enum_value() gadget.Color {
+	return gadget.Color.green
+}
+
+pub fn static_call() int {
+	return gadget.Box.new(6).x
+}
+
+pub fn generic_call() int {
+	return gadget.id[int](7) + gadget.id(1)
+}
+
+pub fn fn_value() int {
+	f := gadget.make
+	return f(4).x
+}
+
+pub fn cast() int {
+	return int(gadget.Num(9))
+}
+
+pub fn loop() int {
+	mut s := 0
+	for c in gadget.classes {
+		s += c
+	}
+	return s
+}
+
+pub fn interp() string {
+	return '${gadget.answer} ${gadget.classes}'
+}
+
+pub fn closure() int {
+	f := fn () int {
+		return gadget.answer + gadget.classes[0]
+	}
+	return f()
+}
+
+fn count(a []int) int {
+	return a.len
+}

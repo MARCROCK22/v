@@ -1,0 +1,64 @@
+@@@ clash/v.mod
+Module { name: 'm' }
+@@@ clash/main.v
+module main
+
+import a.sites
+
+fn main() {
+	println(sites.f() + u8(sites.o()))
+}
+@@@ clash/a/widget/w.v
+module widget
+
+pub __global counter = 300
+@@@ clash/a/sites/m.v
+module sites
+
+const widget = 5
+
+pub fn o() int {
+	return widget
+}
+@@@ clash/a/sites/s.v
+module sites
+
+import a.widget
+
+pub fn f() u8 {
+	mut s := u8(1)
+	s = widget.counter
+	return s
+}
+@@@ ctl/v.mod
+Module { name: 'm' }
+@@@ ctl/main.v
+module main
+
+import a.sites
+
+fn main() {
+	println(sites.f() + u8(sites.o()))
+}
+@@@ ctl/a/widget/w.v
+module widget
+
+pub __global counter = 300
+@@@ ctl/a/sites/m.v
+module sites
+
+const twinx = 5
+
+pub fn o() int {
+	return twinx
+}
+@@@ ctl/a/sites/s.v
+module sites
+
+import a.widget
+
+pub fn f() u8 {
+	mut s := u8(1)
+	s = widget.counter
+	return s
+}

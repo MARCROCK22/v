@@ -1,0 +1,454 @@
+@@@ clash/v.mod
+Module { name: 'repro' }
+@@@ clash/a/gadget/gadget.v
+module gadget
+
+pub const classes = [1, 2]
+pub const answer = 42
+pub const name = 'gname'
+pub const size = 3
+
+pub enum Color {
+	red
+	green
+}
+
+pub struct Box {
+pub mut:
+	x int
+}
+
+pub fn (b Box) twice() int {
+	return b.x * 2
+}
+
+pub fn (mut b Box) grow() {
+	b.x++
+}
+
+pub fn bump(mut b Box) {
+	b.x += 10
+}
+
+pub fn make(x int) Box {
+	return Box{
+		x: x
+	}
+}
+
+pub fn Box.new(x int) Box {
+	return Box{
+		x: x
+	}
+}
+
+pub fn id[T](x T) T {
+	return x
+}
+
+pub fn maybe(x int) ?int {
+	if x > 0 {
+		return x
+	}
+	return none
+}
+
+pub type Num = int
+
+pub const origin = Box{
+	x: 77
+}
+
+pub __global counter = 10
+pub __global gbox = Box{x: 5}
+pub __global garr = [1, 2, 3]
+pub __global gmap = {'a': 1}
+@@@ clash/a/sites/sites.v
+module sites
+
+import a.gadget as gen_al
+
+const from_const = gen_al.answer + 1
+
+struct Holder {
+	n int           = gen_al.answer
+	c gen_al.Color = gen_al.Color.green
+	a []int         = gen_al.classes
+}
+
+fn count(a []int) int {
+	return a.len
+}
+
+fn apply(f fn (int) gen_al.Box, x int) int {
+	return f(x).x
+}
+
+fn gen[T](x T) string {
+	mut s := '${x}'
+	for c in gen_al.classes {
+		s += '${c}'
+	}
+	return s + gen_al.answer.str() + gen_al.Color.green.str() + '${gen_al.classes.len}'
+}
+
+pub fn all() {
+	println(count(gen_al.classes))
+	println(gen_al.classes.len)
+	println(gen_al.classes[1])
+	println(gen_al.answer)
+	println(gen_al.name)
+	println(gen_al.name.len)
+	println(gen_al.origin.x)
+	println(gen_al.origin.twice())
+	println(gen_al.make(3).x)
+	println(gen_al.make(3).twice())
+	println(gen_al.Box{ x: 5 }.x)
+	println(gen_al.Color.green)
+	println(int(gen_al.Color.green))
+	println(gen_al.Box.new(6).x)
+	println(gen_al.id[int](7) + gen_al.id(1))
+	f := gen_al.make
+	println(f(4).x)
+	println(apply(gen_al.make, 8))
+	println(int(gen_al.Num(9)))
+	mut s := 0
+	for c in gen_al.classes {
+		s += c
+	}
+	for i in 0 .. gen_al.size {
+		s += i
+	}
+	println(s)
+	println('${gen_al.answer} ${gen_al.classes} ${gen_al.name}')
+	g := fn () int {
+		return gen_al.answer + gen_al.classes[0]
+	}
+	println(g())
+	println(from_const)
+	println(Holder{}.n + Holder{}.a.len)
+	println(Holder{}.c)
+	println(gen(1))
+	println(gen('q'))
+	println(gen_al.maybe(0) or { gen_al.answer })
+	if v := gen_al.maybe(5) {
+		println(v)
+	}
+	println(1 in gen_al.classes)
+	println(gen_al.classes.map(it * 2))
+	println(gen_al.classes.filter(it > 1))
+	mut cl := gen_al.classes.clone()
+	cl << gen_al.classes
+	cl << gen_al.answer
+	println(cl)
+	println(gen_al.classes[..1])
+	fixed := [gen_al.size]int{}
+	println(fixed.len)
+	col := gen_al.Color.red
+	println(match col {
+		.red { 'is red' }
+		else { 'other' }
+	})
+	println(if gen_al.answer == 42 { gen_al.answer } else { -gen_al.answer })
+	p := &gen_al.origin
+	println(p.x)
+	t := spawn gen_al.make(12)
+	println(t.wait().x)
+	x := gen_al.origin
+	println(x)
+	mut mp := {
+		gen_al.name: gen_al.answer
+	}
+	mp[gen_al.name]++
+	println(mp)
+	println(sizeof(gen_al.Box))
+	println(typeof(gen_al.answer).name)
+	assert gen_al.answer == 42
+	gen_al.counter++
+	gen_al.counter += 2
+	gen_al.counter = gen_al.counter + 1
+	gen_al.gbox.x = 6
+	println(gen_al.counter)
+	println(gen_al.gbox.x)
+	println(gen_al.gbox.x)
+	gen_al.garr << 4
+	gen_al.garr[0] = 9
+	for mut e in gen_al.garr {
+		e++
+	}
+	println(gen_al.garr)
+	gen_al.gmap['b'] = 2
+	println(gen_al.gmap)
+	println(gen_al.gmap['a'] or { 0 })
+	r := &gen_al.gbox
+	println(r.x)
+	unsafe {
+		gen_al.counter = 50
+	}
+	println(gen_al.counter)
+	gen_al.counter, gen_al.gbox.x = 1, 2
+	println(gen_al.counter + gen_al.gbox.x)
+	println(gen_al.gbox)
+	arr := [gen_al.answer, gen_al.size]
+	println(arr)
+	println(dump(gen_al.answer))
+	defer {
+		println(gen_al.answer)
+	}
+	anyv := gen_al.Color.green
+	println(anyv == .green)
+}
+@@@ clash/a/sites/more.v
+module sites
+
+struct Res {
+	x int
+}
+
+fn gen_al() Res {
+	return Res{
+		x: 11
+	}
+}
+
+pub fn other() {
+	println(gen_al().x)
+	f := gen_al
+	println(f().x)
+}
+@@@ clash/main.v
+module main
+
+import a.sites
+
+fn main() {
+	sites.all()
+	sites.other()
+}
+@@@ ctl/v.mod
+Module { name: 'repro' }
+@@@ ctl/a/gadget/gadget.v
+module gadget
+
+pub const classes = [1, 2]
+pub const answer = 42
+pub const name = 'gname'
+pub const size = 3
+
+pub enum Color {
+	red
+	green
+}
+
+pub struct Box {
+pub mut:
+	x int
+}
+
+pub fn (b Box) twice() int {
+	return b.x * 2
+}
+
+pub fn (mut b Box) grow() {
+	b.x++
+}
+
+pub fn bump(mut b Box) {
+	b.x += 10
+}
+
+pub fn make(x int) Box {
+	return Box{
+		x: x
+	}
+}
+
+pub fn Box.new(x int) Box {
+	return Box{
+		x: x
+	}
+}
+
+pub fn id[T](x T) T {
+	return x
+}
+
+pub fn maybe(x int) ?int {
+	if x > 0 {
+		return x
+	}
+	return none
+}
+
+pub type Num = int
+
+pub const origin = Box{
+	x: 77
+}
+
+pub __global counter = 10
+pub __global gbox = Box{x: 5}
+pub __global garr = [1, 2, 3]
+pub __global gmap = {'a': 1}
+@@@ ctl/a/sites/sites.v
+module sites
+
+import a.gadget as gen_al
+
+const from_const = gen_al.answer + 1
+
+struct Holder {
+	n int           = gen_al.answer
+	c gen_al.Color = gen_al.Color.green
+	a []int         = gen_al.classes
+}
+
+fn count(a []int) int {
+	return a.len
+}
+
+fn apply(f fn (int) gen_al.Box, x int) int {
+	return f(x).x
+}
+
+fn gen[T](x T) string {
+	mut s := '${x}'
+	for c in gen_al.classes {
+		s += '${c}'
+	}
+	return s + gen_al.answer.str() + gen_al.Color.green.str() + '${gen_al.classes.len}'
+}
+
+pub fn all() {
+	println(count(gen_al.classes))
+	println(gen_al.classes.len)
+	println(gen_al.classes[1])
+	println(gen_al.answer)
+	println(gen_al.name)
+	println(gen_al.name.len)
+	println(gen_al.origin.x)
+	println(gen_al.origin.twice())
+	println(gen_al.make(3).x)
+	println(gen_al.make(3).twice())
+	println(gen_al.Box{ x: 5 }.x)
+	println(gen_al.Color.green)
+	println(int(gen_al.Color.green))
+	println(gen_al.Box.new(6).x)
+	println(gen_al.id[int](7) + gen_al.id(1))
+	f := gen_al.make
+	println(f(4).x)
+	println(apply(gen_al.make, 8))
+	println(int(gen_al.Num(9)))
+	mut s := 0
+	for c in gen_al.classes {
+		s += c
+	}
+	for i in 0 .. gen_al.size {
+		s += i
+	}
+	println(s)
+	println('${gen_al.answer} ${gen_al.classes} ${gen_al.name}')
+	g := fn () int {
+		return gen_al.answer + gen_al.classes[0]
+	}
+	println(g())
+	println(from_const)
+	println(Holder{}.n + Holder{}.a.len)
+	println(Holder{}.c)
+	println(gen(1))
+	println(gen('q'))
+	println(gen_al.maybe(0) or { gen_al.answer })
+	if v := gen_al.maybe(5) {
+		println(v)
+	}
+	println(1 in gen_al.classes)
+	println(gen_al.classes.map(it * 2))
+	println(gen_al.classes.filter(it > 1))
+	mut cl := gen_al.classes.clone()
+	cl << gen_al.classes
+	cl << gen_al.answer
+	println(cl)
+	println(gen_al.classes[..1])
+	fixed := [gen_al.size]int{}
+	println(fixed.len)
+	col := gen_al.Color.red
+	println(match col {
+		.red { 'is red' }
+		else { 'other' }
+	})
+	println(if gen_al.answer == 42 { gen_al.answer } else { -gen_al.answer })
+	p := &gen_al.origin
+	println(p.x)
+	t := spawn gen_al.make(12)
+	println(t.wait().x)
+	x := gen_al.origin
+	println(x)
+	mut mp := {
+		gen_al.name: gen_al.answer
+	}
+	mp[gen_al.name]++
+	println(mp)
+	println(sizeof(gen_al.Box))
+	println(typeof(gen_al.answer).name)
+	assert gen_al.answer == 42
+	gen_al.counter++
+	gen_al.counter += 2
+	gen_al.counter = gen_al.counter + 1
+	gen_al.gbox.x = 6
+	println(gen_al.counter)
+	println(gen_al.gbox.x)
+	println(gen_al.gbox.x)
+	gen_al.garr << 4
+	gen_al.garr[0] = 9
+	for mut e in gen_al.garr {
+		e++
+	}
+	println(gen_al.garr)
+	gen_al.gmap['b'] = 2
+	println(gen_al.gmap)
+	println(gen_al.gmap['a'] or { 0 })
+	r := &gen_al.gbox
+	println(r.x)
+	unsafe {
+		gen_al.counter = 50
+	}
+	println(gen_al.counter)
+	gen_al.counter, gen_al.gbox.x = 1, 2
+	println(gen_al.counter + gen_al.gbox.x)
+	println(gen_al.gbox)
+	arr := [gen_al.answer, gen_al.size]
+	println(arr)
+	println(dump(gen_al.answer))
+	defer {
+		println(gen_al.answer)
+	}
+	anyv := gen_al.Color.green
+	println(anyv == .green)
+}
+@@@ ctl/a/sites/more.v
+module sites
+
+struct Res {
+	x int
+}
+
+fn zz_twin() Res {
+	return Res{
+		x: 11
+	}
+}
+
+pub fn other() {
+	println(zz_twin().x)
+	f := zz_twin
+	println(f().x)
+}
+@@@ ctl/main.v
+module main
+
+import a.sites
+
+fn main() {
+	sites.all()
+	sites.other()
+}
