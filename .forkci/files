@@ -1,0 +1,8 @@
+vlib/v/tests/same_name_interface_and_sumtype/same_name_interface_and_sumtype_test.v
+vlib/v/tests/same_name_interface_and_sumtype/selecting_mod/selecting_mod.v
+vlib/v/tests/same_name_interface_and_sumtype/struct_mod/struct_mod.v
+vlib/v/tests/same_name_interface_and_sumtype/sum_mod/sum_mod.v
+vlib/v/transform/array.v
+vlib/v/transform/struct.v
+vlib/v/transform/sum.v
+vlib/v/transform/transform.v
