@@ -1,0 +1,1 @@
+"$V" $F run .; echo "cold $?"; "$V" $F run .; echo "warm $?"; "$V" $F -nocache run .; echo "nocache $?"
