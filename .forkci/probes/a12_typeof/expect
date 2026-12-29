@@ -1,0 +1,10 @@
+fn (int) []int
+fn (int) int
+fn (int) map[string]int
+[]int
+map[string]int
+fn (string) []string
+fn (string) string
+fn (string) map[string]string
+[]string
+map[string]string
