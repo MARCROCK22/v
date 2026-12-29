@@ -2243,6 +2243,12 @@ fn (mut t Transformer) transform_optional_wrapper_expr(id NodeId) NodeId {
 		if !t.is_optional_type_name(t.raw_expr_type_without_smartcast(base_id)) { break }
 		source_id = base_id
 	}
+	if storage_type := t.pointer_backed_optional_type(source_id) {
+		// Read the option through its storage pointer, below any smartcast to its payload.
+		option_type := raw_base(storage_type)
+		storage := t.make_ident_typed(t.a.nodes[source_id].value, storage_type)
+		return t.mark_optional_wrapper_expr(t.make_deref(storage, option_type), option_type)
+	}
 	raw_source_type := t.raw_expr_type_without_smartcast(source_id)
 	mut raw_type := raw_source_type
 	if !t.is_optional_type_name(raw_type) {
@@ -2283,6 +2289,21 @@ fn (mut t Transformer) transform_optional_wrapper_expr(id NodeId) NodeId {
 		return t.mark_optional_wrapper_expr(source_id, raw_type)
 	}
 	return t.transform_expr(id)
+}
+
+// pointer_backed_optional_type returns the storage type `&?T` of a local that is read as `?T`
+// (a mutable capture, a `for mut` binding or a local moved to the heap).
+fn (t &Transformer) pointer_backed_optional_type(id NodeId) ?u32 {
+	node := t.checked_node(id) or { return none }
+	if node.kind != .ident || !t.pointer_value_rvalues[node.value]
+		|| t.mut_optional_view_param(node.value) != none {
+		return none
+	}
+	storage_type := t.raw_var_type(node.value)
+	if !is_pointer_type(storage_type) || !t.is_optional_type_name(raw_base(storage_type)) {
+		return none
+	}
+	return storage_type
 }
 
 fn (mut t Transformer) transform_optional_wrapper_selector_expr(id NodeId, raw_type_id u32) NodeId {
