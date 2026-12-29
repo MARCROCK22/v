@@ -766,11 +766,17 @@ fn (mut t Transformer) specialize_struct_default_expr(struct_type_id u32, defaul
 	params := t.generic_struct_param_names_for_base_id(syntax.generic_app_base())
 	if params.len == 0 || params.len != args.len { return default_id }
 	old_params := t.active_generic_params.clone()
+	old_tc_file := t.tc.cur_file
+	// The clone resolves the names that the default was written with in its own file.
+	if source_file := t.a.source_files[t.node_value(default_id).pos.id] {
+		t.tc.cur_file = source_file.name
+	}
 	t.clear_node_type_memo()
 	t.active_generic_params = params
 	clone_id := t.clone_generic_node(default_id, args)
 	t.clear_node_type_memo()
 	t.active_generic_params = old_params
+	t.tc.cur_file = old_tc_file
 	return clone_id
 }
 
