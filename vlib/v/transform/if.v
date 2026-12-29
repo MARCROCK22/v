@@ -2810,7 +2810,11 @@ fn (t &Transformer) option_none_cmp_info(cond Node) ?IsExprInfo {
 	if !t.is_optional_type_name(expr_type) {
 		opt_node := t.a.node(opt_id)
 		if opt_node.kind == .ident {
-			expr_type = t.raw_var_type(opt_node.value)
+			expr_type = if storage_type := t.pointer_backed_optional_type(opt_id) {
+				raw_base(storage_type)
+			} else {
+				t.raw_var_type(opt_node.value)
+			}
 		}
 	}
 	if !t.is_optional_type_name(expr_type) { return none }
