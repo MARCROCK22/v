@@ -19513,6 +19513,11 @@ fn (mut t Transformer) pointer_storage_expr_for_value_target(id NodeId, target_t
 		return none
 	}
 	value := t.make_ident_typed(source.value_text(), storage_type)
+	if t.is_optional_type_name(raw_base(storage_type)) {
+		// The expected-type load of C generation does not cover options: it would wrap the
+		// pointer itself in a new option, as its payload.
+		return t.make_deref(value, raw_base(storage_type))
+	}
 	return value
 }
 
