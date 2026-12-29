@@ -1,0 +1,1 @@
+"$V" $F -no-skip-unused -shared -o out.so . >&2 && nm -D --defined-only out.so | awk '{print $3}' | grep -E "^lib_" | sort
