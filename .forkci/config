@@ -1,0 +1,5 @@
+BASE_SHA=8b5595c7eeecc1e94fedbda81ae32bc64e9a4a28
+OSES='ubuntu-24.04'
+FLAGS='default'
+SUITE_LINUX='vlib/v/transform vlib/v/gen/c vlib/v/types vlib/v/compiler_errors_test.v vlib/v/tests'
+SHARDS_LINUX=6
