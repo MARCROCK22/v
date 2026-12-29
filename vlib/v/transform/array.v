@@ -3324,7 +3324,7 @@ fn (mut t Transformer) materialize_array_callback(id NodeId, prefix string) (Nod
 // `fn_node` as the source names it, when that is an alias of `elem_type`: `UUID` for a
 // `[]UUID`, whose elements are lowered as `[16]u8`. An element bound with the alias keeps
 // the methods of the alias, like its own `str`. Otherwise it is `elem_type`.
-fn (t &Transformer) array_receiver_raw_elem_type(fn_node Node, elem_type_id u32) u32 {
+fn (mut t Transformer) array_receiver_raw_elem_type(fn_node Node, elem_type_id u32) u32 {
 	if fn_node.children_count == 0 { return elem_type_id }
 	receiver := t.first_child(fn_node)
 	mut raw := t.raw_var_type_for_expr(receiver) or { u32(0) }
@@ -3340,7 +3340,7 @@ fn (t &Transformer) array_receiver_raw_elem_type(fn_node Node, elem_type_id u32)
 	if !has_shape(raw, .leading_bracket) {
 		raw = t.raw_checker_node_type(receiver)
 	}
-	raw = t.trim_pointer_type(raw)
+	raw = t.trim_pointer_type(t.type_with_element_aliases(receiver, raw))
 	raw_elem := if is_array_type(raw) {
 		t.array_elem_type(raw)
 	} else if has_shape(raw, .leading_bracket) {

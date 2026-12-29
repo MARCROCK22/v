@@ -8509,6 +8509,7 @@ fn (mut t Transformer) transform_string_interp_part(child_id NodeId) NodeId {
 			typ = checked_typ
 		}
 	}
+	typ = t.type_with_element_aliases(expr_id, typ)
 	if ref_typ := t.string_interp_interface_smartcast_ref_type(expr_id) {
 		if !is_pointer_type(t.node_type(transformed)) {
 			transformed = t.make_prefix(.amp, transformed)
@@ -20678,6 +20679,9 @@ fn (mut t Transformer) transform_decl_assign_body(id NodeId, node Node) []NodeId
 					if op_raw_typ := t.raw_infix_operator_decl_return_type(rhs) {
 						raw_typ = op_raw_typ
 					}
+				}
+				if raw_typ == typ && rhs.kind in [.call, .or_expr] {
+					raw_typ = t.type_with_element_aliases(rhs_id, typ)
 				}
 				// `mut items := []shared T{}`: the checker's type has no `shared` element
 				// modifier, but the elements are lock wrappers, also in closures capturing it.

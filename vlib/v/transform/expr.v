@@ -1414,6 +1414,47 @@ fn (t &Transformer) raw_alias_type_for_expr(id NodeId) u32 {
 	return 0
 }
 
+// type_with_element_aliases returns the container type `typ` of the value of `id` as the source
+// names it: `[]Id` for a call whose lowered type is `[]int`. Text made from the value uses the
+// `str` method of the alias of its elements, like that of a variable that holds the value.
+fn (mut t Transformer) type_with_element_aliases(id NodeId, typ u32) u32 {
+	if isnil(t.tc) { return typ }
+	shape := source_type_shape(t.trim_pointer_type(typ))
+	if !shape.has(.leading_bracket) && !shape.has(.map_type) && !shape.has(.optional) {
+		return typ
+	}
+	mut value_id := id
+	mut node := t.checked_node(id) or { return typ }
+	mut unwraps_option := false
+	for node.kind in [.paren, .or_expr] && node.children_count > 0 {
+		unwraps_option = unwraps_option || node.kind == .or_expr
+		value_id = t.first_child(node)
+		node = t.checked_node(value_id) or { return typ }
+	}
+	// A local keeps its aliases in its own binding.
+	if node.kind == .ident || t.generic_type_text_contains_alias(typ, t.cur_module) { return typ }
+	if node.kind == .call {
+		mut called := t.raw_generic_call_return_type(value_id, node)
+		if called == 0 {
+			called = t.raw_call_decl_return_type(value_id, node) or { u32(0) }
+		}
+		if unwraps_option {
+			called = t.optional_base_type(called)
+		}
+		if t.type_names_aliases_of(called, typ) { return called }
+	}
+	checked := t.raw_checker_node_type(id)
+	return if t.type_names_aliases_of(checked, typ) { checked } else { typ }
+}
+
+// type_names_aliases_of reports whether `candidate` is the type `typ` with aliases in it. The
+// checker's type of an expression of a generic function can belong to another instance of it.
+fn (t &Transformer) type_names_aliases_of(candidate u32, typ u32) bool {
+	return candidate != 0 && candidate != typ
+		&& t.generic_type_text_contains_alias(candidate, t.cur_module)
+		&& t.normalize_type_alias(candidate) == t.normalize_type_alias(typ)
+}
+
 fn (t &Transformer) is_type_alias_name(type_id u32) bool {
 	if isnil(t.tc) || type_id == 0 { return false }
 	if !isnil(t.type_alias_name_cache) {

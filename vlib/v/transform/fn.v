@@ -5682,6 +5682,7 @@ fn (mut t Transformer) stringify_expr(expr_id NodeId, for_print bool) NodeId {
 			typ = raw_alias_type
 		}
 	}
+	typ = t.type_with_element_aliases(expr_id, typ)
 	// `transform_expr` above already auto-dereferenced a `pointer_value_rvalues`
 	// ident (mutable for-in bindings, `@[heap]`-promoted locals, ...) to its value,
 	// but `typ` was resolved independently and still carries the storage `&T`.
@@ -9858,8 +9859,10 @@ fn (mut t Transformer) lower_map_str(map_expr NodeId, map_type_id u32) NodeId {
 	if key_type_source_id_3 == 0 || value_type == 0 { return map_expr }
 	key_kind := t.map_str_kind_for_type(key_type_source_id_3)
 	value_kind := t.map_str_kind_for_type(value_type)
-	if t.map_str_types_need_typed_lowering(key_type_source_id_3, value_type) {
-		return t.lower_typed_map_str(map_expr, map_type_id, key_type_source_id_3, value_type)
+	key_alias, value_alias := t.map_str_alias_types(map_type_id)
+	if key_alias != 0 || value_alias != 0
+		|| t.map_str_types_need_typed_lowering(key_type_source_id_3, value_type) {
+		return t.lower_typed_map_str(map_expr, map_type_id, key_type_source_id_3, value_type, key_alias, value_alias)
 	}
 	lowered := if t.expr_is_transformed_deref(map_expr) {
 		t.stable_transformed_expr_for_reuse(map_expr, map_type_id, 'map_str_base')
@@ -9868,6 +9871,39 @@ fn (mut t Transformer) lower_map_str(map_expr NodeId, map_type_id u32) NodeId {
 	}
 	return t.make_call_typed('v_map_str', [lowered, t.make_int_literal(key_kind),
 		t.make_int_literal(value_kind), t.make_int_literal(t.map_str_fixed_len_for_type(value_type))], flat.source_type_string)
+}
+
+// map_str_alias_types returns the key and value types of a printed map as the source names them,
+// each only when an alias in it has its own `str` method. `map_type_parts` resolves the aliases.
+fn (mut t Transformer) map_str_alias_types(map_type_id u32) (u32, u32) {
+	mut named := t.trimmed_type_id(map_type_id)
+	for has_shape(named, .pointer) || has_shape(named, .shared_type) {
+		named = t.trimmed_type_id(raw_base(named))
+	}
+	if !is_map_type(named) || t.normalize_type_alias(named) == named { return u32(0), u32(0) }
+	key := t.map_key_type(named)
+	value := t.map_value_type(named)
+	key_alias := if t.type_uses_alias_str_method(key) { key } else { u32(0) }
+	value_alias := if t.type_uses_alias_str_method(value) { value } else { u32(0) }
+	return key_alias, value_alias
+}
+
+fn (mut t Transformer) type_uses_alias_str_method(typ u32) bool {
+	clean := t.trimmed_type_id(typ)
+	shape := source_type_shape(clean)
+	if shape.has(.map_type) {
+		return t.type_uses_alias_str_method(t.map_key_type(clean))
+			|| t.type_uses_alias_str_method(t.map_value_type(clean))
+	}
+	if shape.has(.array_type) || shape.has(.optional) || shape.has(.pointer) {
+		return t.type_uses_alias_str_method(raw_base(clean))
+	}
+	if shape.has(.leading_bracket) {
+		return t.type_uses_alias_str_method(fixed_array_elem_type(clean))
+	}
+	if clean == 0 || !t.is_type_alias_name(clean) { return false }
+	if _, _ := t.alias_custom_str_method_in_chain(clean) { return true }
+	return false
 }
 
 fn (t &Transformer) map_str_types_need_typed_lowering(key_type_id u32, value_type_id u32) bool {
@@ -9886,7 +9922,8 @@ fn (t &Transformer) expr_is_transformed_deref(id NodeId) bool {
 
 // lower_typed_map_str handles map interpolation when v_map_str cannot stringify a typed
 // key/value directly. It mirrors lower_array_str by recursing through wrap_string_conversion.
-fn (mut t Transformer) lower_typed_map_str(map_expr NodeId, map_type_id u32, key_type_id u32, value_type_id u32) NodeId {
+// `key_alias` and `value_alias` are those of map_str_alias_types.
+fn (mut t Transformer) lower_typed_map_str(map_expr NodeId, map_type_id u32, key_type_id u32, value_type_id u32, key_alias u32, value_alias u32) NodeId {
 	src := t.node_value(map_expr)
 	base := t.stable_expr_for_reuse(map_expr)
 	mut prefix := []NodeId{}
@@ -9918,11 +9955,19 @@ fn (mut t Transformer) lower_typed_map_str(map_expr NodeId, map_type_id u32, key
 	sep_stmt := t.append_string(result_name, t.make_string_literal(', '))
 	loop_body << t.make_if_with_skip_ownership_drops(sep_cond, t.make_block([sep_stmt]),
 		t.make_empty())
-	key_str := t.map_str_loop_piece(key_name, key_type_id, key_kind, 0)
+	key_str := if key_alias != 0 {
+		t.map_str_alias_piece(key_name, key_alias)
+	} else {
+		t.map_str_loop_piece(key_name, key_type_id, key_kind, 0)
+	}
 	t.drain_pending(mut loop_body)
 	loop_body << t.append_string(result_name, key_str)
 	loop_body << t.append_string(result_name, t.make_string_literal(': '))
-	value_str := t.map_str_loop_piece(value_name, value_type_id, value_kind, t.map_str_fixed_len_for_type(value_type_id))
+	value_str := if value_alias != 0 {
+		t.map_str_alias_piece(value_name, value_alias)
+	} else {
+		t.map_str_loop_piece(value_name, value_type_id, value_kind, t.map_str_fixed_len_for_type(value_type_id))
+	}
 	t.drain_pending(mut loop_body)
 	loop_body << t.append_string(result_name, value_str)
 	prefix << t.make_for_stmt(init, cond, post, loop_body, src)
@@ -9949,6 +9994,20 @@ fn (mut t Transformer) map_str_loop_piece(name string, typ_id u32, kind int, fix
 	}
 	t.unset_var_type(name)
 	return piece
+}
+
+// map_str_alias_piece quotes the text of an alias of a string or a rune, as in an array.
+fn (mut t Transformer) map_str_alias_piece(name string, alias_id u32) NodeId {
+	text := t.map_str_loop_piece(name, alias_id, 0, 0)
+	base := t.normalize_type_alias(alias_id)
+	quote := if base == flat.source_type_string {
+		"'"
+	} else if base == flat.source_type_rune {
+		'`'
+	} else {
+		return text
+	}
+	return t.string_plus(t.string_plus(t.make_string_literal(quote), text), t.make_string_literal(quote))
 }
 
 // map_str_builtin_base_type keeps the legacy last-component rule for builtin spellings.
@@ -11132,6 +11191,7 @@ fn (mut t Transformer) try_lower_array_method_call(call_id NodeId, node Node) ?N
 			new_base_type = array_of(recorded_elem_type)
 			t.annotate(new_base, new_base_type)
 		}
+		new_base_type = t.type_with_element_aliases(base_id, new_base_type)
 		if is_array_type(new_base_type) {
 			if stringify_type_has_generic_placeholder(new_base_type) { return none }
 			return t.lower_array_str(new_base, new_base_type)
@@ -11208,7 +11268,7 @@ fn (mut t Transformer) try_lower_array_method_call(call_id NodeId, node Node) ?N
 			stringify_type := if raw_alias_type_id != 0 {
 				raw_alias_type_id
 			} else {
-				clean_base_type
+				t.type_with_element_aliases(base_id, clean_base_type)
 			}
 			return t.wrap_string_conversion(receiver, stringify_type)
 		}
@@ -11352,7 +11412,7 @@ fn (mut t Transformer) try_lower_array_method_call(call_id NodeId, node Node) ?N
 			stringify_type := if raw_alias_type_type != 0 {
 				raw_alias_type_type
 			} else {
-				clean_base_type
+				t.type_with_element_aliases(base_id, clean_base_type)
 			}
 			return t.wrap_string_conversion(receiver, stringify_type)
 		}
@@ -13605,10 +13665,11 @@ fn (mut t Transformer) try_lower_pointer_str_method_call(call_id NodeId, node No
 		}
 		return t.lower_ref_str_prefixed(t.transform_expr(base_id), aggregate_id)
 	}
+	named_type := t.type_with_element_aliases(base_id, base_type)
 	if is_array_type(clean_type) || t.is_fixed_array_type(clean_type) {
-		return t.lower_ref_collection_str(t.transform_expr(base_id), clean_type)
+		return t.lower_ref_collection_str(t.transform_expr(base_id), raw_base(named_type))
 	}
-	return t.wrap_string_conversion(t.transform_expr(base_id), base_type)
+	return t.wrap_string_conversion(t.transform_expr(base_id), named_type)
 }
 
 fn (mut t Transformer) pointer_alias_direct_str_call(base_id NodeId, alias_name_id u32) ?NodeId {
@@ -14922,7 +14983,7 @@ fn (mut t Transformer) try_lower_receiver_method_call(id NodeId, node Node) ?Nod
 		base := t.transform_expr(base_id)
 		transformed_type := t.node_type(base)
 		if source_type_shape(transformed_type).has(.array_type) {
-			return t.wrap_string_conversion(base, transformed_type)
+			return t.wrap_string_conversion(base, t.type_with_element_aliases(base_id, transformed_type))
 		}
 	}
 	if method == 'str' && t.is_builder_receiver(base_id, base_type) {
@@ -14974,7 +15035,7 @@ fn (mut t Transformer) try_lower_receiver_method_call(id NodeId, node Node) ?Nod
 	}
 	if method == 'str' && stringify_type_has_generic_placeholder(base_type) { return none }
 	if is_array_type(base_type) && method == 'str' {
-		return t.wrap_string_conversion(t.transform_expr(base_id), base_type)
+		return t.wrap_string_conversion(t.transform_expr(base_id), t.type_with_element_aliases(base_id, base_type))
 	}
 	if method == 'str' {
 		if t.is_enum_stringify_type(base_type) { return none }
@@ -15013,6 +15074,7 @@ fn (mut t Transformer) try_lower_receiver_method_call(id NodeId, node Node) ?Nod
 			stringify_type = t.pointer_value_expr_type(base_id) or {
 				t.raw_var_type_for_expr(base_id) or { base_type }
 			}
+			stringify_type = t.type_with_element_aliases(base_id, stringify_type)
 		}
 		return t.wrap_string_conversion(t.transform_expr(base_id), stringify_type)
 	}
