@@ -1,0 +1,2 @@
+vlib/v/gen/c/fn.v
+vlib/v/tests/generics/generic_call_as_receiver_in_string_context_test.v
