@@ -1,0 +1,100 @@
+module main
+
+struct Qst {
+	x int
+}
+
+fn (q Qst) get() int {
+	return q.x
+}
+
+interface Ifc {
+	get() int
+}
+
+type Sum = int | string
+type Id = int
+type Fun = fn () int
+
+enum Enm {
+	a
+	b
+}
+
+struct Box {}
+
+fn seven() int {
+	return 7
+}
+
+fn eight() int {
+	return 8
+}
+
+fn ss(v Sum) string {
+	return match v {
+		int { 'i${v}' }
+		string { 's${v}' }
+	}
+}
+
+fn keep(_ voidptr) {}
+
+struct H {
+	f ?int
+}
+
+fn plain(x ?int) string {
+	return if v := x { 'some ' + '${v}' } else { 'none' }
+}
+
+fn (b Box) plain(x ?int) string {
+	return plain(x)
+}
+
+fn val(v int) string {
+	return '${v}'
+}
+
+fn gopt[T](x ?T) string {
+	return if _ := x { 'some ${T.name}' } else { 'none ${T.name}' }
+}
+
+fn gany[T](_ T) string {
+	return T.name
+}
+
+fn many(xs ...?int) string {
+	return '${xs.len}' + plain(xs[0]) + plain(xs[xs.len - 1])
+}
+
+fn change(mut x ?int) {
+	x = 4
+}
+
+fn back(x ?int) ?int {
+	return x
+}
+fn run[T](v T) {
+mut o := v
+f := fn [mut o] () {
+a := [o]
+println(plain(a[0]))
+}
+f()
+}
+fn first() {
+mut o := ?int(3)
+a := [o]
+println(plain(a[0]))
+}
+
+fn second() {
+run(?int(3))
+}
+
+fn main() {
+first()
+println('----')
+second()
+}
