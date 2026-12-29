@@ -1,0 +1,1 @@
+mv main.v x.vsh && "$V" $F run x.vsh
