@@ -824,6 +824,14 @@ fn (g &FlatGen) iface_type_id_for_pattern(iface_id u32, pattern_id u32) int {
 	if id != 0 {
 		return id
 	}
+	// The dispatch table spells a main type argument bare, as for a boxed value.
+	unlocked_id := flat.source_type_syntax(pattern_key_id).main_unlocked()
+	if unlocked_id != pattern_key_id {
+		uid := g.iface_type_id(iface_id, unlocked_id)
+		if uid != 0 {
+			return uid
+		}
+	}
 	qpattern_id := g.tc.qualify_type_name(pattern_key_id)
 	if qpattern_id != pattern_key_id {
 		qid := g.iface_type_id(iface_id, qpattern_id)
