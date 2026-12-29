@@ -1,0 +1,1 @@
+"$V" $F run . > o.txt 2> e.txt; rc=$?; : > a; : > b; awk '/^----$/{f=1;next} {print > (f?"b":"a")}' o.txt; { echo "== $(cat name)"; cat a; } >> /tmp/refs.txt; if [ $rc = 0 ] && [ -s a ] && cmp -s a b; then echo same; else echo "rc=$rc"; echo "LOC:"; head -c 300 a; echo "CTX:"; head -c 300 b; grep -vE '^=+$' e.txt | head -c 500; fi

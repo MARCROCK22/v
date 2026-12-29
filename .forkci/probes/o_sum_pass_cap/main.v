@@ -1,0 +1,95 @@
+module main
+
+struct Q {
+	x int
+}
+
+fn (q Q) get() int {
+	return q.x
+}
+
+interface I {
+	get() int
+}
+
+type S = int | string
+type Id = int
+type F = fn () int
+
+enum E {
+	a
+	b
+}
+
+struct Box {}
+
+fn seven() int {
+	return 7
+}
+
+fn eight() int {
+	return 8
+}
+
+fn ss(v S) string {
+	return match v {
+		int { 'i${v}' }
+		string { 's${v}' }
+	}
+}
+
+fn keep(_ voidptr) {}
+
+struct H {
+	f ?S
+}
+
+fn plain(x ?S) string {
+	return if v := x { 'some ' + ss(v) } else { 'none' }
+}
+
+fn (b Box) plain(x ?S) string {
+	return plain(x)
+}
+
+fn val(v S) string {
+	return ss(v)
+}
+
+fn gopt[T](x ?T) string {
+	return if _ := x { 'some ${T.name}' } else { 'none ${T.name}' }
+}
+
+fn gany[T](_ T) string {
+	return T.name
+}
+
+fn many(xs ...?S) string {
+	return '${xs.len}' + plain(xs[0]) + plain(xs[xs.len - 1])
+}
+
+fn change(mut x ?S) {
+	x = S('z')
+}
+
+fn back(x ?S) ?S {
+	return x
+}
+fn first() {
+mut o := ?S(S(7))
+println(plain(o))
+}
+
+fn second() {
+mut o := ?S(S(7))
+f := fn [mut o] () {
+println(plain(o))
+}
+f()
+}
+
+fn main() {
+first()
+println('----')
+second()
+}
