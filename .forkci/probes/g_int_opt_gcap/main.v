@@ -1,0 +1,77 @@
+module main
+
+struct Qst {
+mut:
+	x int
+}
+
+fn (q Qst) get() int {
+	return q.x
+}
+
+interface Ifc {
+	get() int
+}
+
+type Sum = int | string
+type Id = int
+type Fun = fn () int
+
+enum Enm {
+	a
+	b
+}
+
+struct Box {}
+
+
+
+
+
+
+
+
+
+fn opt[T](x ?T) string {
+	return T.name
+}
+
+
+
+
+struct Pair[T] {
+	v T
+}
+
+
+
+
+
+struct Hold[T] {
+	h T
+}
+
+
+
+
+fn run[T](zz T) {
+mut o := zz
+f := fn [mut o] () {
+println(opt(o))
+}
+f()
+}
+fn first() {
+mut o := 3
+println(opt(o))
+}
+
+fn second() {
+run(3)
+}
+
+fn main() {
+first()
+println('----')
+second()
+}
