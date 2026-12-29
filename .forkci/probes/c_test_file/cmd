@@ -1,0 +1,1 @@
+"$V" $F test . > log 2>&1; r=$?; tail -5 log >&2; echo "rc=$r"

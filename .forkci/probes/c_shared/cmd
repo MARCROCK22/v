@@ -1,0 +1,1 @@
+"$V" $F -shared -o lib . && nm -D lib.so | grep -q " T has$" && echo yes
