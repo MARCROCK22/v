@@ -1,0 +1,108 @@
+#!/usr/bin/env bash
+# forkci.sh <step> : the steps of .github/workflows/zz_forkci.yml. Works in $PWD, which holds the
+# checkouts new/ (patch) and base/ (master), and writes to result/.
+set -uo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+OSES='ubuntu-24.04 windows-2025'; FLAGS='default|-cc gcc|-no-parallel'; SUITE_LINUX=; SUITE_WINDOWS=
+SHARDS_LINUX=1; SHARDS_WINDOWS=1; BASE_RUN_CFG=; PROBE_JOBS=4; NEW_PROD=1
+source "$here/config"
+root=$PWD; exe=; [ "${RUNNER_OS:-}" = Windows ] && exe=.exe
+os=${RUNNER_OS:-Linux}
+[ "$1" = plan ] || mkdir -p "$root/result"
+say() { echo "$*" | tee -a "$root/result/summary-$os-${tag:-programs}.txt"; }
+# V must not see that it runs in CI: some tests skip themselves there.
+noci="env -u GITHUB_JOB -u CI -u GITHUB_ACTIONS"
+limit() { local s=$1; shift; if command -v timeout >/dev/null; then timeout -k 5 "$s" "$@"; else "$@"; fi; }
+is_test_material() { case "$1" in *_test.v|*_test.*.v|*/testdata/*|vlib/v/tests/*|vlib/v/compiler_tests/*) return 0;; esac; return 1; }
+overlay() { while read -r f; do if is_test_material "$f" && [ -f "$root/new/$f" ]; then mkdir -p "$root/base/$(dirname "$f")"; cp "$root/new/$f" "$root/base/$f"; fi; done < "$here/files"; }
+build_one() { # builds an optimized ./v in the current checkout; starts from ./v if it exists
+  if [ "$os" = Windows ]; then
+    [ -f v.exe ] || cmd //c makev.bat || return 1
+    pwsh -NoProfile -File .github/workflows/prepare_v.ps1 || return 1
+  else
+    GITHUB_JOB= V_CI_SOURCE_BUILD=1 V_CI_VPROD_PARALLEL_CC=1 sh .github/workflows/prepare_v.sh || return 1
+  fi
+  [ -d thirdparty/tcc ]
+}
+case "$1" in
+plan)
+  js() { python3 -c 'import json,sys;print(json.dumps(sys.argv[1:]))' "$@"; }
+  echo "base=$BASE_SHA"; echo "base_run=$BASE_RUN_CFG"; echo "oses=$(js $OSES)"
+  python3 - "$OSES" "$SUITE_LINUX" "$SHARDS_LINUX" "$SUITE_WINDOWS" "$SHARDS_WINDOWS" <<'P'
+import json, sys
+oses, sl, nl, sw, nw = sys.argv[1:]
+out = []
+for o in oses.split():
+    suite, n = (sw, nw) if o.startswith('windows') else (sl, nl)
+    if suite: out += [{'os': o, 'shard': i, 'shards': int(n)} for i in range(int(n))]
+print('suites=' + json.dumps(out))
+P
+  ;;
+build_base)
+  cd base && build_one || exit 1
+  mkdir -p "$root/dl" && tar -cf "$root/dl/base.tar" "v$exe" thirdparty/tcc && ls -la "$root/dl";;
+build_new)
+  cd new && tar -xf "$root/dl/base.tar" && ./v$exe version || exit 1
+  if [ "$NEW_PROD" = 1 ]; then build_one || exit 1; else ./v$exe -g -o "vnew$exe" cmd/v && mv -f "vnew$exe" "v$exe" || exit 1; fi
+  ./v$exe version; mkdir -p "$root/up" && cp "v$exe" "$root/up/";;
+fetch) # <os name> <run id> : puts the two compilers and tcc in the checkouts
+  gh run download "${BASE_RUN:-$3}" -R "$GITHUB_REPOSITORY" -n "base-$2" -D dl || exit 1
+  gh run download "$3" -R "$GITHUB_REPOSITORY" -n "new-$2" -D up || exit 1
+  tar -xf dl/base.tar -C new && cp "up/v$exe" "new/v$exe" && chmod +x "new/v$exe" || exit 1
+  if [ -d base ]; then tar -xf dl/base.tar -C base || exit 1; fi; new/v$exe version;;
+deps)
+  bash new/.github/workflows/disable_azure_mirror.sh >/dev/null 2>&1
+  for i in 1 2 3; do sudo apt-get update -qq && sudo apt-get install -qq -y gobjc libobjc-14-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libgl-dev libegl-dev libgl1-mesa-dri libsqlite3-dev >/dev/null && exit 0; sleep 5; done; exit 1;;
+fmt)
+  cd new; bad=0; n=0
+  while read -r f; do
+    case "$f" in *.v|*.vsh) ;; *) continue;; esac; [ -f "$f" ] || continue; n=$((n+1))
+    ./v fmt -verify "$f" >/dev/null 2>&1 && continue
+    if [ -f "../base/$f" ] && ! ./v fmt -verify "../base/$f" >/dev/null 2>&1; then say "FMT already unformatted on base: $f"; else bad=1; say "FMT needs formatting: $f"; fi
+    d="$root/result/fmt_$(echo "$f" | tr / _)"; cp "$f" "$d"; ./v fmt -w "$d" >/dev/null 2>&1; diff -u "$f" "$d" > "$d.diff"; rm -f "$d"; head -40 "$d.diff"
+  done < "$here/files"
+  [ $bad = 0 ] && say "FMT ok ($n files)"; exit $bad;;
+newtests)
+  overlay; rc=0; k=0; IFS='|' read -ra sets <<< "$FLAGS"
+  while read -r f; do
+    case "$f" in *_test.v|*_test.c.v) ;; *) continue;; esac; [ -f "new/$f" ] || continue; k=$((k+1))
+    for s in "${sets[@]}"; do
+      fl=$s; [ "$s" = default ] && fl=
+      for w in base new; do
+        (cd $w && limit 900 $noci ./v$exe $fl -silent test "$f") > "result/newtest_$w.log" 2>&1 < /dev/null; r=$?
+        eval "r_$w=$r"; { echo "##### $w [$s] $f rc=$r"; tail -60 "result/newtest_$w.log"; } >> "result/newtests-$os.log"
+      done
+      v=ok; [ "$r_new" = 0 ] || { v=NEW-FAILS; rc=1; }; [ "$r_base" = 0 ] && v="$v (passes on base too)"
+      say "NEWTEST $v [$s] $f base=$r_base new=$r_new"
+    done
+  done < "$here/files"
+  rm -f result/newtest_*.log; [ $k = 0 ] && say "NEWTESTS none"; exit $rc;;
+probes)
+  [ -d "$here/probes" ] || { say "PROBES none"; exit 0; }
+  bash "$here/probes.sh" "$root" "$FLAGS" "$PROBE_JOBS"; rc=$?
+  cat "result/probes-$os.txt" >> "result/summary-$os-programs.txt"; exit $rc;;
+selfbuild)
+  cd new && $noci ./v$exe -o ./v2$exe cmd/v && ./v2$exe version && $noci ./v2$exe run examples/hello_world.v && say "SELFBUILD ok" || { say "SELFBUILD FAILED"; exit 1; };;
+extra)
+  [ -f "$here/extra.sh" ] || exit 0
+  BASEV="$root/base/v$exe" NEWV="$root/new/v$exe" RESULT="$root/result" bash "$here/extra.sh" 2>&1 | tee "result/extra-$os.log"; exit "${PIPESTATUS[0]}";;
+suite)
+  tag="suite$2"; s=$SUITE_LINUX; [ "$os" = Windows ] && s=$SUITE_WINDOWS
+  cd new; find $s -type f \( -name '*_test.v' -o -name '*_test.c.v' \) | grep -v '/testdata/' | LC_ALL=C sort | awk -v n="$3" -v i="$2" '(NR-1)%n==i' > "$root/shard.txt"
+  export VTEST_FAILED_LIST="$root/result/failed.txt" VTEST_TIMEOUT=1200 VTEST_HIDE_OK=1 VTEST_SHOW_LONGEST_BY_TOTALTIME=5 VJOBS=4
+  xargs $noci ./v$exe -silent test < "$root/shard.txt" > "$root/result/suite.log" 2>&1; rc=$?
+  tail -c 6000 "$root/result/suite.log"
+  touch "$root/result/failed.txt"; n=$(grep -c . "$root/result/failed.txt")
+  say "SUITE $os shard $2/$3: $(wc -l < "$root/shard.txt" | tr -d ' ') files, rc=$rc, failed=$n; $(grep -a 'Summary for all' "$root/result/suite.log" | tail -1)"
+  if [ $rc != 0 ]; then echo SUITE_FAILED=1 >> "$GITHUB_ENV"; [ "$n" = 0 ] && { say "SUITE ERROR: no list of failures, see suite.log"; exit 1; }; fi; exit 0;;
+classify)
+  tag="suite$2"; tar -xf dl/base.tar -C base || exit 1; overlay; bad=0
+  while read -r f; do f=$(echo "$f" | tr -d '\r' | tr '\\' '/'); [ -z "$f" ] && continue; f="vlib/${f#*vlib/}"
+    l="result/fail_$(echo "$f" | tr / _)"
+    (cd new && limit 1500 $noci ./v$exe -silent test "$f") > "$l.new.log" 2>&1 < /dev/null; rn=$?
+    if [ ! -f "base/$f" ]; then rb=absent; else (cd base && limit 1500 $noci ./v$exe -silent test "$f") > "$l.base.log" 2>&1 < /dev/null; rb=$?; fi
+    if [ $rn = 0 ]; then say "FAIL-ONCE (passes alone; base rc=$rb) $f"; elif [ "$rb" != 0 ] && [ "$rb" != absent ]; then
+      say "FAIL-PREEXISTING $f"; else say "FAIL-NEW $f"; bad=1; tail -40 "$l.new.log"; fi
+  done < result/failed.txt; exit $bad;;
+*) echo "unknown step $1"; exit 2;;
+esac
