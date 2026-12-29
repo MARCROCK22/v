@@ -1,0 +1,1 @@
+A @{cache.clear('text')} B @{cache.limit}
