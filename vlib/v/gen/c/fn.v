@@ -2628,6 +2628,23 @@ fn (g &FlatGen) import_alias_module_for_file(alias string, file string) ?string 
 	return none
 }
 
+// selector_import_module returns the module that `alias` names in the selector `node` through
+// the imports of the file that the selector was written in. A function of another file can emit
+// it: the default of a struct field is emitted where the struct is created.
+fn (g &FlatGen) selector_import_module(node &flat.Node, alias string) ?string {
+	if node.pos.is_valid() {
+		context := g.fixed_storage_ref_file_context(int(node.pos.id))
+		if context.known {
+			return g.import_alias_module_for_file(alias, context.file)
+		}
+	}
+	// C generation no longer walks the checker's file scope. Each generator
+	// does retain the exact source file for its active function, however.
+	return g.import_alias_module_for_file(alias, g.cur_fn_source_file) or {
+		return g.import_alias_module_for_file(alias, g.tc.cur_file)
+	}
+}
+
 fn (g &FlatGen) selector_base_module(name string) ?string {
 	if name.len == 0 {
 		return none

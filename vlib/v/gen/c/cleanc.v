@@ -19886,12 +19886,7 @@ fn (mut g FlatGen) gen_access_expr(id flat.NodeId, node &flat.Node) {
 			if base.kind == .ident && base.value != 'C' {
 				is_lexical_local := g.selector_base_is_local_value(base.value)
 				if !is_lexical_local {
-					// C generation no longer walks the checker's file scope. Each generator
-					// does retain the exact source file for its active function, however.
-					source_file := g.cur_fn_source_file
-					imported_selector_module = g.import_alias_module_for_file(base.value, source_file) or {
-						g.import_alias_module_for_file(base.value, g.tc.cur_file) or { '' }
-					}
+					imported_selector_module = g.selector_import_module(node, base.value) or { '' }
 				}
 			}
 			mut enum_selector_qbase := if base.kind == .ident && base.value != 'C' && !base_is_local {
