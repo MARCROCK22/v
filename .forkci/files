@@ -1,0 +1,2 @@
+vlib/builtin/closure/closure.c.v
+vlib/v/tests/autofree_closure_capture_copies_value_test.v
