@@ -10,3 +10,13 @@ pub fn describe(a Any) string {
 		string { 'string' }
 	}
 }
+
+pub type Choice = string | int
+
+pub type Mixed = string | int
+
+pub type Items = string | int
+
+pub type Box[T] = string | T
+
+pub type Own = string | int
