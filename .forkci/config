@@ -1,0 +1,3 @@
+BASE_SHA=8b5595c7eeecc1e94fedbda81ae32bc64e9a4a28
+OSES='windows-2025'
+FLAGS='default|-cc gcc|-no-parallel'

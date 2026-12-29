@@ -1,0 +1,9 @@
+value.Value{
+    n: 7
+    s: ''
+}
+value.Real(0)
+[value.Value{
+    n: 7
+    s: ''
+}]
