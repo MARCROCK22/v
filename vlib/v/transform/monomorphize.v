@@ -1,5 +1,7 @@
 module transform
 
+import os
+
 import v.gen.c.naming { sum_field_name }
 import strings
 import time
@@ -1420,7 +1422,7 @@ fn (t &Transformer) type_erased_generic_template_candidate_key(candidate string,
 fn (mut t Transformer) generic_fn_decl_needs_erasure_scan(node Node, module_name string) bool {
 	if generic_params_have_runtime_type_param(node.generic_params())
 		|| t.type_text_has_generic_placeholder(node.typ, module_name)
-		|| t.node_payload_has_generic_placeholder(node, module_name) {
+		|| t.fn_decl_name_has_generic_placeholder(node, module_name) {
 		return true
 	}
 	for i in 0 .. node.children_count {
@@ -7306,6 +7308,10 @@ fn (mut t Transformer) rewrite_generic_plain_call(id NodeId, node Node, decl Gen
 		pos:            node.pos
 		typ:            ret_typ
 	}
+	if os.getenv('V_DBG') != '' {
+		eprintln('DBG rewrite_plain id=${int(id)} ${decl.key} from=${t.first_child_node(node).value_text()} to=${spec_name} cur_fn_args=${args_ids.map(source_type_name(it))}')
+		print_backtrace()
+	}
 	rewritten.set_call_type_args(concrete_args_source_ids)
 	t.set_node(int(id), rewritten)
 	t.clear_resolved_call(id)
@@ -11524,6 +11530,10 @@ fn (t &Transformer) subtree_references_comptime_for_vars(id NodeId) bool {
 
 @[direct_array_access]
 fn (mut t Transformer) clone_generic_node_with_return_context(id NodeId, args_ids []u32, return_context_id u32) NodeId {
+	if os.getenv('V_DBG') != '' && int(id) >= 0 && t.a.nodes[int(id)].kind in [.call, .return_stmt, .expr_stmt] {
+		n0 := t.a.nodes[int(id)]
+		eprintln('DBG clone id=${int(id)} ${n0.kind} callee=${if n0.children_count > 0 { t.first_child_node(n0).value_text() } else { '' }} typ=${source_type_name(n0.typ)} args=${args_ids.map(source_type_name(it))}')
+	}
 	node := t.checked_node(id) or { return id }
 	clone_id := t.clone_generic_node_from(node, args_ids, false, return_context_id)
 	if !isnil(t.tc) && clone_id != id {
@@ -11771,7 +11781,7 @@ fn (mut t Transformer) generic_clone_child_is_return_value(node Node, child_inde
 		}
 		if node.children_count != 2 { return false }
 		if !types.is_builtin_type_name_id(expected) {
-			if _ := t.struct_operator_call_info_any(expected, node.op) { return false }
+			if _ := t.struct_operator_call_info(expected, node.op) { return false }
 		}
 		for i in 0 .. node.children_count {
 			operand_name_id := t.node_type(t.child(node, i))
@@ -11780,7 +11790,7 @@ fn (mut t Transformer) generic_clone_child_is_return_value(node Node, child_inde
 			// which can differ from the enclosing return type.
 			if operand_type is types.Pointer || operand_type is types.Struct { return false }
 			if !types.is_builtin_type_name_id(operand_name_id) {
-				if _ := t.struct_operator_call_info_any(operand_name_id, node.op) {
+				if _ := t.struct_operator_call_info(operand_name_id, node.op) {
 					return false
 				}
 			}
@@ -13154,6 +13164,10 @@ fn (mut t Transformer) retarget_cloned_generic_call(node Node, mut children []No
 	decl := decls[decl_key] or { return 0 }
 	is_receiver := t.generic_decl_is_receiver_method(decl.node)
 		&& !t.generic_call_is_static_assoc_selector(node, decl)
+	if os.getenv('V_DBG') != '' {
+		c0 := t.node_value(children[0])
+		eprintln('DBG retarget key=${decl_key} callee=${c0.kind}:${c0.value_text()} args=${args_ids.map(source_type_name(it))} ctx=${source_type_name(return_context_id)} node.typ=${source_type_name(node.typ)} call_type_args=${node.call_type_args().map(source_type_name(it))} explicit=${(t.explicit_generic_call_args(node, t.cur_module) or { []u32{} }).map(source_type_name(it))} argtypes=${children[1..].map(source_type_name(t.generic_call_arg_type_for_inference(it)))}')
+	}
 	param_names := t.generic_fn_param_names(decl.node, decl.module)
 	if param_names.len == 0 { return 0 }
 	mut call_args := []u32{}
@@ -13302,6 +13316,9 @@ fn (mut t Transformer) retarget_cloned_generic_call(node Node, mut children []No
 				call_args << t.inherited_generic_arg_for_decl_module(arg_source_id_2, decl.module, args_ids)
 			}
 		}
+	}
+	if os.getenv('V_DBG') != '' {
+		eprintln('DBG   -> call_args=${call_args.map(source_type_name(it))}')
 	}
 	if call_args.len == 0 || t.generic_args_have_placeholders(call_args) { return 0 }
 	concrete_call_args_source_ids := t.canonical_generic_specialization_args(call_args)
@@ -13758,7 +13775,7 @@ fn (mut t Transformer) fn_decl_has_unresolved_generics(node Node, module_name st
 	if t.fn_decl_receiver_is_open_generic(node, module_name) { return true }
 	if t.skip_generics { return false }
 	if t.type_text_has_generic_placeholder(node.typ, module_name)
-		|| t.node_payload_has_generic_placeholder(node, module_name) {
+		|| t.fn_decl_name_has_generic_placeholder(node, module_name) {
 		return true
 	}
 	for i in 0 .. node.children_count {
@@ -13811,9 +13828,14 @@ fn generic_param_is_lifetime(param string) bool {
 	return trimmed_transform_text(param).starts_with('^')
 }
 
-fn (mut t Transformer) node_payload_has_generic_placeholder(node Node, module_name string) bool {
+// fn_decl_name_has_generic_placeholder looks for open types in the name of a declaration. Only the
+// receiver of a name such as `Box[T].get` is a type: a function can also be called `generic`.
+fn (mut t Transformer) fn_decl_name_has_generic_placeholder(node Node, module_name string) bool {
 	if node.value.len > 0 {
-		if t.type_text_has_generic_placeholder_bytes(node.value, module_name) { return true }
+		if node.value.index_u8(`[`) >= 0
+			&& t.type_text_has_generic_placeholder_bytes(node.value, module_name) {
+			return true
+		}
 	} else if t.type_text_has_generic_placeholder(node.source_value, module_name) {
 		return true
 	}

@@ -3739,6 +3739,10 @@ fn (mut tc TypeChecker) record_error(kind TypeErrorKind, msg string, node flat.N
 	if !tc.should_diagnose(node) {
 		return
 	}
+	if msg.starts_with('non-integer index') && os.getenv('V_DBG') != '' {
+		eprintln('DBG ${msg} file=${tc.cur_file} mod=${tc.cur_module}')
+		print_backtrace()
+	}
 	tc.errors << tc.type_error_with_message(kind, tc.named_variant_diagnostic(msg, node), node, tc.node_pos(node))
 }
 
