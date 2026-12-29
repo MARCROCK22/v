@@ -1982,7 +1982,10 @@ fn (mut t Transformer) wrap_sum_value_with_storage(expr_id NodeId, target_sum_id
 		return t.wrap_sum_value_with_storage(t.first_child(expr), target_sum_id, storage_boundary)
 	}
 	constructor_type := match expr.kind {
-		.cast_expr, .struct_init { t.normalize_type_alias(expr.source_value_id()) }
+		.cast_expr { t.normalize_type_alias(expr.source_value_id()) }
+		.struct_init {
+			t.normalize_type_alias(t.written_type_name(expr_id, expr.source_value_id()))
+		}
 		else { u32(0) }
 	}
 	if t.resolve_sum_name(constructor_type) == resolved_sum_source_id_6 {
