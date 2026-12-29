@@ -95,3 +95,28 @@ fn test_dumping_of_a_generic_union_value() {
 		bytes: [u8(210), 4, 0, 0, 5, 0, 0, 0]!
 	})
 }
+
+fn dump_arg_type_name[T](_ T) string {
+	return T.name
+}
+
+fn dump_arg_type_name_of_mut_param(mut n []int) string {
+	return dump_arg_type_name(dump(n))
+}
+
+// A `mut` variable is stored behind a pointer; `dump` of it has the type of its value.
+fn test_dump_of_a_mut_variable_as_generic_argument() {
+	mut n := 1
+	mut list := [1, 2]
+	mut p := &Slice{}
+	f := fn [mut n, mut list, mut p] () {
+		n++
+		assert dump_arg_type_name(dump(n)) == 'int'
+		assert dump_arg_type_name(dump(dump(n))) == 'int'
+		assert dump_arg_type_name([dump(n)]) == '[]int'
+		assert dump_arg_type_name(dump(list)) == '[]int'
+		assert dump_arg_type_name(dump(p)) == '&Slice'
+	}
+	f()
+	assert dump_arg_type_name_of_mut_param(mut list) == '[]int'
+}
