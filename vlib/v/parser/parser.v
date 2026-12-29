@@ -15271,7 +15271,43 @@ fn (mut p Parser) pointer_cast_expr_from_current_depth(depth int, start int) ?fl
 	return none
 }
 
-fn (mut p Parser) selector_or_method(lhs flat.NodeId) flat.NodeId {
+// selector_base returns the base of `receiver.name`: `receiver` without the parentheses around
+// a name such as `mod` or `mod.Type`. The later passes look for a module, a type or a variable
+// in an identifier there, so `(mod).name` must be the same tree as `mod.name`.
+fn (mut p Parser) selector_base(receiver flat.NodeId) flat.NodeId {
+	if p.prefs.is_fmt || int(receiver) < 0 || p.a.nodes[int(receiver)].kind != .paren {
+		return receiver
+	}
+	mut base := receiver
+	for {
+		node := p.a.node(base)
+		if node.kind != .paren || node.children_count != 1 || node.value_text().len > 0 {
+			break
+		}
+		base = p.a.child(node, 0)
+	}
+	mut root := p.a.node(base)
+	for root.kind == .selector && root.children_count == 1 {
+		root = p.a.child_node(root, 0)
+	}
+	if root.kind != .ident {
+		return receiver
+	}
+	// The dropped nodes must not stay parents of the name.
+	mut paren := receiver
+	for paren != base {
+		inner := p.a.child(p.a.node(paren), 0)
+		p.a.nodes[int(paren)] = flat.Node{
+			kind: .empty
+			pos:  p.a.nodes[int(paren)].pos
+		}
+		paren = inner
+	}
+	return base
+}
+
+fn (mut p Parser) selector_or_method(receiver flat.NodeId) flat.NodeId {
+	lhs := p.selector_base(receiver)
 	p.next() // skip '.'
 	if p.tok != .name && !p.tok.is_keyword() && p.tok != .dollar {
 		p.record_diagnostic_span('unexpected token `${p.tok}`, expecting name', p.tok_pos,
@@ -15314,7 +15350,7 @@ fn (mut p Parser) selector_or_method(lhs flat.NodeId) flat.NodeId {
 			value:          selector_value
 			children_start: sel_start
 			children_count: 2
-		}, lhs)
+		}, receiver)
 		if formatter_shorthand.len > 0 {
 			p.a.formatter_sources[int(sel)] = formatter_shorthand
 		}
@@ -15327,19 +15363,19 @@ fn (mut p Parser) selector_or_method(lhs flat.NodeId) flat.NodeId {
 	field_name := p.expect_name_or_keyword()
 	if sum := p.named_variant_owner(lhs, field_name) {
 		if p.tok == .lpar {
-			return p.named_variant_constructor(sum, field_name, lhs)
+			return p.named_variant_constructor(sum, field_name, receiver)
 		}
-		return p.named_variant_value(sum, field_name, lhs)
+		return p.named_variant_value(sum, field_name, receiver)
 	}
 	sel_start := p.add_child(lhs)
-	// Anchor the selector at its receiver (lhs) so it spans `recv.field` rather
+	// Anchor the selector at its receiver so it spans `recv.field` rather
 	// than the `(`/`[` that follows; call/index nodes built on it inherit this.
 	sel := p.add_node_from(flat.Node{
 		kind:           .selector
 		value:          field_name
 		children_start: sel_start
 		children_count: 1
-	}, lhs)
+	}, receiver)
 	p.mark_formatter_local_selector(sel, lhs)
 	if p.tok == .lpar {
 		if field_name.starts_with('@') {
@@ -15361,7 +15397,7 @@ fn (mut p Parser) selector_or_method(lhs flat.NodeId) flat.NodeId {
 				source_value:   flat.source_type_id(full_name)
 				children_start: cstart
 				children_count: 1
-			}, lhs)
+			}, receiver)
 		}
 		return p.call_args(sel)
 	}

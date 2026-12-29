@@ -15955,9 +15955,7 @@ fn (mut t Transformer) fixed_array_value_to_dynamic(value_id NodeId, target_type
 
 fn (mut t Transformer) const_array_literal_storage_type_name_for_expr(id NodeId) ?u32 {
 	if id < 0 || isnil(t.tc) { return none }
-	name := t.expr_key(id)
-	if name.len == 0 { return none }
-	key := t.const_type_key_in_context(name, t.cur_module, t.cur_file) or { return none }
+	key := t.const_key_for_expr(id, t.cur_module, t.cur_file) or { return none }
 	expr_id := t.tc.const_exprs[key] or { return none }
 	expr := t.checked_node(expr_id) or { return none }
 	if expr.kind != .array_literal || expr.children_count == 0 { return none }
@@ -16120,7 +16118,7 @@ fn (t &Transformer) const_array_candidate_for_expr(id NodeId, module_name string
 		return t.const_array_candidate_for_expr(t.first_child(node), module_name, file, candidates, candidate_names)
 	}
 	if node.kind !in [.ident, .selector] || !candidate_names[node.value_text()] { return none }
-	key := t.const_type_key_in_context(t.expr_key(id), module_name, file) or { return none }
+	key := t.const_key_for_expr(id, module_name, file) or { return none }
 	return candidates[key] or { return none }
 }
 
@@ -16230,12 +16228,7 @@ fn (t &Transformer) const_ref_matches_key_in_context(id NodeId, module_name stri
 	name := t.expr_key(id)
 	if name.len == 0 || key == '' || isnil(t.tc) { return false }
 	if !name.contains('.') {
-		if qualifies_names(module_name)
-			&& qualified_const_key_matches(key, module_name, name) {
-			return true
-		}
-		if name == key { return true }
-		return (t.const_suffixes[name] or { '' }) == key
+		return (t.const_key_for_expr(id, module_name, file) or { '' }) == key
 	}
 	if name == key { return true }
 	base := name.all_before_last('.')
@@ -25438,6 +25431,21 @@ fn transform_is_anonymous_struct_name(name_id u32) bool {
 	return query.has(.anon_struct_prefix) || query.has(.anon_union_prefix)
 }
 
+// written_type_name resolves the bare type name `name_id` that the literal `id` has, through the
+// selective imports of the file that wrote it. The sum type table lists the sum types of every
+// module by their short names too, so a name left bare can be taken for one of another module.
+fn (t &Transformer) written_type_name(id NodeId, name_id u32) u32 {
+	syntax := source_type_syntax(name_id)
+	is_generic := syntax.generic_app_valid()
+	base := if is_generic { syntax.generic_app_base() } else { name_id }
+	if is_dotted_type(base) || !t.sum_types.contains(base) { return name_id }
+	// A specialized `T{}` was made after parsing. It names a type of the caller, not of this file.
+	if int(id) >= t.a.parsed_node_count { return name_id }
+	selected := t.selective_import_type_name_for_file(t.cur_file, base) or { return name_id }
+	if !is_generic { return selected }
+	return flat.source_type_composition_two(.concat, selected, syntax.generic_app_legacy_suffix())
+}
+
 // transform_struct_init transforms transform struct init data for transform.
 fn (mut t Transformer) transform_struct_init(id NodeId, node Node) NodeId {
 	if node.flags & flat.node_flag_deferred_generic_init != 0 && !isnil(t.tc) {
@@ -25457,7 +25465,7 @@ fn (mut t Transformer) transform_struct_init(id NodeId, node Node) NodeId {
 		}
 	}
 	if node.value_text().len > 0 {
-		clean_value_id := t.normalize_type_alias(node.source_value_id())
+		clean_value_id := t.normalize_type_alias(t.written_type_name(id, node.source_value_id()))
 		// After specialization T{...} can denote scalar or array values.
 		if node.children_count > 0 && (is_numeric_type_name(clean_value_id)
 			|| is_array_type(clean_value_id) || t.is_fixed_array_type(clean_value_id)) {
@@ -26550,7 +26558,7 @@ fn (mut t Transformer) comptime_type_expr_type(id NodeId) ?u32 {
 			return typ_id
 		}
 		if node.value_text().len > 0 {
-			return t.normalize_type_in_module(node.source_value_id(), t.cur_module)
+			return t.normalize_type_in_module(t.written_type_name(id, node.source_value_id()), t.cur_module)
 		}
 		return none
 	}
@@ -28020,6 +28028,7 @@ fn (t &Transformer) raw_expr_type_without_smartcast(id NodeId) u32 {
 			typ_id := t.normalize_type_alias(t.raw_var_type(node.value_text()))
 			if typ_id != 0 { return typ_id }
 			if t.current_module_declares_const(node.value_text()) {
+				if t.selector_base_names_import(id) { return t.normalize_type_alias(node.typ) }
 				return t.const_owned_expr_type(node.value_text(), node.typ)
 			}
 			if global_type := t.current_module_global_type(node.value_text()) {
@@ -28028,7 +28037,7 @@ fn (t &Transformer) raw_expr_type_without_smartcast(id NodeId) u32 {
 			if global_name := t.imported_global_name(node.value_text()) {
 				return t.normalize_type_alias(t.globals.value_id(global_name))
 			}
-			if const_key := t.const_type_key_in_context(node.value_text(), t.cur_module, t.cur_file) {
+			if const_key := t.const_key_for_ident(node, t.cur_module, t.cur_file) {
 				if const_type := t.const_type_name(const_key) {
 					return t.normalize_type_alias(const_type)
 				}
@@ -29478,7 +29487,7 @@ fn (mut t Transformer) transform_ident_expr(id NodeId, node Node) NodeId {
 				&& t.has_file_import(t.cur_file, node.value_text())
 			if typ == 0 && !is_global && !is_file_import_selector_base
 				&& (!t.in_call_callee || !t.ident_is_direct_function_callee(node.value_text())) {
-				if key := t.const_type_key_in_context(node.value_text(), t.cur_module, t.cur_file) {
+				if key := t.const_key_for_ident(node, t.cur_module, t.cur_file) {
 					t.tc.clear_resolved_fn_value(id)
 					mut const_name := key
 					if !const_name.contains('.')
@@ -29500,7 +29509,7 @@ fn (mut t Transformer) transform_ident_expr(id NodeId, node Node) NodeId {
 			// Idents are the most common node; re-annotating them in place (rather than
 			// allocating a fresh node) avoids cascading rebuilds of every enclosing
 			// expression and the associated allocations (critical under -gc none).
-			if !t.in_call_callee {
+			if !t.in_call_callee && !is_file_import_selector_base {
 				if fn_name := t.resolved_ident_fn_value_after_checker(id, node.value_text(),
 					checker_fn_value_missing)
 				{
@@ -30868,13 +30877,17 @@ fn (t &Transformer) raw_call_return_type_name(ret_name_id u32, node Node) u32 {
 	return typ
 }
 
-// resolve_ident_expr_type needs only the name, so identifiers avoid copying the full node.
-fn (t &Transformer) resolve_ident_expr_type(name string) u32 {
+// resolve_ident_expr_type takes the name, so identifiers avoid copying the full node.
+fn (t &Transformer) resolve_ident_expr_type(id NodeId, name string) u32 {
 	if sc := t.find_smartcast(name) { return t.smartcast_target_type(sc) }
 	local_type := t.normalized_var_type(name)
 
 	if local_type != 0 { return local_type }
-	if t.current_module_declares_const(name) { return t.const_owned_expr_type(name, 0) }
+	if t.current_module_declares_const(name) {
+		// The module in `mod.name` has no type, even if a constant is named `mod`.
+		if t.selector_base_names_import(id) { return 0 }
+		return t.const_owned_expr_type(name, 0)
+	}
 	if global_type := t.current_module_global_type(name) {
 		return t.normalize_type_alias(global_type)
 	}
@@ -30904,7 +30917,7 @@ fn (t &Transformer) resolve_ident_expr_type(name string) u32 {
 fn (t &Transformer) resolve_expr_type(id NodeId) u32 {
 	if id < 0 { return 0 }
 	if t.a.nodes[id].kind == .ident {
-		return t.resolve_ident_expr_type(t.a.nodes[id].value_text())
+		return t.resolve_ident_expr_type(id, t.a.nodes[id].value_text())
 	}
 	return t.resolve_nonident_expr_type(id)
 }
@@ -31522,12 +31535,9 @@ fn (t &Transformer) const_type_key_in_context(name string, module_name string, f
 		if name in t.tc.const_types && t.tc.bare_const_key_is_visible_in_module(name, module_name) {
 			return name
 		}
-		if key := t.const_suffixes[name] {
-			if key.len > 0 && t.tc.bare_const_key_is_visible_in_module(key, module_name) {
-				return key
-			}
-		}
-		return none
+		// A constant of another module is not visible without its module, except one of `os`
+		// in a V script.
+		return t.tc.vsh_os_const_key_in_file(name, file)
 	}
 	if name in t.tc.const_types { return name }
 	base := name.all_before_last('.')
@@ -31550,6 +31560,30 @@ fn (t &Transformer) const_type_key_in_context(name string, module_name string, f
 		if key.len > 0 { return key }
 	}
 	return none
+}
+
+// const_key_for_ident returns the key of the constant that an identifier names. The module
+// that the identifier was written in decides: a field default, a constant initializer or a
+// node that a lowering appended can be read while another module is current. `module_name`
+// and `file` are for a synthesized identifier.
+fn (t &Transformer) const_key_for_ident(node &Node, module_name string, file string) ?string {
+	if isnil(t.tc) || !t.const_selector_may_match(node.value) { return none }
+	source_file := t.tc.source_file_at(node.pos) or {
+		return t.const_type_key_in_context(node.value, module_name, file)
+	}
+	return t.const_type_key_in_context(node.value, t.tc.module_of_file(source_file), source_file)
+}
+
+// const_key_for_expr returns the key of the constant that an identifier or a selector names
+// in the code of `module_name`.
+fn (t &Transformer) const_key_for_expr(id NodeId, module_name string, file string) ?string {
+	if !t.valid_node_id(id) { return none }
+	node := t.a.node(id)
+	if node.kind == .ident { return t.const_key_for_ident(node, module_name, file) }
+	if node.kind in [.as_expr, .paren] && node.children_count > 0 {
+		return t.const_key_for_expr(t.first_child(node), module_name, file)
+	}
+	return t.const_type_key_in_context(t.expr_key(id), module_name, file)
 }
 
 // const_entry_type_name supports const entry type name handling for Transformer.
@@ -32419,7 +32453,13 @@ fn (t &Transformer) resolve_interface_pattern(pattern_id u32, subject_type_id u3
 			}
 		} else if t.tc.named_type_implements_interface(candidate_source_id_3, iface) {
 			// Use the canonical type ID registered for interface implementations.
-			return t.tc.parse_resolution_type_in_file(candidate_source_id_3, t.cur_file).source_type_id()
+			resolved := t.tc.parse_resolution_type_in_file(candidate_source_id_3, t.cur_file).source_type_id()
+			// Parsing drops the `main.` lock of a pattern, which this module still needs.
+			return if source_type_syntax(candidate_source_id_3).main_fragment() {
+				t.lock_colliding_main_generic_type_text(resolved, t.cur_module)
+			} else {
+				resolved
+			}
 		}
 	}
 	return none

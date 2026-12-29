@@ -9796,6 +9796,18 @@ fn (tc &TypeChecker) ident_is_module_selector_base(id flat.NodeId) bool {
 	return tc.valid_node_id(parent_id) && tc.a.node(parent_id).kind == .selector && tc.a.child(tc.a.node(parent_id), 0) == current_id
 }
 
+// selector_base_names_import reports whether the ident names an imported module, as `os` in
+// `os.args`, even when another file of the module declares a function or constant of that name.
+// In `(os).args` it names that function or constant, as in the later passes.
+fn (tc &TypeChecker) selector_base_names_import(id flat.NodeId) bool {
+	name := tc.a.node(id).value
+	if !tc.has_explicit_import(name) || tc.ident_resolves_to_value(name) {
+		return false
+	}
+	parent_id := tc.direct_parent_id(id)
+	return tc.valid_node_id(parent_id) && tc.a.node(parent_id).kind == .selector && tc.a.child(tc.a.node(parent_id), 0) == id
+}
+
 fn (tc &TypeChecker) ident_uses_forbidden_closure_capture(name string) bool {
 	if !tc.fn_context.closure_forbidden_captures[name]
 		|| tc.fn_context.closure_scope == unsafe { nil } {
@@ -10493,8 +10505,9 @@ fn (tc &TypeChecker) selector_fn_value_key(node flat.Node) ?string {
 	}
 	if base.kind == .selector && base.children_count > 0 {
 		if inner := tc.child_of_kind(base, 0, .ident) {
-			if tc.ident_resolves_to_value(inner.value) || inner.value in tc.const_types
-				|| tc.qualify_const_name(inner.value) in tc.const_types {
+			if tc.ident_resolves_to_value(inner.value) || (!tc.has_explicit_import(inner.value)
+				&& (inner.value in tc.const_types
+					|| tc.qualify_const_name(inner.value) in tc.const_types)) {
 				return none
 			}
 			mod_name := tc.resolve_import_alias(inner.value) or { inner.value }
@@ -12584,8 +12597,7 @@ fn (tc &TypeChecker) const_int_expr(id flat.NodeId, module_name string, seen []s
 			return tc.const_int_enum_selector_value(node.value)
 		}
 		.selector {
-			return tc.const_int_value_in_module(tc.source_text_for_node(id), module_name,
-				seen)
+			return tc.const_int_value_in_module(tc.expr_key(id), module_name, seen)
 		}
 		.sizeof_expr {
 			return tc.const_sizeof_type_value(node.source_value_id())
@@ -12820,8 +12832,7 @@ fn (tc &TypeChecker) const_uint_expr(id flat.NodeId, module_name string, seen []
 			}
 		}
 		.selector {
-			if v := tc.const_uint_value_in_module(tc.source_text_for_node(id), module_name,
-				seen) {
+			if v := tc.const_uint_value_in_module(tc.expr_key(id), module_name, seen) {
 				return v
 			}
 		}
@@ -12994,8 +13005,32 @@ fn type_implements_interface_guarded(tc &TypeChecker, actual &Type, expected Int
 		}
 		return true
 	}
-	concrete_name_id := method_type_name(clean)
+	concrete_name_id := tc.lock_main_homonym_name(method_type_name(clean))
 	return concrete_name_id != 0 && named_type_implements_interface_guarded(tc, concrete_name_id, expected.source_type_id(), visited)
+}
+
+// lock_main_homonym_name returns the bare name of a main type as `main.Name` when the
+// current module sees a type of the same name, which a lookup there would find instead.
+fn (tc &TypeChecker) lock_main_homonym_name(name_id u32) u32 {
+	if name_id == 0 || tc.cur_module in ['', 'main', 'builtin']
+		|| flat.source_type_shape(name_id).has(.dotted) || is_builtin_type_name_id(name_id) {
+		return name_id
+	}
+	syntax := flat.source_type_syntax(name_id)
+	decl_id := if syntax.generic_app_valid() { syntax.generic_app_base() } else { name_id }
+	homonym_id := tc.qualify_type_name(decl_id)
+	if homonym_id == decl_id || !tc.type_symbol_known(homonym_id) {
+		return name_id
+	}
+	owner := tc.struct_modules[decl_id] or {
+		tc.sum_modules[decl_id] or {
+			tc.enum_modules[decl_id] or { tc.type_alias_modules[decl_id] or { return name_id } }
+		}
+	}
+	if owner !in ['', 'main'] {
+		return name_id
+	}
+	return flat.source_type_composition_two(.qualified, checker_source_main_module, name_id)
 }
 
 fn (tc &TypeChecker) builtin_array_field_type(name string) ?Type {
@@ -14803,7 +14838,7 @@ fn (tc &TypeChecker) concrete_alias_targets(concrete_name_id u32, qualified_id u
 			alias_target_source_id
 		}
 		if alias_target_id != alias_id && alias_target_id != concrete_name_id {
-			targets << alias_target_id
+			targets << tc.lock_main_homonym_name(alias_target_id)
 		}
 	}
 	if !isnil(memo) {
@@ -16263,8 +16298,9 @@ pub fn (tc &TypeChecker) struct_fields_for_type(struct_name_id u32) []StructFiel
 	return tc.struct_fields_for_init(struct_name_id)
 }
 
+// struct_field_type returns the semantic type of a struct field.
 @[direct_array_access; inline]
-fn (tc &TypeChecker) struct_field_type(struct_name_id u32, field_name string) ?Type {
+pub fn (tc &TypeChecker) struct_field_type(struct_name_id u32, field_name string) ?Type {
 	if !isnil(tc.type_cache) {
 		cache := tc.type_cache
 		slot := struct_field_cache_slot(struct_name_id, field_name)
@@ -20947,6 +20983,10 @@ fn (tc &TypeChecker) infer_unannotated_expr_type(id flat.NodeId, node &flat.Node
 				if typ := tc.cur_scope.lookup_before_id(name_id, tc.file_scope) {
 					return typ
 				}
+			}
+			// The module in `mod.name` has no type, even if a function or constant is named `mod`.
+			if tc.selector_base_names_import(id) {
+				return unknown_type_quoting('unknown identifier', name)
 			}
 			qname_id := tc.qualify_type_name(name_id)
 			if qname_id != name_id {
