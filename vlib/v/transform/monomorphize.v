@@ -11959,6 +11959,9 @@ fn (mut t Transformer) clone_generic_node_from(node Node, args_ids []u32, is_roo
 			t.pop_smartcast()
 		}
 		t.generic_typeof_smartcasts.trim(typeof_smartcasts_len)
+		if node.kind == .match_branch && i < t.count_conds(node) {
+			t.lock_cloned_match_pattern(t.child(node, i), child)
+		}
 		t.generic_clone_children[scratch_start + i] = child
 		if node.kind == .if_expr && i == 0 {
 			t.unwrap_cloned_if_guard_binding(child)
@@ -14470,12 +14473,7 @@ fn (t &Transformer) subst_type(typ_id u32, args_ids []u32) u32 {
 fn (mut t Transformer) subst_node_source_value(node Node, args_ids []u32) u32 {
 	source := node.source_value_id()
 	match node.kind {
-		.is_expr {
-			// A comptime loop variable must remain a bare name until the loop is unrolled.
-			if node.value_text() in t.cloning_comptime_for_vars { return source }
-			return t.resolve_substituted_type_text(t.subst_type(source, args_ids))
-		}
-		.array_init, .map_init, .struct_init, .assoc, .cast_expr, .as_expr, .offsetof_expr {
+		.array_init, .map_init, .struct_init, .assoc, .cast_expr, .offsetof_expr {
 			substituted := t.subst_type(source, args_ids)
 			if node.kind == .cast_expr && substituted != source
 				&& t.generic_type_text_contains_alias(substituted, t.cur_module) {
@@ -14485,9 +14483,14 @@ fn (mut t Transformer) subst_node_source_value(node Node, args_ids []u32) u32 {
 			}
 			return t.resolve_substituted_type_text(substituted)
 		}
-		.sizeof_expr, .typeof_expr {
+		.sizeof_expr, .typeof_expr, .is_expr, .as_expr {
+			// A comptime loop variable must remain a bare name until the loop is unrolled.
+			if node.kind == .is_expr && node.value_text() in t.cloning_comptime_for_vars {
+				return source
+			}
 			substituted := t.subst_type(source, args_ids)
-			// An unchanged sizeof/typeof operand can be a local expression name.
+			// An unchanged sizeof/typeof operand can be a local expression name, and an
+			// unchanged `is`/`as` type belongs to this module, not to a main homonym.
 			return if substituted == source {
 				source
 			} else {
@@ -14817,6 +14820,23 @@ fn (t &Transformer) lock_colliding_main_substitution_type_text(original_id u32, 
 		return flat.source_type_composition(.generic, parts)
 	}
 	return t.lock_colliding_main_generic_type_text(concrete, module_name)
+}
+
+// lock_cloned_match_pattern locks a cloned `Bound[T]` match pattern, which is an
+// expression node, as the type of a cloned `is` is locked.
+fn (mut t Transformer) lock_cloned_match_pattern(source_id NodeId, clone_id NodeId) {
+	source := t.a.nodes[int(source_id)]
+	if source.kind !in [.ident, .selector] || !has_shape(source.source_value_id(), .bracketed) {
+		return
+	}
+	pattern := t.type_pattern_name(source_id)
+	substituted := t.type_pattern_name(clone_id)
+	if pattern == substituted { return }
+	locked := t.lock_colliding_main_substitution_type_text(pattern, substituted, t.cur_module, t.active_generic_params)
+	if locked == substituted { return }
+	// A selector keeps its module in its child.
+	value := if source.kind == .selector { unqualified_type(locked) } else { locked }
+	t.set_node_source_value(int(clone_id), value)
 }
 
 fn (t &Transformer) qualify_decl_module_generic_base_id(base_id u32, module_name string) u32 {
@@ -15366,7 +15386,16 @@ fn (t &Transformer) subst_comptime_type_operand(raw string, args_ids []u32) stri
 			return source_type_name(t.subst_type(source_type_id(base), args_ids)) + '.typ'
 		}
 	}
-	return source_type_name(t.resolve_substituted_type_text(t.subst_type(source_type_id(clean), args_ids)))
+	source := source_type_id(clean)
+	mut substituted := t.subst_type(source, args_ids)
+	if substituted != source {
+		// Pin the substituted argument to its caller before resolving the operand.
+		substituted = t.lock_colliding_main_substitution_type_text(source, substituted, t.cur_module, t.active_generic_params)
+	} else {
+		// An unchanged operand names types of this module, never their main homonyms.
+		substituted = t.qualify_generic_alias_cast_type_text(source)
+	}
+	return source_type_name(t.resolve_substituted_type_text(substituted))
 }
 
 fn (mut t Transformer) subst_comptime_type_test_operand(raw string, args_ids []u32) string {

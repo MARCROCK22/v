@@ -6163,7 +6163,8 @@ fn (tc &TypeChecker) interface_actual_field(concrete_name_id u32, field_name str
 		}
 	}
 	mut candidates := [concrete_name_id]
-	underlying_name_id := method_type_name(unalias_type(tc.parse_type(concrete_name_id)))
+	// A main type keeps its identity here: the current module can have a type of its name.
+	underlying_name_id := tc.lock_main_homonym_name(method_type_name(unalias_type(tc.parse_type(concrete_name_id))))
 	if underlying_name_id != 0 && underlying_name_id !in candidates {
 		candidates << underlying_name_id
 	}
