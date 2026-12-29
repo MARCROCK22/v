@@ -1,0 +1,11 @@
+mod.Rec{
+    r: mod.Mine(mod.First{
+        n: 7
+    })
+}
+mod.Box[int]{
+    b: mod.Inner[int]{
+        v: 0
+        k: 5
+    }
+}

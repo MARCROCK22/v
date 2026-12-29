@@ -1,0 +1,1 @@
+"$V" $F run . > o 2> e && { echo accepted; cat o; } || { grep -q "error: " e && ! grep -q "C compilation" e && echo rejected; }; tail -5 e >&2
