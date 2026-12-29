@@ -10416,10 +10416,11 @@ fn (g &FlatGen) checker_struct_field_type(type_name_id u32, field_name string) ?
 }
 
 fn (g &FlatGen) checker_owner_field_type(owner_id u32, field_name string) ?types.Type {
-	raw_source_id := g.tc.struct_field_type_name(owner_id, field_name) or { return none }
-	typ := g.tc.parse_type(raw_source_id)
+	// The registered type is semantic. Parsing its text again would read the bare name
+	// of a main type in the current module, which can declare a type of the same name.
+	typ := g.tc.struct_field_type(owner_id, field_name) or { return none }
 	if typ !is types.Unknown && typ !is types.Void {
-		return *typ
+		return typ
 	}
 	return none
 }

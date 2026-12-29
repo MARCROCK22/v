@@ -2628,6 +2628,19 @@ fn (g &FlatGen) import_alias_module_for_file(alias string, file string) ?string 
 	return none
 }
 
+// import_of_own_name returns the module that the current file imports under `name`, a
+// name of its own module `current`. As in the checker, the import alias comes first.
+fn (g &FlatGen) import_of_own_name(name string, current string) ?string {
+	if g.tc.cur_file.len == 0 {
+		return none
+	}
+	mod := g.tc.file_imports[g.tc.cur_file + '\n' + name] or { return none }
+	if mod == current {
+		return none
+	}
+	return mod
+}
+
 fn (g &FlatGen) selector_base_module(name string) ?string {
 	if name.len == 0 {
 		return none
@@ -2636,6 +2649,9 @@ fn (g &FlatGen) selector_base_module(name string) ?string {
 		current := if g.tc.cur_module.len > 0 { g.tc.cur_module } else { 'main' }
 		short := current.all_after_last('.')
 		if name == current || name == short || name == g.const_storage_name(current, short) {
+			if mod := g.import_of_own_name(name, current) {
+				return mod
+			}
 			if g.current_module_const_ref_name(short) != none {
 				return none
 			}
@@ -2677,6 +2693,9 @@ fn (g &FlatGen) selector_base_module_for_member(name string, member string) ?str
 		short := current.all_after_last('.')
 		if name == current || name == short || name == g.const_storage_name(current, short)
 			|| name == '${current}.${short}' {
+			if mod := g.import_of_own_name(name, current) {
+				return mod
+			}
 			if g.current_module_const_ref_name(short) != none {
 				storage := g.const_storage_name(current, member)
 				if storage in g.const_vals || storage in g.tc.const_types {
@@ -10499,7 +10518,7 @@ fn (mut g FlatGen) gen_call(id flat.NodeId, node &flat.Node) {
 						} else if !receiver_wants_ptr && is_ptr_base {
 							g.write('*')
 						}
-						g.gen_expr(receiver_expr_id)
+						g.gen_receiver_expr(receiver_expr_id)
 						if materialize_receiver {
 							g.write('})[0]')
 						}
@@ -11432,6 +11451,15 @@ fn (mut g FlatGen) gen_stack_value_free_receiver(base_id flat.NodeId, method_nam
 	base_ct := g.tc.c_type(base_type)
 	g.write(g.heap_local_memdup_expr(g.expr_to_string(value_id).trim_space(), base_type, base_ct, false))
 	return true
+}
+
+// gen_receiver_expr generates the receiver of a method call. The type that the context expects is
+// the one of the call's result: in `println(same(x).str())`, `same(x)` is not a `string`.
+fn (mut g FlatGen) gen_receiver_expr(id flat.NodeId) {
+	old_expected := g.expected_expr_type
+	g.expected_expr_type = cgen_void_type
+	g.gen_expr(id)
+	g.expected_expr_type = old_expected
 }
 
 fn (mut g FlatGen) gen_deref_method_receiver(receiver_id flat.NodeId, expected types.Type) bool {
@@ -17737,7 +17765,7 @@ fn (mut g FlatGen) gen_transformed_method_ident_call(id flat.NodeId, node flat.N
 		} else if !receiver_wants_ptr && receiver_is_ptr {
 			g.write('*')
 		}
-		g.gen_expr(receiver_expr_id)
+		g.gen_receiver_expr(receiver_expr_id)
 		if materialize_receiver {
 			g.write('})[0]')
 		}

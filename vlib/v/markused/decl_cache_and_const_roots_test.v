@@ -184,6 +184,54 @@ fn main() {
 	assert full['f32.str']
 }
 
+fn test_generic_usage_detection_follows_comparison_operators() {
+	declarations := 'module main
+struct Version {
+	n int
+}
+struct Release {
+	version Version
+}
+struct Box[T] {
+	value T
+}
+fn show[T](value T) string {
+	return "show \${value}"
+}
+fn same_text(a Version, b Version) bool {
+	return show(a.n) == show(b.n)
+}
+fn (a Box[T]) == (b Box[T]) bool {
+	return a.value == b.value
+}
+'
+	generic_equal := 'fn (a Version) == (b Version) bool {
+	return same_text(a, b)
+}
+'
+	generic_less := 'fn (a Version) < (b Version) bool {
+	return show(a.n) < show(b.n)
+}
+'
+	plain_equal := 'fn (a Version) == (b Version) bool {
+	return a.n == b.n
+}
+'
+	for i, case in [
+		[generic_equal, 'println(Version{1} in [Version{1}])', 'true'],
+		[generic_equal, 'println([Version{1}].contains(Version{1}))', 'true'],
+		[generic_equal, 'println(Release{Version{1}} == Release{Version{1}})', 'true'],
+		[generic_less, 'mut versions := [Version{2}, Version{1}]
+	versions.sort()', 'true'],
+		[plain_equal, 'println(Version{1} in [Version{1}])', 'false'],
+	] {
+		a, tc := checked_entry_source('comparison_operator_${i}', declarations + case[0] +
+			'fn main() {\n\t' + case[1] + '\n}\n')
+		_, uses_generics := mark_used_with_generic_usage(a, tc)
+		assert uses_generics.str() == case[2], case[1]
+	}
+}
+
 fn test_generic_usage_detection_follows_generic_struct_fields() {
 	a, tc := checked_entry_source('generic_detection', 'module main
 struct Box[T] {
@@ -209,6 +257,82 @@ fn main() {
 ')
 	_, plain_uses_generics := mark_used_with_generic_usage(plain, plain_tc)
 	assert !plain_uses_generics
+}
+
+fn test_generic_usage_detection_counts_loops_that_transform_unrolls() {
+	declarations := 'module main
+struct Command {}
+struct Amount {
+	n int
+}
+enum Color {
+	red
+}
+struct Holder {
+	callback fn () = fn () {
+		$for method in Command.methods {
+			Command{}.$method()
+		}
+	}
+}
+struct Outer {
+	Holder
+}
+fn show[T](value T) {
+	println(value)
+}
+fn (c Command) run() {
+	show(1)
+}
+fn (a Amount) str() string {
+	show(1)
+	return "amount"
+}
+fn unused() {
+	$for method in Command.methods {
+		Command{}.$method()
+	}
+}
+'
+	methods_loop := '$for method in Command.methods {
+		Command{}.$method()
+	}'
+	bodies := {
+		'methods':          methods_loop
+		'fields':           '$for field in Amount.fields {
+		println(field.name)
+	}'
+		'values':           '$for value in Color.values {
+		println(value.name)
+	}'
+		'default':          'holder := Holder{}
+	holder.callback()'
+		'embedded_default': 'outer := Outer{}
+	outer.callback()'
+		'array_of_default': 'holders := []Holder{len: 1}
+	holders[0].callback()'
+	}
+	for name, body in bodies {
+		a, tc := checked_entry_source('reflected_generic_call_${name}', declarations +
+			'fn main() {\n\t' + body + '\n}\n')
+		_, uses_generics := mark_used_with_generic_usage(a, tc)
+		assert uses_generics, name
+	}
+	script, script_tc := checked_entry_source('script_reflected_generic_call', declarations +
+		methods_loop + '\n')
+	_, script_uses_generics := mark_used_with_generic_usage(script, script_tc)
+	assert script_uses_generics
+	for name, body in {
+		'plain':            'println("plain")'
+		'provided_default': 'holder := Holder{callback: unsafe { nil }}
+	println(isnil(holder.callback))'
+	} {
+		plain, plain_tc := checked_entry_source('unreached_reflected_generic_call_${name}',
+			declarations + 'fn main() {\n\t' + body + '\n}\n')
+		plain_used, plain_uses_generics := mark_used_with_generic_usage(plain, plain_tc)
+		assert !plain_uses_generics, name
+		assert !plain_used['Command.run'], name
+	}
 }
 
 fn test_index_overload_compound_assignment_keeps_operator_methods() {

@@ -25438,6 +25438,21 @@ fn transform_is_anonymous_struct_name(name_id u32) bool {
 	return query.has(.anon_struct_prefix) || query.has(.anon_union_prefix)
 }
 
+// written_type_name resolves the bare type name `name_id` that the literal `id` has, through the
+// selective imports of the file that wrote it. The sum type table lists the sum types of every
+// module by their short names too, so a name left bare can be taken for one of another module.
+fn (t &Transformer) written_type_name(id NodeId, name_id u32) u32 {
+	syntax := source_type_syntax(name_id)
+	is_generic := syntax.generic_app_valid()
+	base := if is_generic { syntax.generic_app_base() } else { name_id }
+	if is_dotted_type(base) || !t.sum_types.contains(base) { return name_id }
+	// A specialized `T{}` was made after parsing. It names a type of the caller, not of this file.
+	if int(id) >= t.a.parsed_node_count { return name_id }
+	selected := t.selective_import_type_name_for_file(t.cur_file, base) or { return name_id }
+	if !is_generic { return selected }
+	return flat.source_type_composition_two(.concat, selected, syntax.generic_app_legacy_suffix())
+}
+
 // transform_struct_init transforms transform struct init data for transform.
 fn (mut t Transformer) transform_struct_init(id NodeId, node Node) NodeId {
 	if node.flags & flat.node_flag_deferred_generic_init != 0 && !isnil(t.tc) {
@@ -25457,7 +25472,7 @@ fn (mut t Transformer) transform_struct_init(id NodeId, node Node) NodeId {
 		}
 	}
 	if node.value_text().len > 0 {
-		clean_value_id := t.normalize_type_alias(node.source_value_id())
+		clean_value_id := t.normalize_type_alias(t.written_type_name(id, node.source_value_id()))
 		// After specialization T{...} can denote scalar or array values.
 		if node.children_count > 0 && (is_numeric_type_name(clean_value_id)
 			|| is_array_type(clean_value_id) || t.is_fixed_array_type(clean_value_id)) {
@@ -26550,7 +26565,7 @@ fn (mut t Transformer) comptime_type_expr_type(id NodeId) ?u32 {
 			return typ_id
 		}
 		if node.value_text().len > 0 {
-			return t.normalize_type_in_module(node.source_value_id(), t.cur_module)
+			return t.normalize_type_in_module(t.written_type_name(id, node.source_value_id()), t.cur_module)
 		}
 		return none
 	}
@@ -32419,7 +32434,13 @@ fn (t &Transformer) resolve_interface_pattern(pattern_id u32, subject_type_id u3
 			}
 		} else if t.tc.named_type_implements_interface(candidate_source_id_3, iface) {
 			// Use the canonical type ID registered for interface implementations.
-			return t.tc.parse_resolution_type_in_file(candidate_source_id_3, t.cur_file).source_type_id()
+			resolved := t.tc.parse_resolution_type_in_file(candidate_source_id_3, t.cur_file).source_type_id()
+			// Parsing drops the `main.` lock of a pattern, which this module still needs.
+			return if source_type_syntax(candidate_source_id_3).main_fragment() {
+				t.lock_colliding_main_generic_type_text(resolved, t.cur_module)
+			} else {
+				resolved
+			}
 		}
 	}
 	return none
