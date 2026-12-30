@@ -1,0 +1,10 @@
+shapes fn 1
+main fn 1
+shapes box 1 1
+main box 1 1
+shapes box 1 1 shapes fn 1
+shapes fn 2
+main fn 2
+shapes box 2 2
+main box 2 2
+shapes box 2 2 shapes fn 2
