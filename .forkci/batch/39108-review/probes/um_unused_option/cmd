@@ -1,0 +1,1 @@
+"$V" $F -o prog.c . > log 2>&1; echo "rc=$?"; grep -c . prog.c; grep -oE "[A-Za-z0-9_]*Vec[A-Za-z0-9_]*" prog.c | sort | uniq -c

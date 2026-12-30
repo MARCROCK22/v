@@ -1,0 +1,1 @@
+"$V" $F -W -nocolor -check main.v > out.txt 2>&1; echo "rc $?"; grep -E "(warning|error):" out.txt

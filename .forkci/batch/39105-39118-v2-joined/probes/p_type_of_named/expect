@@ -1,0 +1,10 @@
+named and large literal, then u16: 164
+u16, then named and large literal: 164
+cast and large literal, then u16: 65700
+named int with a cast: 2
+int cast: 258
+named int cast twice: 258
+negative named int: 25
+shift with a cast in the count: 258
+shift with a named count: 2
+character: 26

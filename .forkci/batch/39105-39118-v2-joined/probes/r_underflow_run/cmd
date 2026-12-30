@@ -1,0 +1,1 @@
+if "$V" $F -o prog . >o 2>&1; then ./prog; echo "exit code $?"; else echo "not compiled: $(grep -oE "fixed size .*|error: .*" o | head -1)"; fi

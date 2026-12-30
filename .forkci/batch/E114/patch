@@ -1,0 +1,61 @@
+diff --git a/vlib/v/gen/v/gen.v b/vlib/v/gen/v/gen.v
+index 18f01623c4f708da96a904a880f4038ff1bd2c59..b15b4b5392c58e3ae574d46cab609448083972fe 100644
+--- a/vlib/v/gen/v/gen.v
++++ b/vlib/v/gen/v/gen.v
+@@ -1075,7 +1075,13 @@ fn (mut g Gen) expr(id flat.NodeId) {
+ 			}
+ 		}
+ 		.string_literal {
+-			g.write(g.string_literal_text(n))
++			if n.children_count == 1 && n.value == '__v_comptime_zero' {
++				// The parser turns `typeof(x).payload_type{}` into the marker of `$zero(T)`.
++				g.expr(g.a.child(n, 0))
++				g.write('{}')
++			} else {
++				g.write(g.string_literal_text(n))
++			}
+ 		}
+ 		.string_interp {
+ 			g.string_interp(id)
+diff --git a/vlib/v/gen/v/gen_test.v b/vlib/v/gen/v/gen_test.v
+index a9aaa950c855bde78c8733d40420148bf232b3c0..c945d9020f17af7e47820ba4b6a68c32a438ebb1 100644
+--- a/vlib/v/gen/v/gen_test.v
++++ b/vlib/v/gen/v/gen_test.v
+@@ -2056,6 +2056,26 @@ fn test_formatter_round_trips_typeof_types() {
+ 	assert reparse_diagnostics('typeof_as_type_reparse', out) == 0
+ }
+ 
++fn test_formatter_keeps_type_accessor_literals() {
++	source := "fn zero_of[T](x ?T) T {
++	return typeof(x).payload_type{}
++}
++
++fn main() {
++	list := [1, 2]
++	table := {
++		'a': 1.5
++	}
++	println(zero_of(?int(5)))
++	println(typeof(list).element_type{})
++	println([typeof(table).key_type{}, '__v_comptime_zero'])
++	println(typeof(list){})
++	println(\$zero(typeof(list).element_type))
++}
++"
++	assert vfmt('type_accessor_literals', source) == source
++}
++
+ fn test_channel_ops() {
+ 	out := vfmt('chan', 'fn f() {\n\tx := <-ch\n\tch <- 5\n}\n')
+ 	assert out.contains('x := <-ch')
+diff --git a/vlib/v/tests/comptime/comptime_accessor_helper/helper.v b/vlib/v/tests/comptime/comptime_accessor_helper/helper.v
+index 74000026288bb3f79221c802b4bd9bf069592ff9..f6b1f7ec3220ce5623b75276a06c33e4d3e8584a 100644
+--- a/vlib/v/tests/comptime/comptime_accessor_helper/helper.v
++++ b/vlib/v/tests/comptime/comptime_accessor_helper/helper.v
+@@ -1,5 +1,5 @@
+ module comptime_accessor_helper
+ 
+ pub fn zero_option_payload[T](x ?T) {
+-	_ := '__v_comptime_zero'
++	_ := typeof(x).payload_type{}
+ }

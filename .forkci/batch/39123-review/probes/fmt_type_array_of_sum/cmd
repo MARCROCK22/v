@@ -1,0 +1,1 @@
+"$V" fmt main.v > out.txt 2> err.txt; echo "rc $?"; diff main.v out.txt && echo kept

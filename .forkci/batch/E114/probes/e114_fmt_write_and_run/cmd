@@ -1,0 +1,1 @@
+"$V" fmt -w main.v > /dev/null 2>&1; "$V" $F run main.v

@@ -1,0 +1,1 @@
+"$V" $F run . 2>&1 | grep -q "error: fixed size cannot be zero or negative (fixed_size: -56)" && echo refused || echo accepted

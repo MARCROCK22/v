@@ -1,0 +1,1 @@
+"$V" $F -nocolor run main.v > out.txt 2>&1; echo "rc $?"; grep -A3 -E "(warning|error):" out.txt | head -20

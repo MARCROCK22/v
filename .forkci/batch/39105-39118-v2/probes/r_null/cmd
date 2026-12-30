@@ -1,0 +1,1 @@
+"$V" $F -check main.v 2>&1 | grep -E "main.v:[0-9]+:[0-9]+: error: .*cannot null cast" | grep -oE "main.v:[0-9]+" | cut -d: -f2 | sort -nu | while read -r n; do sed -n "${n}p" main.v | sed 's|.*// ||'; done; echo end

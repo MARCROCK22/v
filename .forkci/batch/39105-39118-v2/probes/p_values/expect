@@ -1,0 +1,13 @@
+quotient: 72
+power: 218
+power of a literal: 512
+logical shift: 60
+alias: 44
+u32: 10
+u32 literal over 31 bits: 4
+i32: 2
+u64: 3
+u64 of 32 ones: 15
+letters: 26
+sizes: 23
+comparison free: 8
