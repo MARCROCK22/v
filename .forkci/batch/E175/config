@@ -1,0 +1,7 @@
+BASE_SHA=8b5595c7eeecc1e94fedbda81ae32bc64e9a4a28
+BASE_RUN_CFG=52624607664
+OSES='ubuntu-24.04'
+FLAGS='default|-cc gcc'
+NEW_PROD=0
+NEAR='vlib/v/tests/global_initializer_calls_test.v vlib/v/tests/global_array_init_index_test.v vlib/v/tests/global_generic_call_initializer_address_test.v vlib/v/tests/global_inferred_const_array_test.v vlib/v/tests/global_init_array_test.v vlib/v/tests/global_initialized_by_global_address_test.v vlib/v/tests/global_map_reference_init_test.v vlib/v/tests/global_option_and_sumtype_test.v vlib/v/tests/global_struct_container_fields_init_test.v vlib/v/tests/init_global_test.v vlib/v/tests/options vlib/v/tests/builtin_arrays vlib/v/gen/c/cinit_global_nested_defaults_test.v vlib/v/gen/c/global_nested_cinit_test.v vlib/v/gen/c/const_deps_test.v'
+

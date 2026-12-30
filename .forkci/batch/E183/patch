@@ -1,0 +1,82 @@
+diff --git a/vlib/v/gen/c/cleanc.v b/vlib/v/gen/c/cleanc.v
+index 02c48e4a7c2121367326be3ad7f8f8d8c37526de..247b5fa5ed2ad52283775fda83f45c126dae88ff 100644
+--- a/vlib/v/gen/c/cleanc.v
++++ b/vlib/v/gen/c/cleanc.v
+@@ -19479,9 +19479,15 @@ fn (mut g FlatGen) gen_operator_expr(id flat.NodeId, node &flat.Node) {
+ 				child_type0 := g.usable_expr_type(child_id)
+ 				child_type := concrete_receiver_type(child_type0)
+ 				if child_type is types.Channel {
+-					elem_ct := g.value_c_type(child_type.elem_type)
+ 					tmp := g.tmp_name()
+-					g.write('({${elem_ct} ${tmp} = (${elem_ct}){0}; sync__Channel__pop(')
++					fixed := array_fixed_type(child_type.elem_type)
++					if fixed_type := fixed {
++						// As in gen_lock_expr, a fixed array is returned in a one-field struct.
++						g.write('({struct { ${g.fixed_array_c_type(fixed_type)} ret_arr; } ${tmp} = {0}; sync__Channel__pop(')
++					} else {
++						elem_ct := g.value_c_type(child_type.elem_type)
++						g.write('({${elem_ct} ${tmp} = (${elem_ct}){0}; sync__Channel__pop(')
++					}
+ 					if child_type0 is types.Pointer {
+ 						g.write('*(')
+ 						g.gen_expr(child_id)
+@@ -19490,6 +19496,9 @@ fn (mut g FlatGen) gen_operator_expr(id flat.NodeId, node &flat.Node) {
+ 						g.gen_expr(child_id)
+ 					}
+ 					g.write(', &${tmp}); ${tmp};})')
++					if fixed != none {
++						g.write('.ret_arr')
++					}
+ 					return
+ 				}
+ 				g.gen_expr(child_id)
+diff --git a/vlib/v/tests/concurrency/chan_fixed_test.v b/vlib/v/tests/concurrency/chan_fixed_test.v
+index 9890c5625ebffcf7dbcc5b346f251905f47e5491..6d4b2503be82204e09116156aa8915ac24fbd3c1 100644
+--- a/vlib/v/tests/concurrency/chan_fixed_test.v
++++ b/vlib/v/tests/concurrency/chan_fixed_test.v
+@@ -6,3 +6,45 @@ fn test_main() {
+ 	dump(a.try_pop(mut d))
+ 	assert dump(d) == [1, 2]!
+ }
++
++struct Line {
++	cells [2]string
++}
++
++fn next_row(rows chan [3]int) [3]int {
++	return <-rows
++}
++
++fn sum_of(row [3]int) int {
++	return row[0] + row[1] + row[2]
++}
++
++fn test_receive_a_fixed_array() {
++	rows := chan [3]int{cap: 4}
++	for i in 0 .. 4 {
++		rows <- [i, i + 1, i + 2]!
++	}
++	first := <-rows
++	assert first == [0, 1, 2]!
++	mut second := [3]int{}
++	second = <-rows
++	assert second == [1, 2, 3]!
++	assert sum_of(<-rows) == 9
++	assert next_row(rows) == [3, 4, 5]!
++}
++
++fn test_receive_a_fixed_array_of_strings() {
++	cells := chan [2]string{cap: 1}
++	cells <- ['a', 'b']!
++	line := Line{
++		cells: <-cells
++	}
++	assert line.cells == ['a', 'b']!
++}
++
++fn test_receive_a_fixed_array_from_a_closed_channel() {
++	rows := chan [3]int{cap: 1}
++	rows.close()
++	row := <-rows
++	assert row == [0, 0, 0]!
++}

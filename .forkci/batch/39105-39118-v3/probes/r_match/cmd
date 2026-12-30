@@ -1,0 +1,1 @@
+"$V" $F run . >o 2>&1 && cat o || { grep -q "error" o && echo refused; }

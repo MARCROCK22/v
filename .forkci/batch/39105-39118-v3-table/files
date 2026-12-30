@@ -1,0 +1,11 @@
+vlib/v/checker/tests/fixed_array_size_err.out
+vlib/v/checker/tests/fixed_array_size_err.vv
+vlib/v/checker/tests/null_c_null_as_reference_err.out
+vlib/v/checker/tests/null_c_null_as_reference_err.vv
+vlib/v/gen/c/cleanc.v
+vlib/v/tests/consts/const_narrow_int_wraps_test.v
+vlib/v/tests/consts/constant_array_size_test.v
+vlib/v/tests/pointers/null_c_null_accepted_forms_test.v
+vlib/v/types/checker.v
+vlib/v/types/checker_comptime.v
+vlib/v/types/checker_tail_stmt.v

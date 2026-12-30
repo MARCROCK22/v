@@ -1,0 +1,14 @@
+int_each 300
+int_sum 44
+int_sum_more 1044
+narrow 44
+narrow_more 244
+to_u16 300
+signed 56
+back 156
+nested 450
+negate 1156
+i8_wraps 944
+literal_cast 44
+u64 49
+i16 300

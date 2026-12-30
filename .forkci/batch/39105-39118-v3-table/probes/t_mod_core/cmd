@@ -1,0 +1,9 @@
+d=$(mktemp -d) && cp main.v "$d" && cd "$d" || exit 1
+: > refused
+for turn in 1 2 3 4 5 6 7 8 9 10 11 12; do
+	if "$V" $F -o prog . >o 2>&1; then ./prog; break; fi
+	tags=$(grep -oE "main.v:[0-9]+:[0-9]+: error" o | cut -d: -f2 | sort -nu | while read -r n; do sed -n "${n}p" main.v | grep -oE "// #[0-9]+$"; done | sort -u)
+	if [ -z "$tags" ]; then echo "no line with an error:"; grep -vE "notice|warning" o | grep -i error | head -5; break; fi
+	echo "$tags" | while read -r tag; do grep -m1 "$tag\$" main.v | sed 's/^const [a-z0-9]* = //; s/ \/\/.*//' >> refused; sed -i "\|$tag\$|d" main.v; done
+done
+echo "refused: $(grep -c . refused): $(paste -sd';' refused | head -c 300)" >&2

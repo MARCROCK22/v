@@ -1,0 +1,2 @@
+vlib/v/tests/builtin_arrays/fixed_array_const_size_test.v
+vlib/v/transform/expr.v
