@@ -1,0 +1,10 @@
+import m
+
+struct Circle {
+	z int = 1
+}
+
+fn main() {
+	println(m.Box{}.v[1].q)
+	println(Circle{}.z)
+}

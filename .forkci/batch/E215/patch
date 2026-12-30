@@ -1,0 +1,80 @@
+diff --git a/vlib/v/compiler_tests/generic_sum_field_validation_test.v b/vlib/v/compiler_tests/generic_sum_field_validation_test.v
+index 5b75756598b92e70ebcc8d87c143dbb169e7331e..4c8b170d8d5e1feefb5c3c61ecd4308bef54bf85 100644
+--- a/vlib/v/compiler_tests/generic_sum_field_validation_test.v
++++ b/vlib/v/compiler_tests/generic_sum_field_validation_test.v
+@@ -70,12 +70,50 @@ fn read_narrowed[T](e T) int {
+ 	return 0
+ }
+ 
++fn read_copy[T](e T) int {
++	if e is FieldFirst {
++		copy := e
++		return copy.value
++	}
++	return 0
++}
++
++fn read_match_copy[T](e T) int {
++	return match e {
++		FieldFirst {
++			copy := e
++			copy.value
++		}
++		else {
++			0
++		}
++	}
++}
++
++struct FieldPair[T] {
++	left T
++}
++type PairExpr = FieldPair[int] | FieldOther
++
++fn read_pair[S, T](e S, other T) T {
++	if e is FieldPair[T] {
++		copy := e
++		return copy.left
++	}
++	return other
++}
++
+ fn main() {
+ 	assert read_field(FieldExpr(FieldFirst{3})) == 3
+ 	assert read_field(FieldExpr(FieldSecond{7})) == 7
+ 	assert FieldBox[FieldExpr]{item: FieldSecond{9}}.read() == 9
+ 	assert read_narrowed(NarrowExpr(FieldFirst{11})) == 11
+ 	assert read_narrowed(NarrowExpr(FieldOther{13})) == 0
++	assert read_copy(NarrowExpr(FieldFirst{17})) == 17
++	assert read_copy(NarrowExpr(FieldOther{19})) == 0
++	assert read_match_copy(NarrowExpr(FieldFirst{23})) == 23
++	assert read_pair(PairExpr(FieldPair[int]{7}), 1) == 7
++	assert read_pair(PairExpr(FieldOther{}), 1) == 1
+ }
+ '
+ 
+diff --git a/vlib/v/types/checker_tail_stmt.v b/vlib/v/types/checker_tail_stmt.v
+index 6dd8416c15be7ae6814c208821d0bb46750b5f99..9a08badba56781cce57abf0378834950d33eec5f 100644
+--- a/vlib/v/types/checker_tail_stmt.v
++++ b/vlib/v/types/checker_tail_stmt.v
+@@ -18084,7 +18084,10 @@ fn (tc &TypeChecker) condition_may_smartcast_key(id flat.NodeId, key string) boo
+ // conditions even when a closer branch already determined the type.
+ fn (tc &TypeChecker) lexical_smartcast_type_in_parents(id flat.NodeId, key string, match_only bool) ?Type {
+ 	idx := int(id)
+-	if idx < 0 || idx >= tc.parsed_nodes_len || key == '' || !valid_string_data(key) {
++	// The clone of a generic function comes after the parsed nodes. `b := s` asks for
++	// its branch there, too; the parent links below only know the parsed nodes.
++	parsed := idx < tc.parsed_nodes_len
++	if idx < 0 || (match_only && !parsed) || key == '' || !valid_string_data(key) {
+ 		return none
+ 	}
+ 	mut current := id
+@@ -18093,7 +18096,7 @@ fn (tc &TypeChecker) lexical_smartcast_type_in_parents(id flat.NodeId, key strin
+ 	mut depth := 1
+ 	// Every query resolves its narrowing from the current scope. Only the
+ 	// parent links are shared across repeated queries and function bodies.
+-	use_parent_links := tc.cache_lexical_parents && tc.node_indexes_trusted
++	use_parent_links := parsed && tc.cache_lexical_parents && tc.node_indexes_trusted
+ 	if use_parent_links {
+ 		linked_parent, linked_child, linked_depth := tc.lexical_parent_link(id)
+ 		parent_id = linked_parent

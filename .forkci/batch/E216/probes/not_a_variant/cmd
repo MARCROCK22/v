@@ -1,0 +1,1 @@
+"$V" $F -nocolor -o x . 2>&1 | grep -aq 'error: cannot cast `Act` to `lib.Bound' && echo refused

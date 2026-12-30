@@ -1,0 +1,8 @@
+BASE_SHA=8b5595c7eeecc1e94fedbda81ae32bc64e9a4a28
+BASE_RUN_CFG=52624607664
+OSES='ubuntu-24.04'
+FLAGS='default|-cc gcc|-no-parallel'
+PROBE_FLAGS='default|-cc gcc|-no-parallel'
+NEW_PROD=0
+NEAR='vlib/v/tests/sumtypes vlib/v/tests/generics vlib/v/tests/interfaces vlib/v/tests/options vlib/v/types vlib/v/compiler_tests/generic_sum_field_validation_test.v vlib/v/compiler_tests/generic_body_check_test.v vlib/v/compiler_tests/generic_value_diagnostics_test.v vlib/v/compiler_tests/generic_return_validation_test.v vlib/v/compiler_tests/check_generic_instances_test.v vlib/v/compiler_tests/smartcast_mut_decl_inference_test.v vlib/v/compiler_tests/sumtype_flow_narrowing_test.v vlib/v/compiler_tests/review_checker_regressions_test.v vlib/v/compiler_tests/type_checker_errors_test.v vlib/v/compiler_tests/generic_sum_type_codegen_test.v'
+

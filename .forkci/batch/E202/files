@@ -1,0 +1,6 @@
+vlib/v/tests/main_const_beats_homonymous_global/limits/limits.v
+vlib/v/tests/main_const_beats_homonymous_global/main_const_beats_homonymous_global_test.v
+vlib/v/tests/main_const_beats_homonymous_global/v.mod
+vlib/v/transform/fn.v
+vlib/v/transform/for.v
+vlib/v/transform/interface.v

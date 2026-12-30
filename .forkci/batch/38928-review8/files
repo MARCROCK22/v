@@ -1,0 +1,17 @@
+vlib/v/gen/c/interface.v
+vlib/v/gen/c/struct.v
+vlib/v/gen/c/sumtype.v
+vlib/v/markused/markused.v
+vlib/v/tests/structs/default_exprs_makers/default_exprs_makers.v
+vlib/v/tests/structs/default_exprs_marks/default_exprs_marks.v
+vlib/v/tests/structs/default_exprs_mod/default_exprs_mod.v
+vlib/v/tests/structs/imported_defaults_dep/imported_defaults_dep.v
+vlib/v/tests/structs/imported_defaults_mod/imported_defaults_mod.v
+vlib/v/tests/structs/imported_struct_default_exprs_test.v
+vlib/v/tests/structs/imported_struct_default_fn_literal_test.v
+vlib/v/tests/structs/imported_struct_default_interface_test.v
+vlib/v/tests/structs/imported_struct_none_defaults_test.v
+vlib/v/tests/structs/imported_struct_recursive_sum_default_test.v
+vlib/v/transform/struct.v
+vlib/v/transform/sum.v
+vlib/v/transform/transform.v
