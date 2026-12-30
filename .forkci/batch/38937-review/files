@@ -1,0 +1,9 @@
+vlib/v/gen/c/interface.v
+vlib/v/gen/c/struct.v
+vlib/v/tests/structs/default_exprs_makers/default_exprs_makers.v
+vlib/v/tests/structs/default_exprs_mod/default_exprs_mod.v
+vlib/v/tests/structs/imported_struct_default_exprs_test.v
+vlib/v/tests/structs/imported_struct_default_fn_literal_test.v
+vlib/v/tests/structs/imported_struct_default_interface_test.v
+vlib/v/transform/struct.v
+vlib/v/transform/transform.v
