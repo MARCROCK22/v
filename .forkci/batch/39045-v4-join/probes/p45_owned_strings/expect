@@ -1,0 +1,6 @@
+aaa|aaabbb|01
+aaabbb|aaabbbbbb|12
+aaabbbbbb|aaabbbbbbbbb|23
+xx|xxzz
+yy|yyzz
+['xxzz', 'yyzz']

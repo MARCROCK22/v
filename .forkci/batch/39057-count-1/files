@@ -1,0 +1,6 @@
+vlib/v/tests/sumtypes/same_named_variants/import_names_test.v
+vlib/v/tests/sumtypes/same_named_variants/left/left.v
+vlib/v/tests/sumtypes/same_named_variants/right/right.v
+vlib/v/tests/sumtypes/same_named_variants/same_named_variants_test.v
+vlib/v/transform/sum.v
+vlib/v/transform/transform.v

@@ -1,0 +1,168 @@
+diff --git a/vlib/v/tests/builtin_arrays/array_to_string_test.v b/vlib/v/tests/builtin_arrays/array_to_string_test.v
+index 502f13fc695ae7c25dcefbf55bd65a669e83c770..88bde88b36e7b6717b3802a6ef46871a273598f4 100644
+--- a/vlib/v/tests/builtin_arrays/array_to_string_test.v
++++ b/vlib/v/tests/builtin_arrays/array_to_string_test.v
+@@ -55,3 +55,51 @@ fn test_interpolation_array_of_map_to_string() {
+ 	}
+ 	assert '${ams}' == "[{'a': 'b', 'c': 'd'}, {'e': 'f', 'g': 'h'}]"
+ }
++
++struct Shelf {
++mut:
++	ids []int
++}
++
++fn mut_param_text(mut a []int) string {
++	return a.str()
++}
++
++// `mut a []int` is stored as a pointer, but `a` is not a reference in the program: no `&`.
++fn test_str_of_a_mutable_array_is_the_text_of_its_value() {
++	mut a := [1, 2]
++	assert mut_param_text(mut a) == '[1, 2]'
++	mut rows := [[1, 2], [3]]
++	mut texts := []string{}
++	for mut row in rows {
++		row << 4
++		texts << row.str()
++	}
++	assert texts == ['[1, 2, 4]', '[3, 4]']
++	text := fn [mut a] () string {
++		a << 3
++		return a.str()
++	}
++	assert text() == '[1, 2, 3]'
++	mut shelf := Shelf{[7]}
++	assert mut_param_text(mut shelf.ids) == '[7]'
++}
++
++fn mut_reference_text(mut a &[]int) string {
++	return a.str()
++}
++
++fn test_str_of_a_reference_to_an_array_keeps_the_reference_mark() {
++	mut a := [1, 2]
++	mut p := unsafe { &a }
++	assert p.str() == '&[1, 2]'
++	assert mut_reference_text(mut p) == '&[1, 2]'
++	literal_text := fn (mut a &[]int) string {
++		return a.str()
++	}
++	assert literal_text(mut p) == '&[1, 2]'
++	value_text := fn (mut a []int) string {
++		return a.str()
++	}
++	assert value_text(mut a) == '[1, 2]'
++}
+diff --git a/vlib/v/tests/builtin_arrays/fixed_array_to_string_test.v b/vlib/v/tests/builtin_arrays/fixed_array_to_string_test.v
+index baa72abc1f3f810c116b39374b5a897d4ff27b4c..28c3bbf59247e9c67c827861a41b87202f6d9963 100644
+--- a/vlib/v/tests/builtin_arrays/fixed_array_to_string_test.v
++++ b/vlib/v/tests/builtin_arrays/fixed_array_to_string_test.v
+@@ -39,3 +39,26 @@ fn test_fixed_array_to_string() {
+ 	d2[2] = 3.3
+ 	assert '${d2}' == '[1.1, 2.2, 3.3]'
+ }
++
++fn fixed_mut_param_text(mut a [3]int) string {
++	a[0] = 9
++	assert a.str() == '${a}'
++	return a.str()
++}
++
++fn any_mut_param_text[T](mut a T) string {
++	return a.str()
++}
++
++fn test_str_of_a_mutable_fixed_array_is_the_text_of_its_value() {
++	mut a := [1, 2, 3]!
++	assert fixed_mut_param_text(mut a) == '[9, 2, 3]'
++	assert any_mut_param_text(mut a) == '[9, 2, 3]'
++	mut rows := [[1, 2]!, [3, 4]!]
++	mut texts := []string{}
++	for mut row in rows {
++		row[1] = 5
++		texts << row.str()
++	}
++	assert texts == ['[1, 5]', '[3, 5]']
++}
+diff --git a/vlib/v/transform/fn.v b/vlib/v/transform/fn.v
+index 7c728e6cccb5b4268a9e8d88ec749cfc7de8adde..ca501fbbefe4668c77cd0176e48d6c3b2da3e6c2 100644
+--- a/vlib/v/transform/fn.v
++++ b/vlib/v/transform/fn.v
+@@ -6323,7 +6323,13 @@ fn (mut t Transformer) wrap_string_conversion(expr NodeId, typ_id u32) NodeId {
+ 		return t.make_call_typed('__v3_packed_array_str', [expr], flat.source_type_string)
+ 	}
+ 	if t.is_fixed_array_type(clean_type_id) {
+-		if is_ref { return t.lower_ref_value_str(expr, typ_id, '&nil') }
++		if is_ref {
++			expr_node := t.node_value(expr)
++			if expr_node.kind == .ident && t.string_interp_needs_value_read(expr_node.value, typ_id) {
++				return t.wrap_string_conversion(t.make_prefix(.mul, expr), clean_type_id)
++			}
++			return t.lower_ref_value_str(expr, typ_id, '&nil')
++		}
+ 		array_type := array_of(fixed_array_elem_type(clean_typ))
+ 		value := t.node_value(t.unwrap_parens(expr))
+ 		if is_call(value) && value.children_count > 0 {
+@@ -7148,6 +7154,15 @@ fn (t &Transformer) checker_selected_custom_receiver_method(call_id NodeId, meth
+ 	return !(receiver.len > 0 && t.is_interface_type(source_type_id(receiver)))
+ }
+ 
++// is_value_stored_as_pointer reports whether `id` names a variable that is not a reference in the
++// program, but is stored as one: a `mut a []int` parameter, a `for mut` variable or a mutable capture.
++fn (t &Transformer) is_value_stored_as_pointer(id NodeId) bool {
++	node := t.checked_node(id) or { return false }
++	if node.kind == .ident && t.fixed_array_value_rvalues[node.value_text()] { return true }
++	value_type := t.pointer_value_expr_type(id) or { return false }
++	return !is_pointer_type(t.normalize_type_alias(value_type))
++}
++
+ fn (mut t Transformer) lower_ref_collection_str(expr NodeId, collection_type_id u32) NodeId {
+ 	ptr_type := pointer_to(collection_type_id)
+ 	ptr_name := t.new_temp('ref_str_ptr')
+@@ -11166,6 +11181,23 @@ fn (mut t Transformer) try_lower_array_method_call(call_id NodeId, node Node) ?N
+ 		}
+ 	}
+ 	if fn_node.value == 'str' && t.is_builder_receiver(base_id, base_type) { return none }
++	if fn_node.value == 'str' && !smartcast_container && is_pointer_type(base_type) {
++		receiver_id := t.unwrap_parens(base_id)
++		if is_array_type(clean_base_type) || t.is_fixed_array_type(clean_base_type) {
++			if t.is_value_stored_as_pointer(receiver_id) {
++				// Only the storage is a reference: print the value, as `println(a)` does.
++				return t.stringify_expr(receiver_id, false)
++			}
++		} else if is_pointer_type(clean_base_type) {
++			// `mut a &[]int` is a reference in the program too: its text keeps the `&`.
++			value_type := t.pointer_value_expr_type(receiver_id) or { u32(0) }
++			collection_type := raw_base(clean_base_type)
++			if t.normalize_type_alias(value_type) == clean_base_type
++				&& (is_array_type(collection_type) || t.is_fixed_array_type(collection_type)) {
++				return t.lower_ref_collection_str(t.transform_expr(receiver_id), collection_type)
++			}
++		}
++	}
+ 	if fn_node.value == 'str' && is_pointer_type(base_type)
+ 		&& (is_array_type(clean_base_type) || t.is_fixed_array_type(clean_base_type)) {
+ 		return t.lower_ref_collection_str(t.transform_expr(base_id), clean_base_type)
+@@ -12813,7 +12845,11 @@ fn (mut t Transformer) lift_fn_literal(_id NodeId, node Node) NodeId {
+ 			// mut_optional_view_param).
+ 			storage_type := t.lifted_mut_optional_param_type(param)
+ 			param_type_id := t.lifted_mut_optional_param_view_type(param)
+-			resolved_param_type := t.comptime_normalize_type_alias_chain(param_type_id)
++			mut resolved_param_type := t.comptime_normalize_type_alias_chain(param_type_id)
++			if param.is_mut && param.op == .amp && is_pointer_type(resolved_param_type) {
++				// `mut p &T` points to the caller's `&T`, as in a named function.
++				resolved_param_type = pointer_to(resolved_param_type)
++			}
+ 			resolved_param_type_shape := source_type_shape(resolved_param_type)
+ 			t.set_var_type_with_raw(param.value, resolved_param_type, param_type_id)
+ 			if storage_type != param_type_id
+@@ -13563,7 +13599,7 @@ fn (mut t Transformer) try_lower_pointer_str_method_call(call_id NodeId, node No
+ 	// Mutable for-in bindings and mutable parameters use pointer-backed storage,
+ 	// but an ordinary receiver expression is the auto-dereferenced value. Do not
+ 	// lower their `.str()` call as an explicit pointer stringification.
+-	if _ := t.pointer_value_expr_type(base_id) { return none }
++	if _ := t.pointer_value_expr_type(t.unwrap_parens(base_id)) { return none }
+ 	base_type := t.pointer_str_receiver_type(base_id) or { return none }
+ 	raw_alias_type := t.raw_alias_type_for_expr(base_id)
+ 	raw_alias_shape := source_type_shape(raw_alias_type)

@@ -1,0 +1,16 @@
+fn show(v string) string {
+	return v
+}
+
+fn main() {
+	a := 'a'.repeat(2)
+	b := 'b'.repeat(2)
+	mut x := a.clone()
+	f := fn [mut x, a, b] () {
+		old, n := x, 1
+		x = b.clone()
+		println('${show(old)} ${show(x)} ${n}')
+	}
+	f()
+	println(show(x))
+}

@@ -1,0 +1,7 @@
+Item Both(left.Item{
+    a: 1
+})
+Item Both(right.Item{
+    name: 'r'
+    b: 2
+})

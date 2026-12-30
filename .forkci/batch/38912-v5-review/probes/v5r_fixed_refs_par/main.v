@@ -1,0 +1,25 @@
+struct Item {
+	n int
+}
+
+fn show(v [2]&Item) string {
+	return '${v[0].n}${v[1].n}'
+}
+
+fn run(mut x [2]&Item, other [2]&Item) {
+	old, n := x, 1
+	x = other
+	println('${show(old)} ${show(x)} ${n}')
+}
+
+fn main() {
+	a := &Item{
+		n: 1
+	}
+	b := &Item{
+		n: 2
+	}
+	mut x := [a, b]!
+	run(mut x, [b, b]!)
+	println(show(x))
+}
