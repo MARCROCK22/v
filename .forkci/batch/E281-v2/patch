@@ -1,0 +1,105 @@
+diff --git a/vlib/v/gen/c/types.v b/vlib/v/gen/c/types.v
+index 6e599da092af51cb447c9c7db2f394d5d521d387..c78232a7bbaaf73e54903c84faec5274caccdcbe 100644
+--- a/vlib/v/gen/c/types.v
++++ b/vlib/v/gen/c/types.v
+@@ -1491,9 +1491,12 @@ fn (mut g FlatGen) collect_checker_declaration_signature_types() {
+ 		}
+ 		// Selected declarations already supplied their concrete signatures. A
+ 		// pruned function's tuple can name generic structs that were never emitted.
++		// cached_header_forward_decls declares the functions of cached modules even
++		// if the program does not use them, so their tuples are needed.
+ 		if (ret is types.MultiReturn || (ret is types.ResultType && ret.base_type is types.MultiReturn)
+ 			|| (ret is types.OptionType && ret.base_type is types.MultiReturn))
+-			&& g.has_used_fn_filter() && !g.used_fn_contains(name) {
++			&& g.has_used_fn_filter() && !g.used_fn_contains(name)
++			&& !(g.tc.fn_type_files[name] or { '' }).ends_with('.vh') {
+ 			continue
+ 		}
+ 		if !seen.insert(ret) {
+diff --git a/vlib/v/modulecache/modulecache.v b/vlib/v/modulecache/modulecache.v
+index 962d8e58acea738937d15ea22cd1931fad796f62..eee946cf8b2e22bc6e093c7abc70da2e8e005a9f 100644
+--- a/vlib/v/modulecache/modulecache.v
++++ b/vlib/v/modulecache/modulecache.v
+@@ -6969,8 +6969,7 @@ fn module_source_bodies_are_embeddable(a &flat.FlatAst, tc &types.TypeChecker, f
+ 				source := declaration_source_text(a, node, file_node.value, mut source_cache) or {
+ 					return false
+ 				}
+-				if source.contains('@LOCATION') || source.contains('@COLUMN')
+-					|| source.contains('@VMODHASH') {
++				if source_uses_location_pseudo(source) {
+ 					return false
+ 				}
+ 			}
+@@ -6979,6 +6978,33 @@ fn module_source_bodies_are_embeddable(a &flat.FlatAst, tc &types.TypeChecker, f
+ 	return true
+ }
+ 
++// source_uses_location_pseudo reports whether `source` uses `@LOCATION`, `@COLUMN` or
++// `@VMODHASH`, which would have another value in a header. Comments and strings can
++// have these words, too, so a text with one of them is read as tokens.
++fn source_uses_location_pseudo(source string) bool {
++	if !source.contains('@LOCATION') && !source.contains('@COLUMN')
++		&& !source.contains('@VMODHASH') {
++		return false
++	}
++	// Only with `-ownership` the lexer knows the quote of a lifetime (`Slot['a]{}`), but then a
++	// few strings (`m['a] b']`) look like one. A use counts if one of the two readings has it:
++	// a wrong `true` costs time, a wrong `false` gives a wrong place.
++	for defines in [[]string{}, ['ownership']] {
++		mut s := scanner.new_scanner(&pref.Preferences{ user_defines: defines }, .normal)
++		s.init(unsafe { nil }, source)
++		for {
++			tok := s.scan()
++			if tok == .eof {
++				break
++			}
++			if tok == .name && s.lit in ['@LOCATION', '@COLUMN', '@VMODHASH'] {
++				return true
++			}
++		}
++	}
++	return false
++}
++
+ fn declaration_node_source_is_embeddable(a &flat.FlatAst, id flat.NodeId) bool {
+ 	if int(id) < 0 || int(id) >= a.nodes.len {
+ 		return false
+diff --git a/vlib/v/modulecache/modulecache_test.v b/vlib/v/modulecache/modulecache_test.v
+index 2313bad05eb8a7577eff089bda16191223ff93da..510c789a4fc560ac58a6c970b2441a41099e6794 100644
+--- a/vlib/v/modulecache/modulecache_test.v
++++ b/vlib/v/modulecache/modulecache_test.v
+@@ -1325,6 +1325,34 @@ fn header_of_source(root string, name string, source string, user_defines ...str
+ 	return module_header(a, &tc, name, '', map[string]string{})
+ }
+ 
++fn test_module_header_embeds_generic_functions_that_name_a_location_only_in_text() ! {
++	root := os.join_path(os.vtmp_dir(), 'cached_location_words_${os.getpid()}')
++	os.mkdir_all(root)!
++	defer { os.rmdir_all(root) or {} }
++	for i, body in ['// the caller finds it with @LOCATION', '/* see @COLUMN */',
++		"_ = 'no @VMODHASH here'", "_ = 'line \${1} @LOCATION'", "_ = r'\${@LOCATION}'",
++		"// it's @LOCATION"] {
++		header := header_of_source(root, 'words${i}', 'module words${i}\n\npub fn first[T](x T) T {\n\t${body}\n\treturn x\n}\n')
++		assert !header.contains(source_body_marker), header
++		assert header.contains('return x'), header
++	}
++	for i, body in ['println(@LOCATION)', 'println(@COLUMN)', "println('at \${@LOCATION}')",
++		"_ = 'a'\n\tprintln(@LOCATION)", '// a comment\n\tprintln(@LOCATION)',
++		"println('ab'#[..1] + '\${@LOCATION}')", "m['a] b'] = fn () string { return @LOCATION }"] {
++		header := header_of_source(root, 'uses${i}', 'module uses${i}\n\npub fn first[T](x T) T {\n\t${body}\n\treturn x\n}\n')
++		assert header.contains(source_body_marker), header
++	}
++	// The quote of a lifetime starts no string.
++	header := header_of_source(root, 'borrow', "module borrow
++
++pub fn borrow_value['a, T](value &'a T) &'a T {
++	println(@LOCATION)
++	return value
++}
++", 'ownership')
++	assert header.contains(source_body_marker), header
++}
++
+ fn test_module_header_keeps_the_full_body_of_a_generic_function_with_lifetimes() ! {
+ 	root := os.join_path(os.vtmp_dir(), 'cached_lifetimes_${os.getpid()}')
+ 	os.mkdir_all(root)!

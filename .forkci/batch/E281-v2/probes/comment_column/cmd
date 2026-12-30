@@ -1,0 +1,5 @@
+unset CI GITHUB_JOB GITHUB_ACTIONS; export VMODULES=$PWD/modules V3CACHE=$VTMP/v3 V3_CACHE_TRACE=1; cd app; n=0
+for m in ../steps/*.txt; do n=$((n+1)); cp "$m" main.v; o='not built'; g=
+  "$V" $F -show-timings -o prog . > log 2>&1 && o=$(./prog 2>&1)
+  if [ $n -gt 1 ] && ! grep -qE '\.vh files:.*/lib_[0-9a-f]+\.vh' log; then g=' (lib from source)'; fi
+  echo "$n: $o$g"; grep -a 'cache miss' log >&2; [ "$o" != 'not built' ] || grep -m4 -aE 'error|panic|unknown' log >&2; done
