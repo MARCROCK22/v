@@ -1,0 +1,95 @@
+diff --git a/vlib/v/tests/generics/generics_array_of_threads_test.v b/vlib/v/tests/generics/generics_array_of_threads_test.v
+index e76bbe2b8f1eea99ef46a2d29b897ff9b81f5f17..959d0d0065edca973d4f15d082a6c9df5ffc5f43 100644
+--- a/vlib/v/tests/generics/generics_array_of_threads_test.v
++++ b/vlib/v/tests/generics/generics_array_of_threads_test.v
+@@ -77,3 +77,48 @@ fn test_explicit_thread_still_works() {
+ 	t := spawn work_string()
+ 	assert wait_it[string](t) == 'w'
+ }
++
++// `thread []T` was a type that is never resolved, so `t.wait()` had no type if
++// `t` was the thread of a function value.
++struct Wrapped[T] {
++	item T
++}
++
++fn wait_for_local_closure[T](x T) string {
++	f := fn [T](x T) []T {
++		return [x, x]
++	}
++	t := spawn f(x)
++	r := t.wait()
++	u := spawn f(x)
++	return '${r} ${r.len} ${u.wait()}'
++}
++
++fn wait_for_parameter[T](f fn (T) []T, x T) string {
++	t := spawn f(x)
++	return '${t.wait()}'
++}
++
++fn wait_and_index[T](x T) string {
++	f := fn [T](x T) []Wrapped[T] {
++		w := Wrapped[T]{
++			item: x
++		}
++		return [w]
++	}
++	t := spawn f(x)
++	return '${t.wait()[0].item}'
++}
++
++fn test_thread_of_a_function_value_that_returns_an_array() {
++	assert wait_for_local_closure(1) == '[1, 1] 2 [1, 1]'
++	assert wait_for_local_closure('s') == "['s', 's'] 2 ['s', 's']"
++	assert wait_for_parameter(fn (x int) []int {
++		return [x]
++	}, 3) == '[3]'
++	assert wait_for_parameter(fn (x string) []string {
++		return [x]
++	}, 't') == "['t']"
++	assert wait_and_index(4) == '4'
++	assert wait_and_index('u') == 'u'
++}
+diff --git a/vlib/v/transform/generic_channel_argument_test.v b/vlib/v/transform/generic_channel_argument_test.v
+index c702867b76ec1eab56e0d4462449af32a8d01807..3f03199c29bf798e19910d6f483b51560328de7f 100644
+--- a/vlib/v/transform/generic_channel_argument_test.v
++++ b/vlib/v/transform/generic_channel_argument_test.v
+@@ -20,3 +20,20 @@ fn test_channel_generic_arguments_use_the_element_type() {
+ 
+ 	assert !t.explicit_generic_arg_is_known_type('chan MissingType', 'main')
+ }
++
++fn test_thread_types_are_resolved_by_the_type_of_their_value() {
++	mut a := flat.FlatAst.new()
++	mut tc := types.TypeChecker.new(&a)
++	mut t := new_transformer(mut a, &tc, map[string]bool{})
++
++	for name in ['thread', 'thread int', 'thread []int', 'thread [2]int', 'thread [][]string',
++		'thread map[string]int', 'thread ?[]int', 'thread ![]int', 'thread (int, []int)',
++		'thread fn () []int', 'thread !', 'thread ?', 'thread !void', 'thread void', '[]thread []int'] {
++		assert !t.generic_arg_is_unresolved(flat.source_type_id(name)), name
++	}
++
++	for name in ['thread T', 'thread []T', 'thread [2]T', 'thread map[string]T', 'thread ?[]T',
++		'thread !T', 'thread (int, T)', 'thread fn () T', '[]thread []T'] {
++		assert t.generic_arg_is_unresolved(flat.source_type_id(name)), name
++	}
++}
+diff --git a/vlib/v/transform/monomorphize.v b/vlib/v/transform/monomorphize.v
+index f745a6e6d8882cf746b99bd4c5fb5e1524fedc34..eff7f9a289fb3aa8626d5891e5d89ad0ebc76344 100644
+--- a/vlib/v/transform/monomorphize.v
++++ b/vlib/v/transform/monomorphize.v
+@@ -16325,6 +16325,12 @@ fn (t &Transformer) generic_arg_is_unresolved_uncached(arg_id u32) bool {
+ 		|| shape.has(.array_type) || shape.has(.channel_type) {
+ 		return t.generic_arg_is_unresolved(syntax.raw_base())
+ 	}
++	if shape.has(.thread_type) {
++		// The function of a thread can have no value: `thread !`.
++		result := syntax.raw_base()
++		value := if has_shape(result, .optional) { raw_base(result) } else { result }
++		return value !in [u32(0), flat.source_type_void] && t.generic_arg_is_unresolved(value)
++	}
+ 	if shape.has(.leading_bracket) && syntax.bracket_closed() {
+ 		return t.generic_arg_is_unresolved(syntax.raw_base())
+ 	}

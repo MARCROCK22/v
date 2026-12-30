@@ -1,0 +1,233 @@
+diff --git a/vlib/v/tests/generics/generic_local_closure_returning_container_test.v b/vlib/v/tests/generics/generic_local_closure_returning_container_test.v
+new file mode 100644
+index 0000000000..1ad9fbbd7e
+--- /dev/null
++++ b/vlib/v/tests/generics/generic_local_closure_returning_container_test.v
+@@ -0,0 +1,72 @@
++// The local of a closure has the type of the closure in each instance, not the type it returns.
++fn twice[T](value T) []T {
++	pair := fn [T](x T) []T {
++		return [x, x]
++	}
++	return pair[T](value)
++}
++
++fn named[T](value T) map[string]T {
++	one := fn [T](x T) map[string]T {
++		return {
++			'a': x
++		}
++	}
++	return one[T](value)
++}
++
++fn fixed[T](value T) [2]T {
++	pair := fn [T](x T) [2]T {
++		return [x, x]!
++	}
++	return pair[T](value)
++}
++
++fn with_last[T](value T, last T) []T {
++	add := fn [last] [T](x T) []T {
++		return [x, last]
++	}
++	return add[T](value)
++}
++
++fn maybe[T](value T, ok bool) ?[]T {
++	pair := fn [T](x T, ok bool) ?[]T {
++		return if ok { [x, x] } else { none }
++	}
++	return pair[T](value, ok)
++}
++
++fn apply[A, B](f fn (A) B, value A) B {
++	return f(value)
++}
++
++fn passed[T](value T) []T {
++	pair := fn [T](x T) []T {
++		return [x, x]
++	}
++	return apply(pair, value)
++}
++
++fn test_call_with_type_arguments() {
++	assert twice(1) == [1, 1]
++	assert twice('a') == ['a', 'a']
++	assert named(1) == {
++		'a': 1
++	}
++	assert named('b') == {
++		'a': 'b'
++	}
++	assert fixed(2) == [2, 2]!
++	assert with_last(1, 7) == [1, 7]
++	assert with_last('a', 'b') == ['a', 'b']
++}
++
++fn test_the_closure_returns_an_option() {
++	assert maybe(2, true) or { [] } == [2, 2]
++	assert maybe(2, false) or { [9] } == [9]
++}
++
++fn test_the_closure_is_an_argument() {
++	assert passed(3) == [3, 3]
++	assert passed('c') == ['c', 'c']
++}
+diff --git a/vlib/v/tests/generics/generics_array_of_threads_test.v b/vlib/v/tests/generics/generics_array_of_threads_test.v
+index e76bbe2b8f..959d0d0065 100644
+--- a/vlib/v/tests/generics/generics_array_of_threads_test.v
++++ b/vlib/v/tests/generics/generics_array_of_threads_test.v
+@@ -77,3 +77,48 @@ fn test_explicit_thread_still_works() {
+ 	t := spawn work_string()
+ 	assert wait_it[string](t) == 'w'
+ }
++
++// `thread []T` was a type that is never resolved, so `t.wait()` had no type if
++// `t` was the thread of a function value.
++struct Wrapped[T] {
++	item T
++}
++
++fn wait_for_local_closure[T](x T) string {
++	f := fn [T](x T) []T {
++		return [x, x]
++	}
++	t := spawn f(x)
++	r := t.wait()
++	u := spawn f(x)
++	return '${r} ${r.len} ${u.wait()}'
++}
++
++fn wait_for_parameter[T](f fn (T) []T, x T) string {
++	t := spawn f(x)
++	return '${t.wait()}'
++}
++
++fn wait_and_index[T](x T) string {
++	f := fn [T](x T) []Wrapped[T] {
++		w := Wrapped[T]{
++			item: x
++		}
++		return [w]
++	}
++	t := spawn f(x)
++	return '${t.wait()[0].item}'
++}
++
++fn test_thread_of_a_function_value_that_returns_an_array() {
++	assert wait_for_local_closure(1) == '[1, 1] 2 [1, 1]'
++	assert wait_for_local_closure('s') == "['s', 's'] 2 ['s', 's']"
++	assert wait_for_parameter(fn (x int) []int {
++		return [x]
++	}, 3) == '[3]'
++	assert wait_for_parameter(fn (x string) []string {
++		return [x]
++	}, 't') == "['t']"
++	assert wait_and_index(4) == '4'
++	assert wait_and_index('u') == 'u'
++}
+diff --git a/vlib/v/transform/fn_value_scope_test.v b/vlib/v/transform/fn_value_scope_test.v
+index 24b30b01f1..f2c7039dc7 100644
+--- a/vlib/v/transform/fn_value_scope_test.v
++++ b/vlib/v/transform/fn_value_scope_test.v
+@@ -67,3 +67,22 @@ fn test_raw_generic_callback_specialization_ignores_previous_function_locals() {
+ 	assert arguments.len == 1
+ 	assert arguments[0].replace(' ', '') == 'fn(int)int'
+ }
++
++fn test_type_text_of_a_literal_has_the_parameters_after_the_captures() {
++	mut a := flat.FlatAst.new()
++	mut tc := types.TypeChecker.new(&a)
++	mut t := new_transformer(mut a, &tc, map[string]bool{})
++	first := a.add_node(flat.Node{ kind: .ident, value: 'first' })
++	second := a.add_node(flat.Node{ kind: .ident, value: 'second', is_mut: true })
++	param := a.add_node(flat.Node{ kind: .param, value: 'x', typ: flat.source_type_int })
++	body := a.add_node(flat.Node{ kind: .return_stmt })
++	literal := t.add_with_children([first, second, param, body], flat.Node{
++		kind: .fn_literal
++		typ:  flat.source_type_string
++	})
++	// The scan that stops after the parameters is only on when V builds itself.
++	for prefix_scan in [false, true] {
++		t.prefix_param_scan = prefix_scan
++		assert flat.source_type_name(t.fn_literal_type_text(a.nodes[literal])) == 'fn (int) string'
++	}
++}
+diff --git a/vlib/v/transform/generic_channel_argument_test.v b/vlib/v/transform/generic_channel_argument_test.v
+index c702867b76..3f03199c29 100644
+--- a/vlib/v/transform/generic_channel_argument_test.v
++++ b/vlib/v/transform/generic_channel_argument_test.v
+@@ -20,3 +20,20 @@ fn test_channel_generic_arguments_use_the_element_type() {
+ 
+ 	assert !t.explicit_generic_arg_is_known_type('chan MissingType', 'main')
+ }
++
++fn test_thread_types_are_resolved_by_the_type_of_their_value() {
++	mut a := flat.FlatAst.new()
++	mut tc := types.TypeChecker.new(&a)
++	mut t := new_transformer(mut a, &tc, map[string]bool{})
++
++	for name in ['thread', 'thread int', 'thread []int', 'thread [2]int', 'thread [][]string',
++		'thread map[string]int', 'thread ?[]int', 'thread ![]int', 'thread (int, []int)',
++		'thread fn () []int', 'thread !', 'thread ?', 'thread !void', 'thread void', '[]thread []int'] {
++		assert !t.generic_arg_is_unresolved(flat.source_type_id(name)), name
++	}
++
++	for name in ['thread T', 'thread []T', 'thread [2]T', 'thread map[string]T', 'thread ?[]T',
++		'thread !T', 'thread (int, T)', 'thread fn () T', '[]thread []T'] {
++		assert t.generic_arg_is_unresolved(flat.source_type_id(name)), name
++	}
++}
+diff --git a/vlib/v/transform/monomorphize.v b/vlib/v/transform/monomorphize.v
+index f745a6e6d8..460bb5bb6b 100644
+--- a/vlib/v/transform/monomorphize.v
++++ b/vlib/v/transform/monomorphize.v
+@@ -12170,7 +12170,10 @@ fn (mut t Transformer) clone_generic_node_from(node Node, args_ids []u32, is_roo
+ 			} else {
+ 				u32(0)
+ 			}
+-			mut rhs_typ := (if rhs_raw_typ != 0 {
++			// The annotation of a function literal is its return type, not its own type.
++			mut rhs_typ := (if rhs_node.kind == .fn_literal {
++				t.fn_literal_type_text(rhs_node)
++			} else if rhs_raw_typ != 0 {
+ 				rhs_raw_typ
+ 			} else if decl_type_is_usable(rhs_node.typ)
+ 				&& !t.generic_arg_is_unresolved(rhs_node.typ) {
+@@ -16325,6 +16328,12 @@ fn (t &Transformer) generic_arg_is_unresolved_uncached(arg_id u32) bool {
+ 		|| shape.has(.array_type) || shape.has(.channel_type) {
+ 		return t.generic_arg_is_unresolved(syntax.raw_base())
+ 	}
++	if shape.has(.thread_type) {
++		// The function of a thread can have no value: `thread !`.
++		result := syntax.raw_base()
++		value := if has_shape(result, .optional) { raw_base(result) } else { result }
++		return value !in [u32(0), flat.source_type_void] && t.generic_arg_is_unresolved(value)
++	}
+ 	if shape.has(.leading_bracket) && syntax.bracket_closed() {
+ 		return t.generic_arg_is_unresolved(syntax.raw_base())
+ 	}
+diff --git a/vlib/v/transform/type_propagation.v b/vlib/v/transform/type_propagation.v
+index 1257f27760..d0031e75a8 100644
+--- a/vlib/v/transform/type_propagation.v
++++ b/vlib/v/transform/type_propagation.v
+@@ -409,12 +409,15 @@ fn (t &Transformer) fn_value_type_name(id NodeId) ?u32 {
+ 
+ fn (t &Transformer) fn_literal_type_text(node Node) u32 {
+ 	mut params := []u32{}
++	mut reached_params := false
+ 	for i in 0 .. node.children_count {
+ 		child := t.a.child_node(node, i)
+ 		if child.kind != .param {
+-			if t.prefix_param_scan { break }
++			// The captures of a closure precede its parameters.
++			if t.prefix_param_scan && (reached_params || child.kind != .ident) { break }
+ 			continue
+ 		}
++		reached_params = true
+ 		raw_id := if child.typ != 0 { child.typ } else { child.source_value_id() }
+ 		slot_type_id := explicit_mut_pointer_param_type_text(child, fn_literal_param_type_text(raw_id))
+ 		params << mutable_fn_value_param_type_text(child, slot_type_id)
