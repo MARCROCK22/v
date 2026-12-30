@@ -16511,6 +16511,41 @@ fn (t &Transformer) embedded_receiver_path_inner(base_type_id u32, receiver_type
 			}
 		}
 	}
+	owner_type, fields := t.embedded_fields_of_type(lookup_type) or { return none }
+	clean_receiver_comparison_type_id := t.normalize_type_alias(receiver_type_id)
+
+	for field in fields {
+		// The semantic type of an embedded alias can be its underlying function
+		// type. Keep the source alias spelling for promoted receiver matching.
+		field_type := t.embedded_receiver_field_type(owner_type, field)
+		resolved_field := FieldInfo{
+			...field
+			typ:     t.normalize_type_alias(field_type)
+			raw_typ: field_type
+		}
+		clean_field_id := t.normalize_type_alias(t.trim_all_pointer_type(field_type))
+		// The source spelling is relative to the module of the embedding struct
+		// (`Base` in `shapes`); the semantic type is qualified (`shapes.Base`).
+		semantic_field_comparison_type_id := t.normalize_type_alias(t.trim_all_pointer_type(field.typ))
+
+		if clean_field_id == clean_receiver_comparison_type_id
+			|| semantic_field_comparison_type_id == clean_receiver_comparison_type_id {
+			return [resolved_field]
+		}
+		if sub_path := t.embedded_receiver_path_inner(clean_field_id, receiver_type_id, mut seen) {
+			mut path := []FieldInfo{}
+			path << resolved_field
+			path << sub_path
+			return path
+		}
+	}
+	return none
+}
+
+// embedded_fields_of_type returns the embedded fields of a struct type, and the spelling of the
+// type under which the transformer knows it.
+fn (t &Transformer) embedded_fields_of_type(type_id u32) ?(u32, []FieldInfo) {
+	mut lookup_type := type_id
 	if lookup_type !in t.structs && is_dotted_type(lookup_type) {
 		short_type := unqualified_type(lookup_type)
 		if info := t.structs[short_type] {
@@ -16526,38 +16561,32 @@ fn (t &Transformer) embedded_receiver_path_inner(base_type_id u32, receiver_type
 		info := t.lookup_struct_info(lookup_type) or { return none }
 		info.fields.filter(t.is_embedded_field(it))
 	}
-	clean_receiver_comparison_type_id := t.normalize_type_alias(receiver_type_id)
+	return lookup_type, fields
+}
 
+// embedded_generic_receiver returns the instance of the generic struct `base` that a receiver
+// embeds, at any depth: `Holder[[]int]` for a `Wrap[int]` of `struct Wrap[T] { Holder[[]T] }`.
+fn (t &Transformer) embedded_generic_receiver(receiver_type_id u32, base u32, mut seen map[u32]bool) ?u32 {
+	receiver_type := t.trim_all_pointer_type(receiver_type_id)
+	if receiver_type == 0 || seen[receiver_type] { return none }
+	seen[receiver_type] = true
+	if target := t.alias_target_type_preserving_main_lock(receiver_type) {
+		if t.generic_receiver_is_instance_of(target, base) { return target }
+		return t.embedded_generic_receiver(target, base, mut seen)
+	}
+	owner_type, fields := t.embedded_fields_of_type(receiver_type) or { return none }
 	for field in fields {
-		// The semantic type of an embedded alias can be its underlying function
-		// type. Keep the source alias spelling for promoted receiver matching.
-		field_type := t.embedded_receiver_field_type(lookup_type, field)
-		resolved_field := FieldInfo{
-			...field
-			typ:     t.normalize_type_alias(field_type)
-			raw_typ: field_type
-		}
-		raw_field_id := t.trim_all_pointer_type(field_type)
-		clean_field_id := t.normalize_type_alias(raw_field_id)
-		short_field := unqualified_type(clean_field_id)
-		short_raw_field := unqualified_type(raw_field_id)
-		// The source spelling is relative to the module of the embedding struct
-		// (`Base` in `shapes`); the semantic type is qualified (`shapes.Base`).
-		semantic_field_comparison_type_id := t.normalize_type_alias(t.trim_all_pointer_type(field.typ))
-
-		if source_type_id(field.name) in [t.trim_all_pointer_type(field.raw_typ), raw_field_id,
-			short_raw_field, clean_field_id, short_field]
-			&& (clean_field_id == clean_receiver_comparison_type_id || semantic_field_comparison_type_id == clean_receiver_comparison_type_id) {
-			return [resolved_field]
-		}
-		if sub_path := t.embedded_receiver_path_inner(clean_field_id, receiver_type_id, mut seen) {
-			mut path := []FieldInfo{}
-			path << resolved_field
-			path << sub_path
-			return path
-		}
+		field_type := t.trim_all_pointer_type(t.embedded_receiver_field_type(owner_type, field))
+		if t.generic_receiver_is_instance_of(field_type, base) { return field_type }
+		if embedded := t.embedded_generic_receiver(field_type, base, mut seen) { return embedded }
 	}
 	return none
+}
+
+fn (t &Transformer) generic_receiver_is_instance_of(type_id u32, base u32) bool {
+	syntax := source_type_syntax(type_id)
+	return syntax.generic_app_valid()
+		&& unqualified_type(syntax.generic_app_base()) == unqualified_type(base)
 }
 
 // receiver_method_return_type supports receiver method return type handling for Transformer.

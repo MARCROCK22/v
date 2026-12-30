@@ -7128,8 +7128,8 @@ fn (mut t Transformer) infer_generic_call_args_from_params(decl GenericFnDecl, c
 			t.infer_generic_type_args(inference_param_type, arg_type, mut inferred)
 			t.infer_generic_sum_variant_args(child.typ, arg_type, mut inferred)
 			if is_recv_param {
-				t.infer_generic_receiver_suffix_args(child.typ, arg_type, mut inferred)
 				t.infer_generic_embedded_receiver_args(child.typ, arg_type, mut inferred)
+				t.infer_generic_receiver_suffix_args(child.typ, arg_type, mut inferred)
 			}
 		}
 		t.infer_generic_sum_literal_args(child.typ, arg_id, mut inferred)
@@ -9007,6 +9007,8 @@ fn (t &Transformer) generic_decl_matches_embedded_receiver(base_type_id u32, dec
 	if has_shape(lookup_type, .mutable_type) {
 		lookup_type = t.trimmed_type_id(raw_base(lookup_type))
 	}
+	// An instance (`Outer[int]`) embeds what its declaration does.
+	lookup_type = generic_receiver_match_base(lookup_type)
 	if lookup_type in seen { return false }
 	seen[lookup_type] = true
 	if lookup_type !in t.embedded_fields && is_dotted_type(lookup_type) {
@@ -9427,8 +9429,8 @@ fn (mut t Transformer) infer_generic_call_args_seeded(decl GenericFnDecl, _id No
 			merge_generic_inferred_ids(mut inferred, inferred_ids)
 			t.infer_generic_sum_variant_args(child.typ, arg_type, mut inferred)
 			if is_recv_param {
-				t.infer_generic_receiver_suffix_args(child.typ, arg_type, mut inferred)
 				t.infer_generic_embedded_receiver_args(child.typ, arg_type, mut inferred)
+				t.infer_generic_receiver_suffix_args(child.typ, arg_type, mut inferred)
 			}
 		}
 		t.infer_generic_sum_literal_args(child.typ, arg_id, mut inferred)
@@ -10578,6 +10580,10 @@ fn (mut t Transformer) generic_call_arg_type_for_inference(id NodeId) u32 {
 		base_type := t.generic_call_arg_type_for_inference(t.first_child(node))
 
 		if base_type != 0 {
+			if embedded := t.embedded_generic_receiver_field_type(t.trim_pointer_type(base_type), node.value_text()) {
+				return t.generic_inference_argument_type(embedded, t.node_module_or(int(id),
+					t.cur_module))
+			}
 			lookup_type := t.trim_pointer_type(t.normalize_type_alias(base_type))
 
 			if field_type := t.lookup_struct_field_type(lookup_type, node.value_text()) {
@@ -10786,8 +10792,8 @@ fn (mut t Transformer) generic_receiver_needs_decl_type_fallback(param_type_id u
 	probe_arg_type := generic_arg_type_for_param(param_type_id, arg_type_id)
 	if probe_arg_type != 0 {
 		t.infer_generic_type_args(param_type_id, probe_arg_type, mut inferred)
-		t.infer_generic_receiver_suffix_args(param_type_id, probe_arg_type, mut inferred)
 		t.infer_generic_embedded_receiver_args(param_type_id, probe_arg_type, mut inferred)
+		t.infer_generic_receiver_suffix_args(param_type_id, probe_arg_type, mut inferred)
 	}
 	if inferred.len == 0 { return true }
 	for name, arg_source_id in inferred {
@@ -11126,28 +11132,44 @@ fn (t &Transformer) infer_generic_receiver_recorded_args(param_args []u32, args_
 	}
 }
 
+// embedded_generic_receiver_field_type returns the type of the struct that the field `name` of an
+// instance of a generic struct embeds, if it names an alias. `Outer[Id]` embeds a `Holder[Id]`,
+// but the types of the fields of an instance are normalized (`Holder[int]`).
+fn (t &Transformer) embedded_generic_receiver_field_type(owner_type_id u32, name string) ?u32 {
+	mut owner := owner_type_id
+	mut syntax := source_type_syntax(owner)
+	for _ in 0 .. 16 {
+		if syntax.generic_app_valid() { break }
+		owner = t.alias_target_type_preserving_main_lock(owner) or { return none }
+		syntax = source_type_syntax(owner)
+	}
+	if !syntax.generic_app_valid() { return none }
+	base := syntax.generic_app_base()
+	fields := t.embedded_fields[base] or { t.embedded_fields[unqualified_type(base)] or { return none } }
+	for field in fields {
+		if field.name != name { continue }
+		field_type := t.embedded_receiver_field_type(owner, field)
+		if t.generic_type_text_contains_alias(field_type, t.cur_module)
+			&& !t.generic_arg_is_unresolved(field_type) {
+			return field_type
+		}
+		break
+	}
+	return none
+}
+
+// infer_generic_embedded_receiver_args binds the type parameters of the receiver of a method that
+// a struct promotes. Its own type arguments do not tell them: `struct Outer[A, B] { Holder[B] }`.
 fn (t &Transformer) infer_generic_embedded_receiver_args(param_type_id u32, arg_type_id u32, mut inferred map[string]u32) {
 	param := pointer_base(t.trimmed_type_id(param_type_id))
 	syntax := source_type_syntax(param)
 	if !syntax.generic_app_valid() || syntax.generic_app_base() == 0 { return }
 	base := syntax.generic_app_base()
-	mut receiver_type := pointer_base(t.trimmed_type_id(arg_type_id))
-	receiver_syntax := source_type_syntax(receiver_type)
-	if receiver_syntax.generic_app_valid() { receiver_type = receiver_syntax.generic_app_base() }
-	// The declaration maps share the interned source spelling IDs.
-	info := t.structs[receiver_type] or {
-		t.structs[unqualified_type(receiver_type)] or { return }
-	}
-	for field in info.fields {
-		field_type := pointer_base(t.trimmed_type_id(field.typ))
-		field_syntax := source_type_syntax(field_type)
-		if !field_syntax.generic_app_valid() { continue }
-		field_base := field_syntax.generic_app_base()
-		if field_base == base || unqualified_type(field_base) == unqualified_type(base) {
-			t.infer_generic_type_args(param, field_type, mut inferred)
-			return
-		}
-	}
+	receiver_type := t.trim_all_pointer_type(t.trimmed_type_id(arg_type_id))
+	if t.generic_receiver_is_instance_of(receiver_type, base) { return }
+	mut seen := map[u32]bool{}
+	embedded := t.embedded_generic_receiver(receiver_type, base, mut seen) or { return }
+	t.infer_generic_type_args(param, embedded, mut inferred)
 }
 
 fn (t &Transformer) generic_call_receiver_id(node Node) ?NodeId {
@@ -13245,6 +13267,9 @@ fn (mut t Transformer) retarget_cloned_generic_call(node Node, mut children []No
 			arg_type := generic_arg_type_for_param(inference_param_type, raw_arg_type)
 			if arg_type != 0 {
 				t.infer_generic_type_args(inference_param_type, arg_type, mut inferred)
+				if is_receiver && param_idx == 0 {
+					t.infer_generic_embedded_receiver_args(child.typ, arg_type, mut inferred)
+				}
 			}
 			param_idx++
 		}
@@ -13542,6 +13567,9 @@ fn (mut t Transformer) retarget_cloned_implicit_generic_call(clone_id NodeId, so
 			arg_type = generic_arg_type_for_param(inference_param_type, arg_type)
 			if arg_type != 0 {
 				t.infer_generic_type_args(inference_param_type, arg_type, mut inferred)
+				if is_recv_param {
+					t.infer_generic_embedded_receiver_args(child.typ, arg_type, mut inferred)
+				}
 			}
 			param_idx++
 		}
