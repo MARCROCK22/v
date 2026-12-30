@@ -1,0 +1,6 @@
+BASE_SHA=778faceebf05b385216520f203c7c481586ed121
+OSES='ubuntu-24.04'
+FLAGS='default'
+NEW_PROD=0
+NEAR='vlib/v/gen/fastc/compiler_bootstrap_test.v'
+
