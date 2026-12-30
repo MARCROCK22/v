@@ -1,0 +1,1 @@
+"$V" $F run . ; "$V" $F -o out.c . ; grep -c "Items__op_index" out.c; true

@@ -1,0 +1,168 @@
+diff --git a/vlib/v/markused/decl_cache_and_const_roots_test.v b/vlib/v/markused/decl_cache_and_const_roots_test.v
+index 82e25736b2..f951f976fc 100644
+--- a/vlib/v/markused/decl_cache_and_const_roots_test.v
++++ b/vlib/v/markused/decl_cache_and_const_roots_test.v
+@@ -264,6 +264,55 @@ fn cleanup_helper() {}
+ 	assert !used['cleanup_helper']
+ }
+ 
++fn test_dump_reaches_the_custom_str_method_of_its_value() {
++	declarations := 'module main
++struct Version {
++	n int
++}
++struct Release {
++	version Version
++}
++fn show[T](value T) string {
++	return "show \${value}"
++}
++fn (v Version) str() string {
++	return show(v.n)
++}
++fn pair() (Version, int) {
++	return Version{1}, 2
++}
++fn find() ?Version {
++	return Version{1}
++}
++'
++	for i, statements in [
++		'dump(Version{1})',
++		'dump([Version{1}])',
++		'dump({"a": Version{1}})',
++		'dump(Release{Version{1}})',
++		'version := &Version{1}\n\tlink := &version\n\tdump(link)',
++		'found := find()\n\tlink := &found\n\tdump(link)',
++		'dump(pair())',
++		'dump([pair()])',
++	] {
++		source := declarations + 'fn main() {\n\t${statements}\n}\n'
++		a, tc := checked_entry_source('dump_str_${i}', source)
++		used, uses_generics := mark_used_with_generic_usage(a, tc)
++		assert used['Version.str'], statements
++		assert uses_generics, statements
++	}
++	script_source := declarations + 'version := Version{1}\ndump(version)\n'
++	script, script_tc := checked_entry_source('dump_str_script', script_source)
++	script_used, script_uses_generics := mark_used_with_generic_usage(script, script_tc)
++	assert script_used['Version.str']
++	assert script_uses_generics
++	silent_source := declarations + 'fn main() {\n\tdump(Version{1})\n}\n'
++	silent, mut silent_tc := checked_entry_source('dump_str_silent', silent_source)
++	silent_tc.suppress_dump_output = true
++	silent_used := mark_used(silent, silent_tc)
++	assert !silent_used['Version.str']
++}
++
+ fn test_exported_functions_are_roots_only_when_listed_for_export() {
+ 	mut a, tc := checked_entry_files('export_roots', {
+ 		'main.v': 'module main
+diff --git a/vlib/v/markused/markused.v b/vlib/v/markused/markused.v
+index 02ce19ac08..473acf5ed7 100644
+--- a/vlib/v/markused/markused.v
++++ b/vlib/v/markused/markused.v
+@@ -4170,6 +4170,17 @@ fn (mut scan RuntimeHelpersScan) enqueue_nodes(a &flat.FlatAst, tc &types.TypeCh
+ 					scan.enqueue_stringification(part_id, cur_module, tc, mut used, mut queue)
+ 				}
+ 			}
++			.dump_expr {
++				// The transform stage prints the value with the same formatters as println.
++				if node.children_count > 0 && !tc.suppress_dump_output {
++					value_id := a.child(node, 0)
++					if !scan.needs_channel_str_helpers
++						&& markused_expr_stringifies_channel(tc, value_id, cur_module, mut scan.channel_stringify_cache) {
++						scan.needs_channel_str_helpers = true
++					}
++					scan.enqueue_stringification(value_id, cur_module, tc, mut used, mut queue)
++				}
++			}
+ 			.assign, .index_assign {
+ 				if !scan.needs_string_plus_helper && node.op == .plus_assign
+ 					&& node.children_count == 2 {
+@@ -4977,7 +4988,8 @@ fn enqueue_stringified_type_dependencies(typ types.Type, cur_module string, tc &
+ 			base := *typ.base_type
+ 			if base is types.Struct || base is types.SumType || base is types.Interface
+ 				|| base is types.Enum || base is types.Alias || base is types.Map
+-				|| base is types.Array || base is types.ArrayFixed {
++				|| base is types.Array || base is types.ArrayFixed
++				|| base is types.OptionType || base is types.Pointer {
+ 				enqueue_stringified_type_dependencies(base, cur_module, tc, skipped_fields,
+ 					mut used, mut queue, mut seen)
+ 			}
+@@ -4985,6 +4997,12 @@ fn enqueue_stringified_type_dependencies(typ types.Type, cur_module string, tc &
+ 		types.Primitive, types.Rune, types.Char, types.ISize, types.USize, types.String {
+ 			enqueue_stringified_primitive_helpers(type_name_id, mut used, mut queue)
+ 		}
++		types.MultiReturn {
++			for item in typ.types {
++				enqueue_stringified_type_dependencies(item, cur_module, tc, skipped_fields,
++					mut used, mut queue, mut seen)
++			}
++		}
+ 		types.Enum {
+ 			enqueue_enum_str_method(type_name_id, cur_module, tc, mut used, mut queue)
+ 		}
+@@ -8433,6 +8451,12 @@ fn (c &CallCollector) collect_top_level_expr_calls(id flat.NodeId, cur_module st
+ 						local_values, local_types, mut calls)
+ 				}
+ 			}
++			.dump_expr {
++				if child.children_count > 0 && !c.tc.suppress_dump_output {
++					c.collect_top_level_stringification_calls(c.a.child(child, 0), cur_module,
++						imports, local_values, local_types, mut calls)
++				}
++			}
+ 			.assign, .selector_assign, .index_assign {
+ 				c.collect_assign_operator_call(child, cur_module, local_types, mut calls)
+ 			}
+diff --git a/vlib/v/tests/generics/generic_call_in_dumped_str_test.v b/vlib/v/tests/generics/generic_call_in_dumped_str_test.v
+new file mode 100644
+index 0000000000..73e414dd56
+--- /dev/null
++++ b/vlib/v/tests/generics/generic_call_in_dumped_str_test.v
+@@ -0,0 +1,44 @@
++// https://github.com/vlang/v/issues/38941
++// The only generic call of this program is in a `str()` that only `dump()` uses.
++struct Version {
++	n int
++}
++
++fn show[T](value T) string {
++	return 'v${value}'
++}
++
++fn (v Version) str() string {
++	return show(v.n)
++}
++
++fn test_dump_of_a_value() {
++	version := dump(Version{1})
++	assert version.n == 1
++}
++
++fn test_dump_of_values_that_contain_the_type() {
++	versions := dump([Version{2}, Version{3}])
++	assert versions.len == 2
++	names := {
++		'a': Version{4}
++	}
++	dumped := dump(names)
++	assert dumped.len == 1
++}
++
++fn pair() (Version, int) {
++	return Version{6}, 7
++}
++
++fn test_dump_of_several_return_values() {
++	dump(pair())
++}
++
++fn test_dump_of_references() {
++	version := &Version{5}
++	link := &version
++	dumped := dump(version)
++	assert dumped.n == 5
++	dump(link)
++}

@@ -1,0 +1,4 @@
+free true false invoked
+main true false invoked
+outer true false invoked
+lib true true invoked

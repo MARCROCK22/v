@@ -1,0 +1,11 @@
+[ids(1)]
+{'k': ids(2)}
+[ids(3)]
+['main(a)']
+['main(m)']
+[ids(1)]
+[ids(3)]
+['main(a)']
+[ids(1)]
+[ids(4)]
+['main(z)']

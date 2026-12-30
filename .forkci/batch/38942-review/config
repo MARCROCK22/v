@@ -1,0 +1,13 @@
+BASE_SHA=8b5595c7eeecc1e94fedbda81ae32bc64e9a4a28
+BASE_RUN_CFG=52624607664
+OSES='ubuntu-24.04'
+FLAGS='default|-nocache|-no-parallel|-autofree'
+NEW_PROD=0
+
+ITEM=38942-review
+VARIANTS='no_fallback no_compound'
+TESTS='vlib/v/transform/monomorphize_test.v'
+UNCHANGED=vlib/v/transform/monomorphize_test.v
+BLOB=d24930adb7bf7baed07cd76af12760128b55365d
+
+NEW_PROD=0

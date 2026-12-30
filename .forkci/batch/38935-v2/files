@@ -1,0 +1,8 @@
+vlib/v/tests/alias_named_like_alias_of_module/alias_named_like_alias_of_module_test.v
+vlib/v/tests/alias_named_like_alias_of_module/idlist/idlist.v
+vlib/v/tests/aliases/alias_elements_of_printed_call_result_test.v
+vlib/v/transform/array.v
+vlib/v/transform/expr.v
+vlib/v/transform/fn.v
+vlib/v/transform/if.v
+vlib/v/transform/transform.v

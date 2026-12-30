@@ -1,0 +1,8 @@
+BASE_SHA=8b5595c7eeecc1e94fedbda81ae32bc64e9a4a28
+BASE_RUN_CFG=52624607664
+OSES='ubuntu-24.04'
+FLAGS='default|-cc gcc|-no-parallel|-autofree'
+NEW_PROD=0
+NEAR='vlib/v/tests/alias_named_like_alias_of_module vlib/v/tests/module_type_named_like_main_type vlib/v/tests/closures vlib/v/tests/aliases vlib/v/tests/builtin_strings_and_interpolation vlib/v/tests/generics vlib/v/tests/options vlib/v/tests/sumtypes vlib/v/tests/builtin_maps vlib/v/tests/builtin_arrays vlib/v/tests/structs vlib/v/tests/interfaces vlib/v/tests/printing vlib/v/transform vlib/v/slow_tests/inout vlib/time vlib/v/compiler_tests/alias_str_array_method_it_test.v vlib/v/compiler_tests/array_accessor_field_borrow_codegen_test.v vlib/v/compiler_tests/post_merge_review_fixes_test.v vlib/v/compiler_tests/dump_error_and_fixed_array_codegen_test.v vlib/v/compiler_tests/dump_offsetof_test.v vlib/v/tests/dump_multiline_test.v vlib/v/verify/audit_findings_test.v'
+
+NEW_PROD=0

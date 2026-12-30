@@ -1,0 +1,5 @@
+mine true false false
+theirs false true false
+content 5 6 spam
+both 5 6 spam
+count 2 1

@@ -1,0 +1,1 @@
+ch: chan int{cap: 1, closed: 0}

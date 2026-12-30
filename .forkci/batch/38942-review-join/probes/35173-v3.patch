@@ -1,0 +1,344 @@
+diff --git a/vlib/v/markused/decl_cache_and_const_roots_test.v b/vlib/v/markused/decl_cache_and_const_roots_test.v
+index 82e25736b2..66d0ffa5f6 100644
+--- a/vlib/v/markused/decl_cache_and_const_roots_test.v
++++ b/vlib/v/markused/decl_cache_and_const_roots_test.v
+@@ -211,6 +211,82 @@ fn main() {
+ 	assert !plain_uses_generics
+ }
+ 
++fn test_generic_usage_detection_counts_loops_that_transform_unrolls() {
++	declarations := 'module main
++struct Command {}
++struct Amount {
++	n int
++}
++enum Color {
++	red
++}
++struct Holder {
++	callback fn () = fn () {
++		$for method in Command.methods {
++			Command{}.$method()
++		}
++	}
++}
++struct Outer {
++	Holder
++}
++fn show[T](value T) {
++	println(value)
++}
++fn (c Command) run() {
++	show(1)
++}
++fn (a Amount) str() string {
++	show(1)
++	return "amount"
++}
++fn unused() {
++	$for method in Command.methods {
++		Command{}.$method()
++	}
++}
++'
++	methods_loop := '$for method in Command.methods {
++		Command{}.$method()
++	}'
++	bodies := {
++		'methods':          methods_loop
++		'fields':           '$for field in Amount.fields {
++		println(field.name)
++	}'
++		'values':           '$for value in Color.values {
++		println(value.name)
++	}'
++		'default':          'holder := Holder{}
++	holder.callback()'
++		'embedded_default': 'outer := Outer{}
++	outer.callback()'
++		'array_of_default': 'holders := []Holder{len: 1}
++	holders[0].callback()'
++	}
++	for name, body in bodies {
++		a, tc := checked_entry_source('reflected_generic_call_${name}', declarations +
++			'fn main() {\n\t' + body + '\n}\n')
++		_, uses_generics := mark_used_with_generic_usage(a, tc)
++		assert uses_generics, name
++	}
++	script, script_tc := checked_entry_source('script_reflected_generic_call', declarations +
++		methods_loop + '\n')
++	_, script_uses_generics := mark_used_with_generic_usage(script, script_tc)
++	assert script_uses_generics
++	for name, body in {
++		'plain':            'println("plain")'
++		'provided_default': 'holder := Holder{callback: unsafe { nil }}
++	println(isnil(holder.callback))'
++	} {
++		plain, plain_tc := checked_entry_source('unreached_reflected_generic_call_${name}',
++			declarations + 'fn main() {\n\t' + body + '\n}\n')
++		plain_used, plain_uses_generics := mark_used_with_generic_usage(plain, plain_tc)
++		assert !plain_uses_generics, name
++		assert !plain_used['Command.run'], name
++	}
++}
++
+ fn test_index_overload_compound_assignment_keeps_operator_methods() {
+ 	a, tc := checked_entry_source('index_overload', 'module main
+ struct Bag {
+diff --git a/vlib/v/markused/markused.v b/vlib/v/markused/markused.v
+index 02ce19ac08..c10ecf6c57 100644
+--- a/vlib/v/markused/markused.v
++++ b/vlib/v/markused/markused.v
+@@ -2802,6 +2802,9 @@ fn enqueue_top_level_calls(a &flat.FlatAst, collector CallCollector, fn_decls ma
+ 			}
+ 			child := a.node(child_id)
+ 			if !markused_is_top_level_stmt(child) {
++				if child.kind == .comptime_for && collector.detect_generics {
++					uses_generics = true
++				}
+ 				continue
+ 			}
+ 			calls.clear()
+@@ -5454,6 +5457,11 @@ fn (c &CallCollector) node_tree_uses_generics(root flat.NodeId, cur_module strin
+ }
+ 
+ fn (c &CallCollector) node_uses_generics(node &flat.Node, cur_module string, imports map[string]string) bool {
++	// The functions that a `$for` reaches, as in `value.$method()`, are known only once
++	// transform unrolls it, too late to find the generic calls in their bodies here.
++	if node.kind == .comptime_for {
++		return true
++	}
+ 	if c.type_text_uses_generics(node.typ, cur_module, imports) {
+ 		return true
+ 	}
+@@ -7060,7 +7068,7 @@ fn (c &CallCollector) collect_calls_with_locals_and_generics(node &flat.Node, cu
+ 			}
+ 		}
+ 	}
+-	return uses_generics
++	return uses_generics || (detect_generics && generic_default_marker in calls)
+ }
+ 
+ fn (c &CallCollector) call_callee_expr_to_collect(node &flat.Node) ?flat.NodeId {
+@@ -11891,6 +11899,10 @@ fn (c &CallCollector) collect_struct_default_calls_from_info(info StructDeclInfo
+ 	c.collect_struct_default_calls_from_info_guarded(info, struct_name_id, provided, mut active_defaults, mut calls)
+ }
+ 
++// generic_default_marker reports in a list of calls that a collected field default uses generics.
++// The lists of defaults are memoized, so the report has to be part of them. `@` starts no symbol name.
++const generic_default_marker = '@markused.generic_default'
++
+ fn (c &CallCollector) collect_struct_default_calls_from_info_guarded(info StructDeclInfo, struct_name_id u32, provided map[string]bool, mut active_defaults map[u64]bool, mut calls []string) {
+ 	node := c.a.node(info.node_id)
+ 	imports := c.imports(info.import_context)
+@@ -11916,6 +11928,9 @@ fn (c &CallCollector) collect_struct_default_calls_from_info_guarded(info Struct
+ 			continue
+ 		}
+ 		active_defaults[active_key] = true
++		if c.detect_generics && c.node_tree_uses_generics(c.a.child(field, 0), info.module, imports) {
++			calls << generic_default_marker
++		}
+ 		default := c.a.child_node(field, 0)
+ 		if default.kind == .struct_init {
+ 			default_type := c.specialized_struct_default_type(default.source_value_id(), c.a.child(field, 0), info.module, imports, generic_args, generic_params)
+diff --git a/vlib/v/tests/comptime/comptime_call_void_test.v b/vlib/v/tests/comptime/comptime_call_void_test.v
+index 5564abd656..d4efcd7b93 100644
+--- a/vlib/v/tests/comptime/comptime_call_void_test.v
++++ b/vlib/v/tests/comptime/comptime_call_void_test.v
+@@ -54,3 +54,143 @@ fn test_type_members_compared_with_integers() {
+ 	}
+ 	assert hits == ['returns int: num', 'int param: x', 'int field: a', 'other field: b']
+ }
++
++// The code below uses generics only in what a `$for` reaches when it is unrolled. A generic call
++// anywhere else in this file would have the compiler specialize generics regardless of the loops.
++fn shown[T](value T) string {
++	return 'shown ${value}'
++}
++
++fn shown_in_chain[T](value T) string {
++	return shown(value) + ', ' + shown('chain')
++}
++
++struct Wrapped[T] {
++	value T
++}
++
++fn (w Wrapped[T]) get() T {
++	return w.value
++}
++
++struct Printer {}
++
++fn (p Printer) printed[T](value T) string {
++	return 'printed ${value}'
++}
++
++fn (p Printer) indirect() string {
++	return shown('indirect')
++}
++
++struct Command {}
++
++fn (c Command) call_function(n int) string {
++	return shown(n)
++}
++
++fn (c Command) call_chain(n int) string {
++	return shown_in_chain(n)
++}
++
++fn (c Command) call_method(n int) string {
++	return Printer{}.printed(n)
++}
++
++fn (c Command) call_plain_method(_ int) string {
++	return Printer{}.indirect()
++}
++
++fn (c Command) call_in_closure(n int) string {
++	callback := fn [n] () string {
++		return shown(n + 1)
++	}
++	return callback()
++}
++
++fn (c Command) call_in_thread(n int) string {
++	task := spawn shown(n + 2)
++	return task.wait()
++}
++
++fn (c Command) use_generic_struct(n int) string {
++	return Wrapped[int]{n + 3}.get().str()
++}
++
++fn test_generics_used_only_in_reflected_methods() {
++	mut results := map[string]string{}
++	$for method in Command.methods {
++		results[method.name] = Command{}.$method(5)
++	}
++	assert results == {
++		'call_function':      'shown 5'
++		'call_chain':         'shown 5, shown chain'
++		'call_method':        'printed 5'
++		'call_plain_method':  'shown indirect'
++		'call_in_closure':    'shown 6'
++		'call_in_thread':     'shown 7'
++		'use_generic_struct': '8'
++	}
++}
++
++struct Filtered {}
++
++fn (f Filtered) wanted() string {
++	return shown(1.5)
++}
++
++fn (f Filtered) ignored() string {
++	return shown(true)
++}
++
++fn test_generics_used_only_in_a_method_selected_by_name() {
++	mut results := []string{}
++	$for method in Filtered.methods {
++		$if method.name == 'wanted' {
++			results << Filtered{}.$method()
++		}
++	}
++	assert results == ['shown 1.5']
++}
++
++struct Amount {
++	n int
++}
++
++fn (a Amount) str() string {
++	return shown(u8(a.n))
++}
++
++fn (a Amount) + (b Amount) Amount {
++	return Amount{shown(i64(a.n + b.n)).all_after(' ').int()}
++}
++
++struct Totals {
++	amount Amount
++}
++
++struct Label {
++	text string
++}
++
++fn (l Label) str() string {
++	return shown(l.text)
++}
++
++type Entry = Amount | Label
++
++fn test_generics_used_only_by_reflected_fields_and_variants() {
++	totals := Totals{Amount{3}}
++	mut results := []string{}
++	$for field in Totals.fields {
++		sum := totals.$(field.name) + totals.$(field.name)
++		results << '${sum}'
++	}
++	entry := Entry(Label{'x'})
++	$for variant in Entry.variants {
++		if entry is variant {
++			results << '${entry}'
++		}
++	}
++	assert results == ['shown 6', 'shown x']
++}
+diff --git a/vlib/v/tests/comptime/comptime_for_in_default_field_value_test.v b/vlib/v/tests/comptime/comptime_for_in_default_field_value_test.v
+new file mode 100644
+index 0000000000..5c63397999
+--- /dev/null
++++ b/vlib/v/tests/comptime/comptime_for_in_default_field_value_test.v
+@@ -0,0 +1,47 @@
++// The only generic calls and the only `$for` of this file are in default field values, or in the
++// methods that such a loop reaches. A generic call anywhere else would have the compiler
++// specialize generics anyway, so keep other tests out of this file.
++fn shown[T](value T) string {
++	return 'shown ${value}'
++}
++
++struct Command {}
++
++fn (c Command) run() string {
++	return shown(1)
++}
++
++struct Holder {
++	callback fn () string = fn () string {
++		mut result := ''
++		$for method in Command.methods {
++			result += Command{}.$method()
++		}
++		return result
++	}
++}
++
++struct Outer {
++	Holder
++}
++
++@[params]
++struct Options {
++	text string = fn () string {
++		mut result := ''
++		$for method in Command.methods {
++			result += '${method.name}: ' + Command{}.$method()
++		}
++		return result
++	}()
++}
++
++fn text_of(options Options) string {
++	return options.text
++}
++
++fn test_default_field_values_with_a_comptime_loop() {
++	assert Holder{}.callback() == 'shown 1'
++	assert Outer{}.callback() == 'shown 1'
++	assert text_of() == 'run: shown 1'
++}

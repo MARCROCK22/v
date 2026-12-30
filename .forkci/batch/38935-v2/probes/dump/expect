@@ -1,0 +1,17 @@
+ids(): [Id(1), Id(2)]
+by(): {'k': Id(3)}
+pair(): [Id(1), Id(2)]
+opts(true): Option([Id(6)])
+opts(true) or { [] }: [Id(6)]
+wrap(Id(1)): [Id(1), Id(1)]
+rows(): [[Id(1)], [Id(2)]]
+Ids(ids()): Ids([Id(1), Id(2)])
+alias_rows(): [Ids([Id(1)])]
+list: [Id(1), Id(2)]
+m: {'k': Id(3)}
+fixed: [Id(1), Id(2)]
+p: &[Id(1), Id(2)]
+v: Val([]Id([Id(1), Id(2)]))
+v: [Id(1), Id(2)]
+ids(): [Id(1), Id(2)]
+plain(): [1]

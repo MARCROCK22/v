@@ -1,0 +1,1 @@
+"$V" $F test . > out.txt 2>&1; echo $?; grep -E "undefined|error:|assert" out.txt | head -4 >&2; true

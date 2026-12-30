@@ -1,0 +1,53 @@
+# Checks several patches of this fork in one run, one job for each: builds the patched compiler, then compares
+# it with the base one on the changed tests and on small programs. Never part of a pull request.
+name: forkci-quick
+run-name: "batch ${{ github.ref_name }}"
+on:
+  push:
+    branches: ['q/**']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: quick-${{ github.ref }}
+  cancel-in-progress: true
+defaults:
+  run:
+    shell: bash
+jobs:
+  quick:
+    name: ${{ matrix.item }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 80
+    strategy: { fail-fast: false, max-parallel: 7, matrix: { item: ['36118-v4', '38935-v2', '38941-review', '38942-review-join', '38942-review'] } }
+    env: { GH_TOKEN: '${{ github.token }}' }
+    steps:
+      - uses: actions/checkout@v7
+        with: { persist-credentials: false, path: new }
+      - uses: actions/checkout@v7
+        with: { persist-credentials: false, path: base, ref: '8b5595c7eeecc1e94fedbda81ae32bc64e9a4a28' }
+      - name: The patch, the programs and the settings of this job
+        run: bash new/.forkci/batch-item.sh "${{ matrix.item }}"
+      - run: gh run download 52624607664 -R "$GITHUB_REPOSITORY" -n base-ubuntu-24.04 -D dl && tar -xf dl/base.tar -C base
+      - name: Build the patched compiler
+        run: bash new/.forkci/forkci.sh build_new
+      - name: Programs, with both compilers
+        if: '!cancelled()'
+        run: bash new/.forkci/forkci.sh probes
+      - name: New and changed tests, with both compilers
+        if: '!cancelled()'
+        run: bash new/.forkci/forkci.sh newtests
+      - name: Formatting
+        if: '!cancelled()'
+        run: bash new/.forkci/forkci.sh fmt
+      - name: Headers that the samples of compiler_errors_test.v need
+        if: '!cancelled()'
+        run: if grep -q 'compiler_errors' new/.forkci/config; then bash new/.forkci/forkci.sh deps; fi
+      - name: Extra commands
+        if: '!cancelled()'
+        run: bash new/.forkci/forkci.sh extra
+      - if: '!cancelled()'
+        run: mkdir -p result && cat result/summary*.txt > result/REPORT.txt; true
+      - uses: actions/upload-artifact@v7
+        if: '!cancelled()'
+        with: { name: 'report-${{ matrix.item }}', path: result, retention-days: 14 }

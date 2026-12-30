@@ -1,0 +1,5 @@
+match n {
+		1 { Version{1} }
+		else { Version{2} }
+	}: v1
+1

@@ -1,0 +1,13 @@
+BASE_SHA=8b5595c7eeecc1e94fedbda81ae32bc64e9a4a28
+BASE_RUN_CFG=52624607664
+OSES='ubuntu-24.04'
+FLAGS='default|-nocache|-no-parallel|-autofree'
+NEW_PROD=0
+
+ITEM=38941-review
+VARIANTS='no_pointer no_toplevel'
+TESTS='vlib/v/markused/decl_cache_and_const_roots_test.v vlib/v/tests/generics/generic_call_in_dumped_str_test.v'
+UNCHANGED=vlib/v/markused/decl_cache_and_const_roots_test.v
+BLOB=82e25736b21702da4376f5114581c0bae67a760f
+
+NEW_PROD=0
