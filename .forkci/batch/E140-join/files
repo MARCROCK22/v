@@ -1,0 +1,13 @@
+vlib/v/tests/comptime/comptime_field_overloaded_eq_test.v
+vlib/v/tests/main_type_named_like_module_type_in_generics/main_test.v
+vlib/v/tests/main_type_named_like_module_type_in_generics/namelib/namelib.v
+vlib/v/tests/operator_of_same_named_module_struct/operator_of_same_named_module_struct_test.v
+vlib/v/tests/operator_of_same_named_module_struct/operator_of_same_named_module_type_test.v
+vlib/v/tests/operator_of_same_named_module_struct/points/points.v
+vlib/v/tests/operator_of_same_named_module_struct/units/units.v
+vlib/v/tests/operator_of_same_named_module_struct/v.mod
+vlib/v/transform/array.v
+vlib/v/transform/autofree_temporary_projection.v
+vlib/v/transform/expr.v
+vlib/v/transform/monomorphize.v
+vlib/v/transform/transform.v
