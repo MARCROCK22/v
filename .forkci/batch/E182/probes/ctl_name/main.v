@@ -1,0 +1,25 @@
+struct Host {
+	offset int
+}
+
+fn (h Host) tagged[T](x T) string {
+	return '${h.offset}:${x}:${T.name}'
+}
+
+fn (h Host) kind[T]() string {
+	return '${h.offset}/${T.name}'
+}
+
+fn (h Host) plain(x int) string {
+	return '${h.offset}-${x}'
+}
+
+fn run(x Host, a int) {
+	f := x.tagged[int]
+	println(f(a))
+	println(x.tagged[int](a))
+}
+
+fn main() {
+	run(Host{2}, 5)
+}

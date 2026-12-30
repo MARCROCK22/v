@@ -1,0 +1,21 @@
+fn id[U](x U) U {
+	return x
+}
+
+fn each[U](xs []U, f fn (U) U) []U {
+	mut out := []U{}
+	for x in xs {
+		out << f(x)
+	}
+	return out
+}
+
+fn run[T](it T, xs []T) {
+	println(it)
+	ys := xs.map('<${it}>')
+	println(ys)
+}
+
+fn main() {
+	run('q', ['s', 't'])
+}

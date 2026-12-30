@@ -1,0 +1,9 @@
+BASE_SHA=8b5595c7eeecc1e94fedbda81ae32bc64e9a4a28
+BASE_RUN_CFG=52624607664
+OSES='ubuntu-24.04'
+FLAGS='default|-no-parallel'
+NEW_PROD=0
+PROBE_JOBS=6
+SUITES='vlib/v/transform vlib/v/tests/generics vlib/v/tests/closures vlib/v/tests/comptime vlib/v/tests/fns'
+CDIRS='vlib/v/tests/generics vlib/v/tests/closures vlib/v/tests/comptime vlib/arrays vlib/maps vlib/datatypes vlib/math vlib/x/json2 vlib/orm vlib/pool'
+

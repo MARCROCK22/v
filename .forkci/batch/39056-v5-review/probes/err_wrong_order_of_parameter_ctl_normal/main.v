@@ -1,0 +1,21 @@
+struct Holder[T] {
+	value T
+}
+
+fn (h Holder[T]) names[U](_ U) string {
+	return '${T.name},${U.name}'
+}
+
+fn (h Holder[T]) echo[U](u U) U {
+	return u
+}
+
+fn run(a string) {
+	h := Holder[string]{a}
+	f := h.names[int, string]
+	println(f(1))
+}
+
+fn main() {
+	run('s')
+}
