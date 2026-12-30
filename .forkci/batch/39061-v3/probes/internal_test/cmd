@@ -1,0 +1,1 @@
+"$V" $F test maps/zone > log 2>&1 && echo passed || { echo failed; grep -aE "error|assert" log | head -5; }

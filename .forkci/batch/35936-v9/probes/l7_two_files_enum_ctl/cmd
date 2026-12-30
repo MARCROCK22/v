@@ -1,0 +1,1 @@
+"$V" $F run main.v; "$V" $F run next.v; "$V" $F run main.v

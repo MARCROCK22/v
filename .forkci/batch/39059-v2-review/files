@@ -1,0 +1,4 @@
+vlib/v/tests/generics/generic_method_variadic_decompose_test.v
+vlib/v/types/checker_generic_constraints.v
+vlib/v/types/checker_generic_variadic_inference_test.v
+vlib/v/types/checker_tail.v

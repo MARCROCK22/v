@@ -1,0 +1,13 @@
+fn kind[T](list ...T) string {
+	$if list is []T {
+		return 'list of ${T.name}'
+	} $else {
+		$compile_error('not a list')
+	}
+	return ''
+}
+
+fn main() {
+	println(kind[int](1, 2))
+	println(kind[f64](1.5))
+}

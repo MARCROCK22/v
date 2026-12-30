@@ -1,0 +1,1 @@
+error: `int` doesn't implement field `name` of interface `Named`

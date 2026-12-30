@@ -1,0 +1,1 @@
+for f in "" -no-parallel "-cc gcc"; do "$V" $F $f test lib/app > out.txt 2>&1; r=$?; echo "rc $r"; [ $r = 0 ] || tail -c 600 out.txt >&2; done
