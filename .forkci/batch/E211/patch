@@ -1,0 +1,67 @@
+diff --git a/vlib/v/gen/fastc/power_and_format_helpers_test.v b/vlib/v/gen/fastc/power_and_format_helpers_test.v
+index f08fe3e25b4e1eafb85d656fb2c2c45e64d04701..8d5abe4eec88e9aa87990cbae3b0b9cc55064726 100644
+--- a/vlib/v/gen/fastc/power_and_format_helpers_test.v
++++ b/vlib/v/gen/fastc/power_and_format_helpers_test.v
+@@ -34,6 +34,17 @@ fn parsed_float_format(spec string) FastcFloatFormat {
+ 	return fastc_float_interpolation_format(spec) or { FastcFloatFormat{ width: -1 } }
+ }
+ 
++fn test_fastc_operators_do_not_join_into_another_c_token() {
++	assert fastc_needs_space(`-`, '-')
++	assert fastc_needs_space(`-`, '-1')
++	assert fastc_needs_space(`+`, '+')
++	assert fastc_needs_space(`/`, '*')
++	assert !fastc_needs_space(`-`, '+')
++	assert !fastc_needs_space(`*`, '*')
++	assert !fastc_needs_space(`/`, '(')
++	assert !fastc_needs_space(`)`, '-')
++}
++
+ fn test_fastc_float_format_helper_registers_both_forms_once() {
+ 	prefs := pref.new_preferences()
+ 	mut g := Parser{
+diff --git a/vlib/v/gen/fastc/program_output_test.v b/vlib/v/gen/fastc/program_output_test.v
+index 2cd6ec96301e2187b32f88fe40e493c6461ddb07..5ef930611f4df1e48430a277778f5c8f2e3e560c 100644
+--- a/vlib/v/gen/fastc/program_output_test.v
++++ b/vlib/v/gen/fastc/program_output_test.v
+@@ -793,6 +793,9 @@ fn test_fastc_mixed_numeric_operands_are_promoted_like_the_checker() {
+ 		'i8',
+ 		'-2',
+ 		'98',
++		'101',
++		'98',
++		'5.0',
+ 		'',
+ 	].join('\n')
+ 	assert output == expected, output
+diff --git a/vlib/v/gen/fastc/str_intp.v b/vlib/v/gen/fastc/str_intp.v
+index 88a74498a59f041ce7af1908e059589a95ce1051..6074b6f9b562e375eb82e9f52282cb0305548a02 100644
+--- a/vlib/v/gen/fastc/str_intp.v
++++ b/vlib/v/gen/fastc/str_intp.v
+@@ -1018,8 +1018,11 @@ fn fastc_needs_space(last u8, next string) bool {
+ 	}
+ 	// C's preprocessing number grammar absorbs a sign after e/p, including
+ 	// a hexadecimal integer such as `0xb5e` followed by a separate `+` token.
++	// An operator and the prefix after it must not become `--`, `++` or the start
++	// of a comment: `a - -b`, `a + +b`, `a / *p`.
+ 	return ((last.is_alnum() || last == `_`) && (next[0].is_alnum() || next[0] == `_`))
+ 		|| (last in [`e`, `E`, `p`, `P`] && next in ['+', '-'])
++		|| (last in [`+`, `-`] && next[0] == last) || (last == `/` && next[0] == `*`)
+ }
+ 
+ fn fastc_c_string(literal string) !string {
+diff --git a/vlib/v/gen/fastc/testdata/hosted_runtime/numeric_promotion.vv b/vlib/v/gen/fastc/testdata/hosted_runtime/numeric_promotion.vv
+index fbd74facd1f0fbcbdbfa008a72d44108db559c4a..df4fb5508ff2158f1746bea3a58667bcfa40dae7 100644
+--- a/vlib/v/gen/fastc/testdata/hosted_runtime/numeric_promotion.vv
++++ b/vlib/v/gen/fastc/testdata/hosted_runtime/numeric_promotion.vv
+@@ -36,4 +36,10 @@ fn main() {
+ 	step := 1
+ 	p := unsafe { &u8(s.str) + step }
+ 	println(unsafe { *p })
++	// The operator and the prefix of its right operand stay two tokens in C.
++	println(x - -1)
++	println(x - -n)
++	half := 0.5
++	divisor := &half
++	println(d / *divisor)
+ }

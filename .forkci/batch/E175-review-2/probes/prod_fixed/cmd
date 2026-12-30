@@ -1,0 +1,1 @@
+"$V" $F -prod -enable-globals run .
