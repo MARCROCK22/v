@@ -1,0 +1,1 @@
+"$V" $F -autofree run . ; r=$?; perl -pi -e 's|// USED: ||' main.v; echo "-- used"; "$V" $F -autofree run . || r=1; exit $r
