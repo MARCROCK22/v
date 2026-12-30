@@ -23084,7 +23084,8 @@ fn (mut tc TypeChecker) check_comptime_for_members(_id flat.NodeId, node flat.No
 		return
 	}
 	if !source_is_type && !source_is_value && !source_is_fn && node.typ != 0
-		&& flat.source_type_syntax(node.typ).first_capital() {
+		&& (flat.source_type_syntax(node.typ).first_capital()
+			|| tc.comptime_for_source_is_constant(node.typ_text())) {
 		tc.record_error_at(.unknown_type, '\$for expects a type name or variable name to be used here, but ${node.typ_text()} is not a type or variable name', _id, tc.comptime_for_source_pos(node))
 		return
 	}
@@ -23434,6 +23435,14 @@ fn (tc &TypeChecker) source_part_pos(pos token.Pos, prefix string, part string) 
 	relative := text.index(needle) or { return pos }
 	offset := start + relative + prefix.len
 	return token.new_span(pos.id, offset, offset + part.len)
+}
+
+// comptime_for_source_is_constant reports whether a `$for` source is a constant or a field of one.
+// Its loop is never unrolled.
+fn (tc &TypeChecker) comptime_for_source_is_constant(source string) bool {
+	name := source.all_before('.')
+	return !tc.ident_resolves_to_value(name)
+		&& (tc.const_key_for_name(name) != none || tc.const_key_for_name(source) != none)
 }
 
 fn (tc &TypeChecker) comptime_for_source_pos(node flat.Node) token.Pos {
