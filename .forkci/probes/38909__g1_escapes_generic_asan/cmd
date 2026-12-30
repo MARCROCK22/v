@@ -1,0 +1,1 @@
+ASAN_OPTIONS=detect_leaks=0 "$V" $F -cc gcc -gc none -cflags "-fsanitize=address -g" run .

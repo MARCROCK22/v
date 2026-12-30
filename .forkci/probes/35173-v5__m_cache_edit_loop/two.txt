@@ -1,0 +1,5 @@
+import lib
+
+fn main() {
+	$for m in lib.Command.methods { println(lib.Command{}.$m()) }
+}
