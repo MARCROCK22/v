@@ -12830,7 +12830,9 @@ fn (mut tc TypeChecker) ownership_consume_fn_literal_capture(name string, fn_nam
 	// its own copy, whether or not the local owns its value, and move nothing.
 	// A capture of the enclosing closure stays owned by that closure's context across
 	// its calls, so a nested closure gets its own copy instead of moving it out.
-	if ((tc.autofree_mode && !tc.ownership_cur_fn_is_manualfree())
+	// Without an owner here (a regular string, a borrowed view, a parameter that the caller
+	// keeps) nothing moves in either mode: the source and other closures still use the value.
+	if (((tc.autofree_mode || names.len == 0) && !tc.ownership_cur_fn_is_manualfree())
 		|| tc.ownership_name_is_closure_capture(name))
 		&& tc.ownership_autofree_clone_capture(pos, source_type) {
 		for source_name in names {
