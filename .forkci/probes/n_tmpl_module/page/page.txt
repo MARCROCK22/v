@@ -1,0 +1,14 @@
+limit @{limit} @{word} @{word.len} @{nums} @{conv(1)}
+cache @{cache.limit} @{cache.clear('text')} @{cache.conf.name}
+@for n in nums
+num @{n}
+@end
+@for name in names
+name @{name} @{cache.clear(name)}
+@end
+@if limit == 2
+two
+@else
+other
+@end
+@include 'part.txt'
