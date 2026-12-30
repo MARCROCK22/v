@@ -1,0 +1,2 @@
+vlib/v/compiler_tests/markused_test.v
+vlib/v/markused/markused.v

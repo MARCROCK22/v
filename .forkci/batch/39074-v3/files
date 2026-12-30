@@ -1,0 +1,4 @@
+vlib/v/gen/c/fn.v
+vlib/v/gen/c/struct.v
+vlib/v/tests/options/option_mut_param_fn_value_test.v
+vlib/v/transform/fn.v

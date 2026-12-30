@@ -1,0 +1,1 @@
+main.v:15:10: error: cannot access fields of an Option, handle the error with `or {...}` or propagate it with `?`

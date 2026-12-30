@@ -1,0 +1,27 @@
+fn next(n int) int {
+	return n + 1
+}
+
+fn num(o ?int) int {
+	return o or { -1 }
+}
+
+fn named(o ?int) ?int {
+	if o == none {
+		return none
+	}
+	return o
+}
+
+fn main() {
+	lit := fn (o ?int) ?int {
+		if o == none {
+			return none
+		}
+		return o
+	}
+	println(named(3))
+	println(named(none))
+	println(lit(3))
+	println(lit(none))
+}

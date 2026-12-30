@@ -1,0 +1,177 @@
+diff --git a/vlib/v/tests/options/option_mut_param_payload_test.v b/vlib/v/tests/options/option_mut_param_payload_test.v
+index ddccc2fbb8927eafeb30688682b6a1e018ed27f0..6ab131d1e1be6538ca8552426e9a4d26a9b789e4 100644
+--- a/vlib/v/tests/options/option_mut_param_payload_test.v
++++ b/vlib/v/tests/options/option_mut_param_payload_test.v
+@@ -166,3 +166,79 @@ fn test_mut_option_struct_alias_param() {
+ 	set_struct_alias(mut a)
+ 	assert struct_alias_name(mut a) == 'alias'
+ }
++
++struct Listed {
++mut:
++	list []int
++}
++
++fn narrowed_ints_text(mut a ?[]int) string {
++	if a != none {
++		println(a)
++		a << 3
++		return '${a}'
++	}
++	return 'none'
++}
++
++fn guarded_ints_text(mut a ?[]int) string {
++	if a == none {
++		return 'none'
++	}
++	return '${a}'
++}
++
++fn narrowed_map_text(mut a ?map[string]int) string {
++	if a != none {
++		return '${a}'
++	}
++	return 'none'
++}
++
++fn narrowed_fixed_text(mut a ?[2]int) string {
++	if a != none {
++		return '${a}'
++	}
++	return 'none'
++}
++
++fn narrowed_ints_str(mut a ?[]int) string {
++	if a != none {
++		return a.str()
++	}
++	return 'none'
++}
++
++fn narrowed_fixed_str(mut a ?[2]int) string {
++	if a == none {
++		return 'none'
++	}
++	return a.str()
++}
++
++fn narrowed_field_text(mut a ?Listed) string {
++	if a != none {
++		a.list << 9
++		return '${a.list}'
++	}
++	return 'none'
++}
++
++fn test_narrowed_mut_option_param_as_text() {
++	mut ints := ?[]int([1, 2])
++	assert narrowed_ints_text(mut ints) == '[1, 2, 3]'
++	assert guarded_ints_text(mut ints) == '[1, 2, 3]'
++	assert narrowed_ints_str(mut ints) == '[1, 2, 3]'
++	mut m := ?map[string]int({
++		'a': 1
++	})
++	assert narrowed_map_text(mut m) == "{'a': 1}"
++	mut f := ?[2]int([1, 2]!)
++	assert narrowed_fixed_text(mut f) == '[1, 2]'
++	assert narrowed_fixed_str(mut f) == '[1, 2]'
++	mut l := ?Listed(Listed{[1]})
++	assert narrowed_field_text(mut l) == '[1, 9]'
++	mut no_ints := ?[]int(none)
++	assert narrowed_ints_text(mut no_ints) == 'none'
++	assert guarded_ints_text(mut no_ints) == 'none'
++}
+diff --git a/vlib/v/transform/fn.v b/vlib/v/transform/fn.v
+index 7c728e6cccb5b4268a9e8d88ec749cfc7de8adde..781c969853be7af86d447322c13eec1eba279e90 100644
+--- a/vlib/v/transform/fn.v
++++ b/vlib/v/transform/fn.v
+@@ -11200,7 +11200,7 @@ fn (mut t Transformer) try_lower_array_method_call(call_id NodeId, node Node) ?N
+ 	if t.is_fixed_array_type(clean_base_type) {
+ 		if fn_node.value == 'str' {
+ 			receiver := if smartcast_container {
+-				t.make_plain_expr_for_smartcast(base_id)
++				t.narrowed_collection_str_receiver(base_id)
+ 			} else {
+ 				t.transform_expr(base_id)
+ 			}
+@@ -11344,7 +11344,7 @@ fn (mut t Transformer) try_lower_array_method_call(call_id NodeId, node Node) ?N
+ 		}
+ 		'str' {
+ 			receiver := if smartcast_container {
+-				t.make_plain_expr_for_smartcast(base_id)
++				t.narrowed_collection_str_receiver(base_id)
+ 			} else {
+ 				t.transform_expr(base_id)
+ 			}
+@@ -11522,6 +11522,17 @@ fn (mut t Transformer) try_lower_array_method_call(call_id NodeId, node Node) ?N
+ 	}
+ }
+ 
++// narrowed_collection_str_receiver returns the receiver of `.str()` on a narrowed array. The
++// conversion to text narrows the plain read of a variable again. It cannot do so for a
++// `mut a ?T` parameter, which is read through a reference, so this returns its payload.
++fn (mut t Transformer) narrowed_collection_str_receiver(base_id NodeId) NodeId {
++	base := t.node_value(t.unwrap_parens(base_id))
++	if base.kind == .ident {
++		if payload := t.mut_optional_view_unwrapped_payload(base.value) { return payload }
++	}
++	return t.make_plain_expr_for_smartcast(base_id)
++}
++
+ fn (mut t Transformer) lower_owned_array_detach_call(node Node, base_id NodeId, base_type_id u32, elem_type_id u32, method string) ?NodeId {
+ 	if method !in ['ensure_cap', 'grow_cap', 'grow_len', 'pop', 'pop_left'] || !t.owned_array_slice_detach_needed(elem_type_id) {
+ 		return none
+diff --git a/vlib/v/transform/transform.v b/vlib/v/transform/transform.v
+index f2536fff8d4d71e8fe44d39617ccbd64452ee718..d30e37afb3dfbbc537deb2fdc2d9ab51bce0403b 100644
+--- a/vlib/v/transform/transform.v
++++ b/vlib/v/transform/transform.v
+@@ -13740,6 +13740,16 @@ fn (mut t Transformer) mut_optional_view_payload_ref(param MutOptionalViewParam)
+ 	return t.make_selector(t.mut_optional_view_storage(param), 'value', pointer_to(param.payload))
+ }
+ 
++// mut_optional_view_payload returns `*a.value`, the caller's payload, which a smartcast of a
++// view parameter to its payload reads and writes. It is marked like the unwrap of any other
++// option: a text conversion transforms a lowered operand again, and must not unwrap it twice.
++fn (mut t Transformer) mut_optional_view_payload(param MutOptionalViewParam) NodeId {
++	payload := t.make_prefix(.mul, t.mut_optional_view_payload_ref(param))
++	t.annotate(payload, param.payload)
++	t.set_node_generic_params(int(payload), [transformed_option_unwrap_access_marker])
++	return payload
++}
++
+ // mut_optional_view_storage_for_target returns the `?&T` value of the view parameter that
+ // `id` names, when a `?&T` is expected (`Foo{field: a}` with a `?&T` field): the parameter
+ // refers to the caller's payload, and passes that reference on, as in V 0.5.2.
+@@ -29553,8 +29563,7 @@ fn (mut t Transformer) smartcast_ident_value(name string) ?NodeId {
+ 				contexts)
+ 		}
+ 		// The unwrapped payload is the caller's: reads and writes go through the reference.
+-		payload := t.make_prefix(.mul, t.mut_optional_view_payload_ref(view_param))
+-		t.annotate(payload, view_param.payload)
++		payload := t.mut_optional_view_payload(view_param)
+ 		if contexts.len == 1 { return payload }
+ 		return t.apply_smartcast_contexts(payload, view_param.payload, contexts[1..])
+ 	}
+@@ -29568,10 +29577,7 @@ fn (mut t Transformer) mut_optional_view_unwrapped_payload(name string) ?NodeId
+ 	if t.smartcast_stack.len == 0 { return none }
+ 	contexts := t.smartcasts_for(name)
+ 	if contexts.len != 1 || contexts[0].sum_type_name != option_unwrap_marker_id { return none }
+-	view_param := t.mut_optional_view_param(name)?
+-	payload := t.make_prefix(.mul, t.mut_optional_view_payload_ref(view_param))
+-	t.annotate(payload, view_param.payload)
+-	return payload
++	return t.mut_optional_view_payload(t.mut_optional_view_param(name)?)
+ }
+ 
+ // apply_smartcast_contexts supports apply smartcast contexts handling for Transformer.
+@@ -29584,8 +29590,7 @@ fn (mut t Transformer) apply_smartcast_contexts(base NodeId, typ_id u32, context
+ 			if view_param := t.mut_optional_view_read_param(current) {
+ 				// The payload of a `mut a ?T` parameter is the caller's: reads and writes
+ 				// (`a.x = 1`, `a.mutate()`) go through the reference, not a copy.
+-				current = t.make_prefix(.mul, t.mut_optional_view_payload_ref(view_param))
+-				t.annotate(current, view_param.payload)
++				current = t.mut_optional_view_payload(view_param)
+ 				current_type = view_param.payload
+ 				continue
+ 			}

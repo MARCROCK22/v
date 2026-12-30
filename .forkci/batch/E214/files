@@ -1,0 +1,7 @@
+vlib/v/compiler_tests/markused_test.v
+vlib/v/markused/markused.v
+vlib/v/tests/skip_unused/operator_in_operator_reached_by_lowering.run.out
+vlib/v/tests/skip_unused/operator_in_operator_reached_by_lowering.vv
+vlib/v/transform/monomorphize.v
+vlib/v/transform/monomorphize_test.v
+vlib/v/transform/transform.v

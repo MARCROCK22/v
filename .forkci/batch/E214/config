@@ -1,0 +1,9 @@
+BASE_SHA=8b5595c7eeecc1e94fedbda81ae32bc64e9a4a28
+BASE_RUN_CFG=52624607664
+OSES='ubuntu-24.04'
+FLAGS='default|-no-parallel'
+NEW_PROD=0
+PROBE_JOBS=6
+PROBE_FLAGS='default|-cc gcc|-no-parallel'
+NEAR='vlib/v/markused vlib/v/compiler_tests/markused_test.v vlib/v/transform vlib/v/tests/skip_unused vlib/v/tests/operators vlib/v/tests/generics vlib/v/tests/sumtypes'
+

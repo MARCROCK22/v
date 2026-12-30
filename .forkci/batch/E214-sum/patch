@@ -1,0 +1,146 @@
+diff --git a/vlib/v/compiler_tests/markused_test.v b/vlib/v/compiler_tests/markused_test.v
+index e325f258c03a88705b02600e160da03a4d4996ef..ca9806e9c9e574347c87314f87259acc126f8895 100644
+--- a/vlib/v/compiler_tests/markused_test.v
++++ b/vlib/v/compiler_tests/markused_test.v
+@@ -2707,3 +2707,94 @@ fn main() {
+ 	compile := run_markused_compiler(['-o', bin, '${src}'])
+ 	assert compile.exit_code == 0, compile.output
+ }
++
++// test_operator_used_only_by_an_element_of_a_narrowed_option checks that the operator methods
++// of the elements are generated when nothing else in the program uses them.
++fn test_operator_used_only_by_an_element_of_a_narrowed_option() {
++	src := os.join_path(markused_fixture_dir, 'v_markused_narrowed_option_operator_input.v')
++	bin := os.join_path(markused_fixture_dir, 'v_markused_narrowed_option_operator_input')
++	os.write_file(src, 'struct Weight {
++	grams int
++}
++
++fn (a Weight) + (b Weight) Weight {
++	return Weight{a.grams + b.grams}
++}
++
++struct Load {
++	grams int
++}
++
++fn (a Load) * (b Load) Load {
++	return Load{a.grams * b.grams}
++}
++
++fn main() {
++	mut weights := ?[]Weight([Weight{1}, Weight{2}])
++	if weights != none {
++		weights[1] += Weight{10}
++		println(weights[1].grams)
++	}
++	mut loads := ?[]Load([Load{3}])
++	if loads == none {
++		return
++	}
++	loads[0] *= Load{5}
++	println(loads[0].grams)
++}
++') or {
++		panic(err)
++	}
++	compile := run_markused_compiler(['-o', bin, '${src}'])
++	assert compile.exit_code == 0, compile.output
++	run := os.exec([bin])
++	assert run.exit_code == 0, run.output
++	assert run.output.split_into_lines() == ['12', '15'], run.output
++}
++
++// test_operator_used_only_by_an_element_of_a_narrowed_sum_value checks the same for a sum type
++// value that holds an array or a map.
++fn test_operator_used_only_by_an_element_of_a_narrowed_sum_value() {
++	src := os.join_path(markused_fixture_dir, 'v_markused_narrowed_sum_operator_input.v')
++	bin := os.join_path(markused_fixture_dir, 'v_markused_narrowed_sum_operator_input')
++	os.write_file(src, "struct Weight {
++	grams int
++}
++
++fn (a Weight) + (b Weight) Weight {
++	return Weight{a.grams + b.grams}
++}
++
++struct Load {
++	grams int
++}
++
++fn (a Load) * (b Load) Load {
++	return Load{a.grams * b.grams}
++}
++
++type Cargo = []Weight | int | map[string]Load
++
++fn main() {
++	mut weights := Cargo([Weight{1}, Weight{2}])
++	if mut weights is []Weight {
++		weights[1] += Weight{10}
++		println(weights[1].grams)
++	}
++	mut loads := Cargo({
++		'a': Load{3}
++	})
++	if mut loads is map[string]Load {
++		loads['a'] *= Load{5}
++		println(loads['a'].grams)
++	}
++}
++") or {
++		panic(err)
++	}
++	compile := run_markused_compiler(['-o', bin, '${src}'])
++	assert compile.exit_code == 0, compile.output
++	run := os.exec([bin])
++	assert run.exit_code == 0, run.output
++	assert run.output.split_into_lines() == ['12', '15'], run.output
++}
+diff --git a/vlib/v/markused/markused.v b/vlib/v/markused/markused.v
+index 02ce19ac082781f74fba6256b43a1047165c4e09..28d3165ccd51b7499428eb416942c2b6bf5b322f 100644
+--- a/vlib/v/markused/markused.v
++++ b/vlib/v/markused/markused.v
+@@ -10376,10 +10376,13 @@ fn (c &CallCollector) operator_lhs_type(lhs_id flat.NodeId, local_types flat.Typ
+ 		}
+ 		if lhs.kind == .index && lhs.children_count > 0 {
+ 			base_type := types.unwrap_pointer(c.operator_lhs_type(c.a.child(lhs, 0), local_types))
+-			return match base_type {
+-				types.Array { *base_type.elem_type }
+-				types.ArrayFixed { *base_type.elem_type }
+-				types.Map { *base_type.value_type }
++			container := markused_indexed_container_type(base_type)
++			return match container {
++				types.Array { *container.elem_type }
++				types.ArrayFixed { *container.elem_type }
++				types.Map { *container.value_type }
++				// `v` in `v[i]` has its declared type here, also after `if mut v is []Vec`.
++				types.SumType { c.node_type(lhs_id) }
+ 				else { base_type }
+ 			}
+ 		}
+@@ -10387,6 +10390,24 @@ fn (c &CallCollector) operator_lhs_type(lhs_id flat.NodeId, local_types flat.Typ
+ 	return c.node_type(lhs_id)
+ }
+ 
++// markused_indexed_container_type returns the array or map that `x[i]` reads for an `x` of
++// type `typ`: also through an alias, and the value of an option that a check unwrapped.
++fn markused_indexed_container_type(typ types.Type) types.Type {
++	mut clean := typ
++	for _ in 0 .. 8 {
++		if clean is types.Alias {
++			clean = clean.base_type
++			continue
++		}
++		if clean is types.OptionType {
++			clean = types.unwrap_pointer(clean.base_type)
++			continue
++		}
++		break
++	}
++	return clean
++}
++
+ fn (c &CallCollector) struct_operator_receivers_for_call(lhs_type types.Type, cur_module string) []u32 {
+ 	clean := types.unwrap_pointer(lhs_type)
+ 	// Primitive scalar types have no struct declarations. String stays on the

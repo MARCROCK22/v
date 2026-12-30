@@ -1,0 +1,147 @@
+diff --git a/vlib/v/tests/type_voidptr_test.v b/vlib/v/tests/type_voidptr_test.v
+index 5219855a3a14aeda134bb5ea7123d1c763aa7d2c..7df55c98991b9d05b3a3100334507b8dcfe7d6d1 100644
+--- a/vlib/v/tests/type_voidptr_test.v
++++ b/vlib/v/tests/type_voidptr_test.v
+@@ -45,3 +45,83 @@ fn test_mut_builtin_pointer_args() {
+ 	assert chars == next_chars
+ 	assert returned_chars == next_chars
+ }
++
++fn replace_voidptr(mut value voidptr, replacement voidptr) voidptr {
++	value = replacement
++	return value
++}
++
++fn point_voidptr_to(mut value voidptr, target &int) {
++	value = target
++}
++
++fn point_voidptr_to_field(mut value voidptr, target &Target) {
++	value = &target.number
++}
++
++fn clear_voidptr(mut value voidptr) {
++	value = unsafe { nil }
++}
++
++fn replace_voidptr_twice(mut value voidptr, first voidptr, second voidptr) {
++	replace_voidptr(mut value, first)
++	if value == first {
++		replace_voidptr(mut value, second)
++	}
++}
++
++struct Target {
++	number int
++}
++
++fn test_assign_to_mut_voidptr_param() {
++	first := 1
++	second := 2
++	target := &Target{
++		number: 3
++	}
++	mut value := voidptr(&first)
++	assert replace_voidptr(mut value, voidptr(&second)) == voidptr(&second)
++	assert value == voidptr(&second)
++	point_voidptr_to(mut value, &first)
++	assert value == voidptr(&first)
++	point_voidptr_to_field(mut value, target)
++	assert value == voidptr(&target.number)
++	clear_voidptr(mut value)
++	assert value == unsafe { nil }
++	replace_voidptr_twice(mut value, voidptr(&first), voidptr(&second))
++	assert value == voidptr(&second)
++	set := fn (mut value voidptr, replacement voidptr) {
++		value = replacement
++	}
++	set(mut value, voidptr(&first))
++	assert value == voidptr(&first)
++}
++
++fn test_assign_to_mut_voidptr_in_loop() {
++	number := 1
++	mut values := [voidptr(1), voidptr(2)]
++	for mut value in values {
++		value = voidptr(&number)
++	}
++	assert values[0] == voidptr(&number)
++	assert values[1] == voidptr(&number)
++	for mut value in values {
++		value = unsafe { nil }
++	}
++	assert values[0] == unsafe { nil }
++	assert values[1] == unsafe { nil }
++	mut fixed := [voidptr(1), voidptr(2)]!
++	for i, mut value in fixed {
++		value = voidptr(i + 5)
++	}
++	assert fixed[0] == voidptr(5)
++	assert fixed[1] == voidptr(6)
++	mut by_name := {
++		'a': voidptr(1)
++	}
++	for _, mut value in by_name {
++		value = voidptr(&number)
++	}
++	assert by_name['a'] == voidptr(&number)
++}
+diff --git a/vlib/v/transform/transform.v b/vlib/v/transform/transform.v
+index f2536fff8d4d71e8fe44d39617ccbd64452ee718..e8e72cf4edbb35c0200af97df8ced2ea7512aaac 100644
+--- a/vlib/v/transform/transform.v
++++ b/vlib/v/transform/transform.v
+@@ -19018,6 +19018,14 @@ fn (mut t Transformer) try_lower_pointer_value_assign(id NodeId, node Node) ?[]N
+ 	lhs_value_type_raw := t.trim_pointer_type(lhs_type)
+ 	lhs_value_type := t.normalize_type_alias(lhs_value_type_raw)
+ 
++	if node.op == .assign && lhs_value_type == flat.source_type_voidptr
++		&& t.pointer_value_lvalues[lhs.value_text()] && t.pointer_value_rvalues[lhs.value_text()]
++		&& lhs.value_text() !in t.heaped_amp_locals {
++		// The name stands for the `voidptr` of the caller (or of the list), and every
++		// pointer is a value of that type, so `p = &other` writes through it too.
++		new_lhs := t.make_prefix(.mul, t.make_ident(lhs.value_text()))
++		return [t.make_assign(new_lhs, t.transform_expr_for_type(rhs_id, lhs_value_type_raw))]
++	}
+ 	if node.op != .assign {
+ 		if !t.pointer_value_lvalues[lhs.value_text()] { return none }
+ 		if t.is_sum_type_name(lhs_value_type) {
+diff --git a/vlib/v/types/checker.v b/vlib/v/types/checker.v
+index c2f90368a2aa491c8c6a672b4494d0acbeabe767..8bcda1c54e2b767cd0688866722186afbe727889 100644
+--- a/vlib/v/types/checker.v
++++ b/vlib/v/types/checker.v
+@@ -9993,8 +9993,13 @@ fn mut_param_type_is_allowed(typ &Type) bool {
+ 		|| clean is Pointer || clean is Struct || clean is SumType || clean is Enum
+ }
+ 
++// mut_param_base_type returns the type of the value that a `mut` name bound as `typ` stands
++// for. `voidptr` is a value of its own, not a reference to a `void`.
+ fn mut_param_base_type(typ Type) Type {
+ 	if typ is Pointer {
++		if typ.base_type is Void {
++			return typ
++		}
+ 		return *typ.base_type
+ 	}
+ 	return typ
+@@ -12148,7 +12153,7 @@ fn (mut tc TypeChecker) insert_mut_loop_var_with_source(id flat.NodeId, typ Type
+ 	tc.prepare_mut_local_owner_write()
+ 	tc.fn_context.mut_local_owners[v.value] = owner
+ 	if typ is Pointer && !source_yields_ref {
+-		tc.fn_context.mut_param_base_types[v.value] = typ.base_type
++		tc.fn_context.mut_param_base_types[v.value] = mut_param_base_type(typ)
+ 	} else {
+ 		tc.fn_context.mut_param_base_types.delete(v.value)
+ 	}
+diff --git a/vlib/v/types/checker_tail.v b/vlib/v/types/checker_tail.v
+index fafbec7a3b4e733df8ceae9f0895e8ab8700207e..b72411e28c742508c5583ddb2989aa5510c4a4e5 100644
+--- a/vlib/v/types/checker_tail.v
++++ b/vlib/v/types/checker_tail.v
+@@ -1607,7 +1607,7 @@ fn (tc &TypeChecker) assignment_expected_type(lhs_id flat.NodeId, lhs_type Type)
+ }
+ 
+ fn (tc &TypeChecker) lvalue_matches_mut_param(lhs_type &Type, base_type &Type) bool {
+-	if lhs_type is Pointer {
++	if lhs_type is Pointer && lhs_type.base_type !is Void {
+ 		return tc.type_compatible(lhs_type.base_type, base_type)
+ 			&& tc.type_compatible(base_type, lhs_type.base_type)
+ 	}

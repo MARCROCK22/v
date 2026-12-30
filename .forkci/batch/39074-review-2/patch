@@ -1,0 +1,209 @@
+diff --git a/vlib/v/gen/c/fn.v b/vlib/v/gen/c/fn.v
+index 8dd34187e40f12e157b486d2630626cc87982c02..777fec9a3c25eca71d68d74bca936463a040ecd4 100644
+--- a/vlib/v/gen/c/fn.v
++++ b/vlib/v/gen/c/fn.v
+@@ -17522,7 +17522,9 @@ fn (g &FlatGen) fn_value_operand_has_storage(id flat.NodeId, node flat.Node) boo
+ 			}
+ 			base_type := types.unwrap_pointer(unalias_type(g.usable_expr_type(g.a.child(&node,
+ 				0))))
++			// The value of an option is stored in the option.
+ 			return unalias_type(base_type) is types.Struct
++				|| (node.value == 'value' && unalias_type(base_type) is types.OptionType)
+ 		}
+ 		.index {
+ 			return node.value != 'range'
+diff --git a/vlib/v/gen/c/struct.v b/vlib/v/gen/c/struct.v
+index 8fb5e8d193c2ccea40dd536fe0f4f21734e08add..3b72fe7ad97a09093cdcd5834d7d40789dc11ef7 100644
+--- a/vlib/v/gen/c/struct.v
++++ b/vlib/v/gen/c/struct.v
+@@ -1119,7 +1119,7 @@ fn (mut g FlatGen) gen_struct_init(id flat.NodeId) {
+ 			}
+ 			if is_optional_init && field.value == 'value' && value_node.kind == .prefix
+ 				&& value_node.op == .amp {
+-				g.gen_expr(value_id)
++				g.gen_optional_payload_address(value_id, field.typ)
+ 			} else if c_type_is_pointer_storage(optional_payload_ct) {
+ 				g.gen_expr(value_id)
+ 			} else if is_optional_init && field.value == 'value' && field.typ != 0 {
+@@ -1435,6 +1435,24 @@ fn (g &FlatGen) generic_struct_init_context_matches(init_name_id u32, expected_n
+ 	return true
+ }
+ 
++// gen_optional_payload_address writes `&x`, the value of an option literal of the type `typ`.
++// `&` on a function value is written as the function itself, unless a pointer to a function
++// is expected.
++fn (mut g FlatGen) gen_optional_payload_address(value_id flat.NodeId, typ u32) {
++	if typ != 0 {
++		payload_type := g.tc.parse_type(typ)
++		pointer_type := unalias_type(payload_type)
++		if pointer_type is types.Pointer && unalias_type(pointer_type.base_type) is types.FnType {
++			old_expected := g.expected_expr_type
++			g.expected_expr_type = payload_type
++			g.gen_expr(value_id)
++			g.expected_expr_type = old_expected
++			return
++		}
++	}
++	g.gen_expr(value_id)
++}
++
+ fn (mut g FlatGen) gen_optional_fixed_array_struct_init(node flat.Node, name string, init_type types.Type) bool {
+ 	// The value of a `mut a ?[N]T` parameter (`?&[N]T`) holds a pointer, while the expected
+ 	// type names the payload the body reads.
+@@ -1682,7 +1700,7 @@ fn (mut g FlatGen) gen_struct_init_with_fixed_array_fields_impl(node flat.Node,
+ 			value_node := g.a.node(value_id)
+ 			if is_wrapped_c_type(name) && field.value == 'value' && value_node.kind == .prefix
+ 				&& value_node.op == .amp {
+-				g.gen_expr(value_id)
++				g.gen_optional_payload_address(value_id, field.typ)
+ 			} else if ftyp !is types.Void {
+ 				if g.struct_field_value_is_plainly_incompatible(value_id, ftyp) {
+ 					g.gen_default_value_for_type(ftyp)
+@@ -2257,7 +2275,7 @@ fn (mut g FlatGen) gen_heap_struct_init(node flat.Node) {
+ 		value_node := g.a.node(value_id)
+ 		if is_wrapped_c_type(name) && field.value == 'value' && value_node.kind == .prefix
+ 			&& value_node.op == .amp {
+-			g.gen_expr(value_id)
++			g.gen_optional_payload_address(value_id, field.typ)
+ 		} else if is_sum_literal {
+ 			g.gen_lowered_sum_field_value(sum_name, field)
+ 		} else {
+diff --git a/vlib/v/tests/options/option_mut_param_fn_value_test.v b/vlib/v/tests/options/option_mut_param_fn_value_test.v
+index e2e842bbc0fabb50f22b57157b118ce030d55a3b..eb7db1e2e57d4a0f4a0b6ec726aa695622ccbd6b 100644
+--- a/vlib/v/tests/options/option_mut_param_fn_value_test.v
++++ b/vlib/v/tests/options/option_mut_param_fn_value_test.v
+@@ -11,6 +11,8 @@ type PointFn = fn (mut a ?Point)
+ 
+ type IntsFn = fn (mut a ?[]int)
+ 
++type StepFn = fn (int) int
++
+ struct Ops {
+ 	f   fn (mut a ?Point) = unsafe { nil }
+ 	g   PointFn           = unsafe { nil }
+@@ -162,3 +164,96 @@ fn test_fn_typed_fields() {
+ 	ops.f(mut none_pt)
+ 	assert none_pt == none
+ }
++
++fn test_closure_captures_param_of_fn_literal() {
++	bump := fn (mut a ?Point) int {
++		read := fn [a] () int {
++			return point_of(a).x
++		}
++		if mut p := a {
++			p.x++
++		}
++		return read()
++	}
++	mut pt := ?Point(Point{1, 2})
++	assert bump(mut pt) == 1
++	assert point_of(pt) == Point{2, 2}
++	mut none_pt := ?Point(none)
++	assert bump(mut none_pt) == -1
++	sum := fn (mut a ?[]int) int {
++		add := fn [a] (n int) int {
++			v := a or { return -1 }
++			return v[0] + n
++		}
++		return add(5)
++	}
++	mut ints := ?[]int([1, 2])
++	assert sum(mut ints) == 6
++	ref_x := fn (mut a ?&Point) int {
++		read := fn [a] () int {
++			p := a or { return -1 }
++			return p.x
++		}
++		return read()
++	}
++	mut ref := ?&Point(&Point{3, 4})
++	assert ref_x(mut ref) == 3
++}
++
++fn add_one(n int) int {
++	return n + 1
++}
++
++fn add_nine(n int) int {
++	return n + 9
++}
++
++fn step_or(a ?StepFn, n int) int {
++	f := a or { return -1 }
++	return f(n)
++}
++
++fn run_step(mut a ?StepFn, n int) int {
++	run := fn [a] (k int) int {
++		return step_or(a, k)
++	}
++	return run(n) + step_or(a, n)
++}
++
++fn replace_step(mut a ?StepFn, value ?StepFn) {
++	a = value
++}
++
++struct Steps {
++mut:
++	first ?StepFn
++}
++
++fn test_param_with_a_function_as_its_value() {
++	mut step := ?StepFn(StepFn(add_one))
++	assert run_step(mut step, 3) == 8
++	run := fn (mut a ?StepFn, n int) int {
++		inner := fn [a] (k int) int {
++			return step_or(a, k)
++		}
++		return inner(n)
++	}
++	assert run(mut step, 3) == 4
++	assert step_or(step, 3) == 4
++	replace_step(mut step, StepFn(add_nine))
++	assert run(mut step, 3) == 12
++	replace_step(mut step, none)
++	assert run(mut step, 3) == -1
++	assert run_step(mut step, 3) == -2
++	by := 5
++	step = StepFn(fn [by] (n int) int {
++		return n * by
++	})
++	assert run(mut step, 3) == 15
++	mut steps := Steps{
++		first: StepFn(add_one)
++	}
++	assert run_step(mut steps.first, 3) == 8
++	mut plain := StepFn(add_one)
++	assert run_step(mut plain, 3) == 8
++}
+diff --git a/vlib/v/transform/fn.v b/vlib/v/transform/fn.v
+index 7c728e6cccb5b4268a9e8d88ec749cfc7de8adde..e2149e4f9f4550f3fb6453163ebae63505acfa09 100644
+--- a/vlib/v/transform/fn.v
++++ b/vlib/v/transform/fn.v
+@@ -2107,6 +2107,10 @@ fn (mut t Transformer) transform_mut_plain_value_optional_call_arg(arg_id NodeId
+ 		// generated storage must outlive the caller's stack frame.
+ 		dup := t.make_memdup_call_for_type(payload_value, payload_type)
+ 		payload_value = t.cast_to(pointer_type, dup)
++	} else if !value_is_reference && t.is_fn_pointer_type_name(clean_payload) {
++		// C generation copies the function for `&f`, but `voidptr(&f)` is the address of the
++		// variable, which the callee can change.
++		payload_value = t.cast_to(pointer_type, t.cast_to(flat.source_type_voidptr, payload_value))
+ 	}
+ 	option_type := option_of(pointer_type)
+ 	tmp_name := t.new_temp('mut_optional_arg')
+@@ -12707,6 +12711,13 @@ fn (mut t Transformer) lift_fn_literal(_id NodeId, node Node) NodeId {
+ 					// Mutable parameter captures retain the caller's array header reference.
+ 					capture_type = t.trim_pointer_type(capture_type)
+ 					capture_array_param_snapshots[child.value] = true
++				} else if t.mut_param_values[child.value] && !t.pointer_value_rvalues[child.value]
++					&& has_shape(capture_type, .pointer_option) {
++					// A `mut a ?T` parameter of a function literal has the type of its slot,
++					// `&?T`. As in a named function, the closure captures the option. A view
++					// parameter is read below (mut_optional_view_read), `?&T` from its slot.
++					capture_type = t.trim_pointer_type(capture_type)
++					capture_heap_snapshots[child.value] = t.mut_optional_view_param(child.value) == none
+ 				}
+ 				if child.value in t.heaped_amp_locals && is_pointer_type(capture_type) {
+ 					capture_type = t.trim_pointer_type(capture_type)

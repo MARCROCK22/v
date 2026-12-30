@@ -1,0 +1,256 @@
+diff --git a/vlib/v/compiler_tests/generic_body_check_test.v b/vlib/v/compiler_tests/generic_body_check_test.v
+index 8624a46c64fe562c49bf5b798caedca9e608c023..7ecd9609082538f04a1feb84e193b70887d0196b 100644
+--- a/vlib/v/compiler_tests/generic_body_check_test.v
++++ b/vlib/v/compiler_tests/generic_body_check_test.v
+@@ -901,3 +901,141 @@ fn test_generic_body_instance_diagnostics() {
+ 	], errors.str()
+ 	assert diagnostics['dependent'] == []string{}
+ }
++
++// Every argument of `show` is a field or an element of an option that a
++// condition narrowed.
++const narrowed_arguments_source = "struct Doc {
++	size int
++}
++
++fn show[T](x T) string {
++	return '\${T.name} \${x}'
++}
++
++fn is_long[T](n T) bool {
++	return n > 1
++}
++
++fn in_block[T](o ?[]T) {
++	if o != none {
++		println(show(o.len))
++	}
++}
++
++fn in_else[T](o ?[]T) {
++	if o == none {
++		println('none')
++	} else {
++		println(show(o.len))
++	}
++}
++
++fn in_condition[T](o ?[]T) {
++	if o != none && is_long(o.len) {
++		println('long')
++	}
++}
++
++fn after_guard[T](o ?[]T) {
++	if o == none {
++		return
++	}
++	println(show(o.len))
++}
++
++fn field_of_t[T](o ?T) {
++	if o != none {
++		println(show(o.size))
++	}
++}
++
++fn field_of_t_after_guard[T](o ?T) {
++	if o == none {
++		return
++	}
++	println(show(o.size))
++}
++
++fn without_t[T](_ T, o ?Doc) {
++	if o == none {
++		return
++	}
++	println(show(o.size))
++}
++
++fn in_comptime_if[T](_ T, o ?Doc) {
++	\$if T is string {
++		if o != none {
++			println(show(o.size))
++		}
++	}
++}
++
++fn main() {
++	in_block(?[]int([1, 2]))
++	in_else(?[]int([1, 2, 3]))
++	in_condition(?[]int([1, 2]))
++	after_guard(?[]int([1]))
++	field_of_t(?Doc(Doc{4}))
++	field_of_t_after_guard(?Doc(Doc{5}))
++	without_t('', ?Doc(Doc{6}))
++	in_comptime_if('', ?Doc(Doc{7}))
++}
++"
++
++const not_narrowed_arguments_source = 'fn show[T](x T) {
++	println(x)
++}
++
++fn before[T](o ?[]T) {
++	show(o.len)
++}
++
++fn when_none[T](o ?[]T) {
++	if o == none {
++		show(o.len)
++	}
++}
++
++fn in_comptime_if[T](_ T, o ?[]T) {
++	\$if T is int {
++		show(o.len)
++	}
++}
++
++fn main() {
++	before(?[]int([1]))
++	when_none(?[]int([1]))
++	in_comptime_if(1, ?[]int([1]))
++}
++'
++
++fn test_an_argument_in_a_generic_body_follows_what_a_condition_narrows() {
++	// After the transform the build types the open body again and checks the
++	// arguments of its generic calls. Without threads it could not see that
++	// `o` is no option there, and after a guard it never could.
++	dir := os.join_path(work_dir, 'narrowed_arguments')
++	os.mkdir_all(dir) or { panic(err) }
++	os.write_file(os.join_path(dir, 'narrowed.v'), narrowed_arguments_source) or { panic(err) }
++	os.write_file(os.join_path(dir, 'not_narrowed.v'), not_narrowed_arguments_source) or {
++		panic(err)
++	}
++	modes := [['-nocolor'], ['-nocolor', '-no-parallel']]
++	mut narrowed := []thread os.Result{}
++	mut not_narrowed := []thread os.Result{}
++	for mode in modes {
++		narrowed << spawn cmdexec.run_in(@VEXE, [...mode, 'run', 'narrowed.v'], dir)
++		not_narrowed << spawn cmdexec.run_in(@VEXE, [...mode, 'run', 'not_narrowed.v'], dir)
++	}
++	for i, result in narrowed.wait() {
++		assert result.exit_code == 0, '${modes[i]}: ${result.output}'
++		assert result.output.trim_space().split_into_lines() == ['int 2', 'int 3', 'long', 'int 1',
++			'int 4', 'int 5', 'int 6', 'int 7'], '${modes[i]}: ${result.output}'
++	}
++	for i, result in not_narrowed.wait() {
++		errors := result.output.split_into_lines().filter(it.contains(': error: '))
++		message := 'error: cannot access fields of an Option, handle the error with `or {...}` or propagate it with `?`'
++		assert errors == ['not_narrowed.v:6:9: ${message}', 'not_narrowed.v:11:10: ${message}',
++			'not_narrowed.v:17:10: ${message}'], '${modes[i]}: ${result.output}'
++	}
++}
+diff --git a/vlib/v/types/checker.v b/vlib/v/types/checker.v
+index c2f90368a2aa491c8c6a672b4494d0acbeabe767..9ca0c902a3b92b7ef22f27b971bfc5388cbc4bec 100644
+--- a/vlib/v/types/checker.v
++++ b/vlib/v/types/checker.v
+@@ -1250,6 +1250,7 @@ pub mut:
+ 	vls_open_types                   map[int]Type // the types, with its type parameters, that a generic body gives the nodes that depend on them (see vls_type_generic_body)
+ 	vls_typed_bodies                 map[int]bool // the generic functions whose bodies were typed so
+ 	keep_placeholder_types           bool         // a fork keeps the types that are a type parameter itself, which the cache of types leaves out
++	unconfirmed_error_nodes          map[int]bool // nodes with an error of an open body that a fork has to confirm; true after the fork checked the node
+ 	placeholder_types                map[int]Type // those types
+ 	incremental                      &IncrementalCheck = unsafe { nil } // what an incremental check keeps (see start_incremental_check)
+ 	capture_items                    bool                  // each body checked notes where its diagnostics end (see incremental_capture)
+@@ -10205,6 +10206,7 @@ fn (mut tc TypeChecker) annotate_fn_node(id flat.NodeId, node flat.Node) {
+ 		// values of a type parameter have no type yet: `x.attrs['k']` of `x T` is not
+ 		// known to index a map. The instances are checked with the concrete types.
+ 		tc.defer_open_collection_errors(node, error_count)
++		tc.drop_unconfirmed_open_errors(node, int(id), error_count)
+ 	}
+ 	tc.pop_scope()
+ 	tc.fn_context = saved_fn_context
+diff --git a/vlib/v/types/checker_comptime.v b/vlib/v/types/checker_comptime.v
+index f8c084071bb3a230ee16ffdb986935de48bfb5ff..25e11bacefc35131a84b21aa370e6dbf15e3ff1d 100644
+--- a/vlib/v/types/checker_comptime.v
++++ b/vlib/v/types/checker_comptime.v
+@@ -2213,6 +2213,9 @@ fn (mut tc TypeChecker) check_nonliteral_node(id flat.NodeId) {
+ 			}
+ 		}
+ 	}
++	if tc.unconfirmed_error_nodes.len > 0 && idx in tc.unconfirmed_error_nodes {
++		tc.unconfirmed_error_nodes[idx] = true
++	}
+ 	node := tc.a.nodes[idx]
+ 	if node.kind == .paren && node.value in ['__v_comptime', '__v_comptime_value', '__v_comptime_type'] {
+ 		// Check every source expression normally, including its call arguments and
+@@ -7732,7 +7735,8 @@ fn (mut tc TypeChecker) check_comptime_if(id flat.NodeId, node flat.Node) {
+ 	take_then := tc.comptime_type_condition_value(node.value) or {
+ 		// Keep the existing all-branches check when a preserved platform
+ 		// condition cannot be resolved (for example, without target preferences).
+-		if comptime_cond_has_target_flag(node.value) {
++		// Annotation visits all branches too, so confirm the errors in each of them.
++		if comptime_cond_has_target_flag(node.value) || tc.unconfirmed_error_nodes.len > 0 {
+ 			tc.comptime_static_depth++
+ 			for i in 0 .. node.children_count {
+ 				prealloc_before := tc.begin_prealloc_scope_paths()
+diff --git a/vlib/v/types/checker_generic_bodies.v b/vlib/v/types/checker_generic_bodies.v
+index cf808fe578854737089dae3c259497739405edc3..5ecb3139827d162afdafb8ee1bbe26b6a91bae90 100644
+--- a/vlib/v/types/checker_generic_bodies.v
++++ b/vlib/v/types/checker_generic_bodies.v
+@@ -332,6 +332,7 @@ fn (tc &TypeChecker) checked_generic_fn_body(node flat.Node, fn_idx int, texts m
+ 	// before it records a fact there.
+ 	mut w := tc.fork_for_parallel_check_sharing_summaries()
+ 	w.keep_placeholder_types = keep_placeholders
++	w.unconfirmed_error_nodes = tc.unconfirmed_error_nodes.clone()
+ 	w.fn_context.node_id = fn_idx
+ 	w.fn_context.concrete_generic_receiver_specialization =
+ 		tc.fn_context.concrete_generic_receiver_specialization
+@@ -1281,6 +1282,38 @@ fn (mut tc TypeChecker) defer_open_collection_errors(fn_node flat.Node, first in
+ 	tc.errors.trim(kept)
+ }
+ 
++// drop_unconfirmed_open_errors keeps, of the errors that annotating the open body
++// of the generic function `fn_node` found, those that the check of that body does
++// not refute: it finds an error at the same expression, or it does not get there.
++// Annotation does not follow what a condition narrows: `o` in `show(o.len)` is
++// still an option for it after `if o != none {`.
++fn (mut tc TypeChecker) drop_unconfirmed_open_errors(fn_node flat.Node, fn_idx int, first int) {
++	if tc.fn_context.generic_params.len == 0 || tc.errors.len == first {
++		return
++	}
++	for err in tc.errors[first..] {
++		tc.unconfirmed_error_nodes[int(err.node)] = false
++	}
++	saved_return_type := tc.cur_fn_ret_type
++	tc.cur_fn_ret_type = tc.fn_context.return_type
++	checked := tc.checked_generic_fn_body(fn_node, fn_idx, map[u32]u32{}, true)
++	tc.cur_fn_ret_type = saved_return_type
++	tc.unconfirmed_error_nodes.clear()
++	mut confirmed := map[int]bool{}
++	for err in checked.errors {
++		confirmed[int(err.node)] = true
++	}
++	mut kept := first
++	for i in first .. tc.errors.len {
++		err := tc.errors[i]
++		if confirmed[int(err.node)] || !checked.unconfirmed_error_nodes[int(err.node)] {
++			tc.errors[kept] = err
++			kept++
++		}
++	}
++	tc.errors.trim(kept)
++}
++
+ fn (tc &TypeChecker) open_collection_error(err TypeError, names map[string]bool, params map[u32]bool) bool {
+ 	if !tc.valid_node_id(err.node) {
+ 		return false
+diff --git a/vlib/v/types/checker_tail_stmt.v b/vlib/v/types/checker_tail_stmt.v
+index 6dd8416c15be7ae6814c208821d0bb46750b5f99..4fa38922e3274e8c054fc4f5df8b54ed25e06933 100644
+--- a/vlib/v/types/checker_tail_stmt.v
++++ b/vlib/v/types/checker_tail_stmt.v
+@@ -4548,7 +4548,9 @@ fn (tc &TypeChecker) option_none_cmp_binding(cond flat.Node) ?LocalBinding {
+ 	}
+ 	if opt_type is OptionType {
+ 		base := *opt_type.base_type
+-		if base !is Void && base !is Unknown {
++		// The payload of `o ?T` in an open generic body is the type parameter itself.
++		is_type_param := base is Unknown && base.placeholder != 0 && tc.keep_placeholder_types
++		if base !is Void && (base !is Unknown || is_type_param) {
+ 			return LocalBinding{
+ 				name: key
+ 				typ:  base

@@ -1,0 +1,14 @@
+vlib/v/gen/c/fn.v
+vlib/v/gen/c/struct.v
+vlib/v/tests/closures/mutable_option_capture_test.v
+vlib/v/tests/options/option_mut_param_by_reference_test.v
+vlib/v/tests/options/option_mut_param_fn_value_test.v
+vlib/v/tests/options/option_mut_param_payload_test.v
+vlib/v/tests/options/option_narrowed_compound_assign_test.v
+vlib/v/transform/expr.v
+vlib/v/transform/fn.v
+vlib/v/transform/if.v
+vlib/v/transform/map.v
+vlib/v/transform/monomorphize.v
+vlib/v/transform/transform.v
+vlib/v/types/checker_tail.v
