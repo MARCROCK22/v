@@ -1,0 +1,28 @@
+struct Point {
+mut:
+	x int
+}
+
+fn px(o ?Point) int {
+	p := o or { return -1 }
+	return p.x
+}
+
+fn change(mut o ?Point) {
+	o = Point{
+		x: 40
+	}
+}
+
+fn add(mut o ?Point, by int) int {
+	if o != none {
+		o.x += by
+		return o.x
+	}
+	return -1
+}
+
+fn main() {
+	mut o := ?Point(Point{1})
+	println(add(mut o, 1) + px(o))
+}
