@@ -1,0 +1,4 @@
+vlib/v/compiler_tests/dump_error_and_fixed_array_codegen_test.v
+vlib/v/gen/c/stmt.v
+vlib/v/tests/consts/const_if_guard_test.v
+vlib/v/transform/transform.v
