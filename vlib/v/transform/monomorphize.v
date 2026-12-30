@@ -9274,9 +9274,15 @@ fn (mut t Transformer) infer_generic_call_args_with_explicit(decl GenericFnDecl,
 		}
 		// V accepts the full legacy spelling `value.method[T, U]()` as well as
 		// `value.method[U]()`. The receiver's `T` is already inferred from value;
-		// only the trailing method-level arguments seed this specialization.
-		if method_param_count > 0 && explicit_ids.len == receiver_params.len + method_param_count {
-			method_explicit = explicit[receiver_params.len..].clone()
+		// only the method-level arguments seed this specialization.
+		if method_param_count > 0 {
+			names := t.explicit_method_arg_names(decl, receiver_params, explicit.len)
+			if names.len == explicit.len {
+				method_explicit = []u32{cap: explicit.len}
+				for i, name in names {
+					if name !in receiver_params { method_explicit << explicit[i] }
+				}
+			}
 		}
 	}
 	if param_names.len == 0 || method_explicit.len > param_names.len { return none }
@@ -9306,6 +9312,40 @@ fn (mut t Transformer) infer_generic_call_args_with_explicit(decl GenericFnDecl,
 	}
 	if explicit_idx != method_explicit.len { return none }
 	return (t.infer_generic_call_args_seeded(decl, id, node, call_module, mut inferred)?).clone()
+}
+
+// explicit_method_arg_names returns the type parameters that an explicit list of `count` arguments
+// gives, in the order of the list, in a call of the method `decl` whose receiver has the
+// parameters `receiver_params`. The list has the parameters that the method declares, `[U]` for
+// `names[U]`, or those of the receiver before them, `[T, U]`.
+fn (t &Transformer) explicit_method_arg_names(decl GenericFnDecl, receiver_params []string, count int) []string {
+	mut declared := []string{}
+	for raw_param in decl.node.generic_params() {
+		param := generic_param_name_from_decl_param(raw_param)
+		if param.len > 0 { declared << param }
+	}
+	if count == receiver_params.len + declared.len {
+		mut names := receiver_params.clone()
+		names << declared
+		return names
+	}
+	if count < declared.len { return declared.filter(it !in receiver_params) }
+	return declared
+}
+
+// explicit_method_args_in_param_order returns the arguments `args` that the source gives to the
+// method `decl` in the order of `param_names`, its generic_fn_param_names, where the parameters
+// that the method declares come before those of its receiver.
+fn (mut t Transformer) explicit_method_args_in_param_order(decl GenericFnDecl, param_names []string, args []u32) []u32 {
+	names := t.explicit_method_arg_names(decl, t.generic_receiver_param_names(decl), args.len)
+	if names.len != args.len || names == param_names { return args }
+	mut ordered := []u32{cap: param_names.len}
+	for param in param_names {
+		idx := names.index(param)
+		if idx < 0 { return args }
+		ordered << args[idx]
+	}
+	return ordered
 }
 
 fn (mut t Transformer) infer_generic_call_args_seeded(decl GenericFnDecl, _id NodeId, node Node, call_module string, mut inferred map[string]u32) ?[]u32 {
@@ -11702,7 +11742,9 @@ fn (mut t Transformer) generic_clone_call_type_args(node Node, decl GenericFnDec
 		param_idx++
 	}
 	if explicit_source_ids := t.explicit_generic_call_args(node, t.cur_module) {
-		names := if explicit_source_ids.len == param_names.len {
+		names := if is_receiver && t.call_has_source_generic_args(node) {
+			t.explicit_method_arg_names(decl, receiver_params, explicit_source_ids.len)
+		} else if explicit_source_ids.len == param_names.len {
 			param_names
 		} else {
 			param_names.filter(it !in receiver_params)
@@ -13163,7 +13205,12 @@ fn (mut t Transformer) retarget_cloned_generic_call(node Node, mut children []No
 			// generic arguments must be inferred from the fully cloned receiver below.
 			return 0
 		}
-		for arg_source_id in explicit_source_ids {
+		ordered_source_ids := if is_receiver && t.call_has_source_generic_args(node) {
+			t.explicit_method_args_in_param_order(decl, param_names, explicit_source_ids)
+		} else {
+			explicit_source_ids
+		}
+		for arg_source_id in ordered_source_ids {
 			call_args << t.resolve_substituted_type_text(t.subst_type(arg_source_id, args_ids))
 		}
 		// A full list spells the receiver's parameters too: the cloned receiver
