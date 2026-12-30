@@ -1,0 +1,1 @@
+"$V" $F run . && "$V" $F run . && sed -i "s/show(a.n) == show(b.n)/show(a.n) != show(b.n)/" m/m.v && "$V" $F run .

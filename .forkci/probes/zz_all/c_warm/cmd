@@ -1,0 +1,1 @@
+"$V" $F run . && "$V" $F run . && cp main.v keep && sed -i "s/show(a.n) < show(b.n)/show(b.n) < show(a.n)/" main.v && "$V" $F run . && cp keep main.v && "$V" $F run .
