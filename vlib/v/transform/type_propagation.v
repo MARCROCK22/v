@@ -1876,7 +1876,7 @@ fn (t &Transformer) node_type_uncached(id NodeId) u32 {
 		return resolved_id
 	}
 	if node.kind == .dump_expr && node.children_count > 0 {
-		return t.first_child_type(node)
+		return t.dumped_value_type(t.first_child(node)) or { t.first_child_type(node) }
 	}
 	if node.kind == .prefix && node.op == .amp && node.children_count > 0 {
 		if checker_type := t.checker_expr_type_name(id) { return checker_type }

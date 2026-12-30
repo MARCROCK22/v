@@ -8645,7 +8645,11 @@ fn (t &Transformer) string_interp_needs_value_read(name string, typ_id u32) bool
 	// still read as a plain value everywhere else via `pointer_value_rvalues`
 	// (see e.g. `heap_escaping_source_decl`); string conversion must match, or a
 	// heap-promoted local prints as a nil-checked pointer instead of its value.
-	if t.pointer_value_rvalues[name] { return true }
+	if t.pointer_value_rvalues[name] {
+		// The payload of a narrowed `?&T` was already read from its storage.
+		sc := t.find_smartcast(name) or { return true }
+		return sc.sum_type_name != option_unwrap_marker_id
+	}
 	source_type := t.var_type(name)
 	source_type_shape_2 := source_type_shape(source_type)
 	if source_type == 0 || source_type_shape_2.has(.pointer) { return false }
@@ -14671,7 +14675,7 @@ fn (mut t Transformer) dump_value_string(expr NodeId, typ_id u32) NodeId {
 
 fn (mut t Transformer) transform_dump_expr(node Node) NodeId {
 	if node.children_count == 0 { return t.make_empty() }
-	child_id := t.first_child(node)
+	child_id := t.unwrap_parens(t.first_child(node))
 	mut typ := t.node_type(child_id)
 	mut has_active_smartcast := false
 	dump_smartcasts := t.smartcasts_for_expr(child_id)
@@ -14715,22 +14719,17 @@ fn (mut t Transformer) transform_dump_expr(node Node) NodeId {
 	}
 	if child_node.kind == .ident {
 		raw := transform_trimmed_type_id(t.raw_var_type(child_node.value_text()))
-		mut dump_generic_mut_param := t.cur_fn_is_generic
-		if !dump_generic_mut_param {
-			if _ := t.recorded_generic_specialization_args(t.cur_fn_name) {
-				dump_generic_mut_param = true
-			}
-		}
 		if has_shape(raw, .shared_type) {
 			payload := transform_trimmed_type_id(raw_base(raw))
 			typ = pointer_to(t.normalize_type_alias(pointer_base(payload)))
 			dump_shared_ident = true
-		} else if dump_generic_mut_param && t.mut_param_values[child_node.value_text()] {
+		} else if t.dump_reads_mut_param(child_node.value_text()) {
 			if is_pointer_type(typ) {
 				typ = raw_base(typ)
 			}
 			dump_mut_param = true
-		} else if t.pointer_value_rvalues[child_node.value_text()] && is_pointer_type(typ) {
+		} else if t.pointer_value_rvalues[child_node.value_text()] && is_pointer_type(typ)
+			&& !t.expr_has_option_unwrap_smartcast(child_id) {
 			// Heap-promoted value locals are stored as pointers, but ordinary reads
 			// (including dump) dereference them back to their source value type.
 			typ = raw_base(typ)
@@ -14795,6 +14794,22 @@ fn (mut t Transformer) transform_dump_expr(node Node) NodeId {
 		t.pending_stmts << t.make_expr_stmt(t.make_call('eprintln', [message]))
 	}
 	return t.make_ident(temp_name)
+}
+
+// dump_reads_mut_param reports whether `dump(name)` copies the value of a `mut` parameter: only
+// in a specialization of a generic function. Elsewhere it copies the parameter's reference.
+fn (t &Transformer) dump_reads_mut_param(name string) bool {
+	return t.mut_param_values[name] && (t.cur_fn_is_generic
+		|| t.recorded_generic_specialization_args(t.cur_fn_name) != none)
+}
+
+// dumped_value_type returns the type of the value that `dump(id)` copies when `id` is a variable
+// that reads through a pointer to its storage. Its own type is that pointer's.
+fn (t &Transformer) dumped_value_type(id NodeId) ?u32 {
+	node := t.checked_node(id) or { return none }
+	if node.kind != .ident || t.expr_has_smartcast(id) { return none }
+	if !t.pointer_value_rvalues[node.value] && !t.dump_reads_mut_param(node.value) { return none }
+	return t.pointer_value_expr_type(id)
 }
 
 fn (t &Transformer) dump_expr_display_text(source string, child Node) string {
@@ -17475,7 +17490,11 @@ fn (t &Transformer) fn_value_self_capture_refresh_source(node Node) bool {
 fn (mut t Transformer) update_option_assignment_smartcast(lhs_id NodeId, rhs_id NodeId) {
 	key := t.expr_key(lhs_id)
 	if key.len == 0 { return }
-	lhs_type := t.original_expr_type(lhs_id)
+	lhs_type := if storage_type := t.pointer_backed_optional_type(lhs_id) {
+		raw_base(storage_type)
+	} else {
+		t.original_expr_type(lhs_id)
+	}
 
 	if !t.is_optional_type_name(lhs_type) { return }
 	// Assigning a payload keeps an unwrap already in force, or establishes one
@@ -19045,7 +19064,9 @@ fn (mut t Transformer) try_lower_pointer_value_assign(id NodeId, node Node) ?[]N
 		return none
 	}
 	rhs_node := t.node_value(rhs_id)
-	if rhs_node.kind == .prefix && rhs_node.op == .amp { return none }
+	// What is assigned to an option is always its new value, also a `&Foo{}` for a `?&Foo`.
+	writes_option := t.pointer_backed_optional_type(lhs_id) != none
+	if rhs_node.kind == .prefix && rhs_node.op == .amp && !writes_option { return none }
 	mut rhs_type := t.normalized_node_type(rhs_id)
 	if !is_known_type(rhs_type) {
 		rhs_type = t.normalize_type_alias(t.resolve_expr_type(rhs_id))
@@ -19060,7 +19081,8 @@ fn (mut t Transformer) try_lower_pointer_value_assign(id NodeId, node Node) ?[]N
 	// A pointer-valued RHS rebinds the local pointer (`p = &other`); only a
 	// value RHS writes through it (`p = value`). Let the regular assignment path
 	// handle pointer rebinding so its lvalue remains `p` instead of `*p`.
-	if !t.pointer_value_assign_rhs_matches(lhs_value_type_raw, lhs_value_type, rhs_type) {
+	if !writes_option
+		&& !t.pointer_value_assign_rhs_matches(lhs_value_type_raw, lhs_value_type, rhs_type) {
 		return none
 	}
 	new_lhs := t.make_prefix(.mul, t.make_ident(lhs.value_text()))
@@ -19076,6 +19098,9 @@ fn (mut t Transformer) try_lower_pointer_value_assign(id NodeId, node Node) ?[]N
 	value := t.transform_expr_for_type(rhs_id, lhs_value_type_raw)
 	t.self_update_assoc_node_id = saved_self_update
 	cloned_value := t.clone_borrowed_assignment_value(rhs_id, value, lhs_value_type_raw)
+	if writes_option {
+		t.update_option_assignment_smartcast(lhs_id, rhs_id)
+	}
 	if !node.skip_ownership_drops() && !t.cur_fn_manualfree && !t.cur_fn_value_semantics
 		&& !isnil(t.tc)
 		&& t.tc.ownership_type_requires_destruction(t.tc.parse_type(lhs_value_type_raw))
@@ -19513,6 +19538,12 @@ fn (mut t Transformer) pointer_storage_expr_for_value_target(id NodeId, target_t
 		return none
 	}
 	value := t.make_ident_typed(source.value_text(), storage_type)
+	if t.is_optional_type_name(raw_base(storage_type)) {
+		// The expected-type load of C generation does not cover options: it would wrap the
+		// pointer itself in a new option, as its payload.
+		option_type := raw_base(storage_type)
+		return t.mark_optional_wrapper_expr(t.make_deref(value, option_type), option_type)
+	}
 	return value
 }
 
@@ -21142,9 +21173,11 @@ fn (mut t Transformer) try_expand_plain_multi_decl(node Node) ?[]NodeId {
 		mut rhs := t.transform_decl_value(rhs_id, t.decl_rhs_type(rhs_id))
 		mut prelude := []NodeId{}
 		t.drain_pending(mut prelude)
-		// Promoted locals use pointers for storage, but a copied binding reads the value.
+		// Promoted locals, mutable captures and `for mut` variables use pointers for storage,
+		// but a copied binding reads the value.
 		lowered_rhs_node := t.node_value(rhs)
-		rhs_authority := if rhs_node.kind == .ident && rhs_node.value_text() in t.heaped_amp_locals
+		rhs_authority := if rhs_node.kind == .ident
+			&& t.pointer_value_rvalues[rhs_node.value_text()]
 			&& lowered_rhs_node.kind == .prefix && lowered_rhs_node.op == .mul {
 			t.decl_rhs_type(rhs)
 		} else {
@@ -27412,7 +27445,11 @@ fn (t &Transformer) pointer_storage_amp_decl_type(rhs_id NodeId) ?u32 {
 		return none
 	}
 	for context in t.smartcasts_for(child.value_text()) {
-		if t.is_sum_type_name(context.sum_type_name) { return none }
+		if t.is_sum_type_name(context.sum_type_name)
+			|| (context.sum_type_name == option_unwrap_marker_id
+			&& t.pointer_value_rvalues[child.value_text()]) {
+			return none
+		}
 	}
 	mut vt := t.var_type(child.value_text())
 	if has_shape(vt, .mutable_type) {
@@ -28265,7 +28302,8 @@ fn (mut t Transformer) transform_postfix_expr(id NodeId, node Node) NodeId {
 		}
 	}
 	if node.op in [.inc, .dec] && child.kind == .ident && t.pointer_value_lvalues[child.value_text()]
-		&& t.is_sum_type_name(t.normalize_type_alias(t.trim_pointer_type(t.var_type(child.value_text())))) {
+		&& (t.is_sum_type_name(t.normalize_type_alias(t.trim_pointer_type(t.var_type(child.value_text()))))
+		|| t.pointer_backed_optional_type(child_id) != none) {
 		if payload := t.smartcast_ident_value(child.value_text()) {
 			return t.make_postfix(payload, node.op)
 		}
@@ -31309,7 +31347,9 @@ fn (t &Transformer) array_literal_child_elem_type(child_id NodeId) u32 {
 fn (t &Transformer) array_literal_pointer_value_elem_type(node Node) ?u32 {
 	mut elem_type := u32(0)
 	for i in 0 .. node.children_count {
-		child_type := t.pointer_value_expr_type(t.child(node, i)) or { continue }
+		child_id := t.child(node, i)
+		if t.expr_has_option_unwrap_smartcast(child_id) { continue }
+		child_type := t.pointer_value_expr_type(child_id) or { continue }
 		if elem_type == u32(0) {
 			elem_type = child_type
 			continue
@@ -31321,7 +31361,9 @@ fn (t &Transformer) array_literal_pointer_value_elem_type(node Node) ?u32 {
 }
 
 fn (t &Transformer) array_literal_child_value_type(id NodeId) u32 {
-	if typ := t.pointer_value_expr_type(id) { return typ }
+	if !t.expr_has_option_unwrap_smartcast(id) {
+		if typ := t.pointer_value_expr_type(id) { return typ }
+	}
 	return t.node_type(id)
 }
 

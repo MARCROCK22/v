@@ -6933,7 +6933,7 @@ fn (mut tc TypeChecker) infer_generic_struct_init_param_texts(node flat.Node, ba
 		if field_type_text == 0 {
 			field_type_text = field_type.source_type_id()
 		}
-		actual := tc.resolve_type(value_id)
+		actual := tc.mutable_value_type(value_id, tc.resolve_type(value_id))
 		tc.infer_generic_type_text_from_type(field_type_text, actual, params, mut inferred)
 	}
 	return inferred
@@ -21568,7 +21568,9 @@ fn (tc &TypeChecker) infer_unannotated_expr_type(id flat.NodeId, node &flat.Node
 		}
 		.dump_expr {
 			if node.children_count > 0 {
-				return tc.resolve_type(tc.a.child(node, 0))
+				// `dump` returns the value of a variable, not the pointer that stores it.
+				value_id := tc.a.child(node, 0)
+				return tc.mutable_value_type(value_id, tc.resolve_type(value_id))
 			}
 			return builtin_void_type
 		}
