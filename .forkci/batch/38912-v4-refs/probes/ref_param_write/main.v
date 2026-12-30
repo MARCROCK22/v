@@ -1,0 +1,30 @@
+struct Item {
+mut:
+	n int
+}
+
+fn (i &Item) twice() int {
+	return i.n * 2
+}
+
+fn number(i &Item) int {
+	return i.n
+}
+
+fn same(i &Item) &Item {
+	return unsafe { i }
+}
+
+fn change(mut p &Item) int {
+	mut old, step := p, 4
+	old.n += step
+	return p.n
+}
+
+fn main() {
+	mut p := &Item{
+		n: 1
+	}
+	println(change(mut p))
+	println(p.n)
+}

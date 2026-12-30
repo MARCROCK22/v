@@ -1,0 +1,56 @@
+struct Inner {
+	mut:
+	x int
+}
+
+struct Doc {
+	mut:
+	x int
+	list []int
+	inner Inner
+	m map[string]int
+}
+
+fn (mut d Doc) move() {
+	d.x += 10
+}
+
+struct Vec {
+	mut:
+	x int
+	y int
+}
+
+fn (a Vec) + (b Vec) Vec {
+	return Vec{a.x + b.x, a.y + b.y}
+}
+
+fn (a Vec) * (b Vec) Vec {
+	return Vec{a.x * b.x, a.y * b.y}
+}
+
+fn (mut v Vec) move() {
+	v.x += 10
+}
+
+fn text(o ?map[string][3]int) string {
+	v := (o or { return 'none' }).clone()
+	return '${v}'
+}
+
+fn par(mut o ?map[string][3]int) {
+	if o != none {
+		o['a'][1] = 5
+		o['a'][2] += 3
+		println(o['a'][1])
+	}
+	println(text(o))
+}
+
+fn main() {
+	mut o := ?map[string][3]int({
+			'a': [1, 2, 3]!
+		})
+	par(mut o)
+
+}
