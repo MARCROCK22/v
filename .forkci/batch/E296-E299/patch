@@ -1,0 +1,75 @@
+diff --git a/vlib/v/tests/interfaces/interface_or_smartcast_test.v b/vlib/v/tests/interfaces/interface_or_smartcast_test.v
+index 99d7de7315ad3b22b589860a34847836872dcd84..32c7d90d996b5f05d5b6ce1a805b56878d8978f0 100644
+--- a/vlib/v/tests/interfaces/interface_or_smartcast_test.v
++++ b/vlib/v/tests/interfaces/interface_or_smartcast_test.v
+@@ -49,3 +49,41 @@ fn test_negative_mut_interface_guard_with_explicit_marker() {
+ 	assert first_id_after_guard(mut first) == 7
+ 	assert first_id_after_guard(mut second) == 0
+ }
++
++struct Third {
++mut:
++	id   int
++	size int
++}
++
++fn size_after_or_guard(child Widget, skip bool) int {
++	if child !is Third || skip || child.size < 2 {
++		return 0
++	}
++	return child.size + child.id
++}
++
++fn size_in_else(child Widget, skip bool) int {
++	return if (child !is Third) || skip { 0 } else { child.size }
++}
++
++fn sizes_after_guard_with_two_values(a Widget, b Widget) int {
++	if a !is Third || b !is Third {
++		return 0
++	}
++	return a.size * b.size
++}
++
++fn test_negative_interface_condition_with_or() {
++	third := Widget(Third{ id: 1, size: 5 })
++	small := Widget(Third{ id: 1, size: 1 })
++	first := Widget(First{ id: 7 })
++	assert size_after_or_guard(third, false) == 6
++	assert size_after_or_guard(third, true) == 0
++	assert size_after_or_guard(small, false) == 0
++	assert size_after_or_guard(first, false) == 0
++	assert size_in_else(third, false) == 5
++	assert size_in_else(first, false) == 0
++	assert sizes_after_guard_with_two_values(third, third) == 25
++	assert sizes_after_guard_with_two_values(third, first) == 0
++}
+diff --git a/vlib/v/transform/if.v b/vlib/v/transform/if.v
+index 6c3ca371d7f5041240daf3ef9bb5da653ce7c94e..2cd805d4cf6f2039cce16cc0aea488070fa2b993 100644
+--- a/vlib/v/transform/if.v
++++ b/vlib/v/transform/if.v
+@@ -2918,7 +2918,8 @@ fn (t &Transformer) or_operand_changes_subject(id NodeId, subject string) bool {
+ 	return false
+ }
+ 
+-// For the next operand of ||, a false `x !is T` also narrows x to T.
++// For the next operand of ||, a false `x !is T` also narrows x to T. So it does behind the whole
++// condition, when `rhs_id` is empty.
+ // Keep the original sum storage for &x and mutable arguments.
+ fn (t &Transformer) or_chain_smartcasts(cond_id NodeId, rhs_id NodeId) []IsExprInfo {
+ 	if cond_id < 0 {
+@@ -2941,9 +2942,12 @@ fn (t &Transformer) or_chain_smartcasts(cond_id NodeId, rhs_id NodeId) []IsExprI
+ 		contexts << t.or_chain_smartcasts(right, rhs_id)
+ 		return contexts
+ 	}
+-	if rhs_id >= 0 && cond.kind == .prefix {
++	if cond.kind == .prefix {
+ 		if info := t.negated_is_expr_info(cond_id) {
+-			if !t.or_operand_changes_subject(rhs_id, info.expr_name) {
++			if rhs_id < 0 {
++				// Behind the whole condition. The fields of a sum variant are found without this.
++				if t.is_interface_type_name(info.sum_type_name) { return [info] }
++			} else if !t.or_operand_changes_subject(rhs_id, info.expr_name) {
+ 				return [info]
+ 			}
+ 		}

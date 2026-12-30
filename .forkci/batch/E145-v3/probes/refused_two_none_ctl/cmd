@@ -1,0 +1,1 @@
+"$V" $F -check . > out.txt 2>&1 && echo accepted || grep -aoE 'error: .*' out.txt | sort -u | head -2

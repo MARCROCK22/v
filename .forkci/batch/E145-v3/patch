@@ -1,0 +1,322 @@
+diff --git a/vlib/v/checker/tests/fn_call_using_none_arg_option_err.out b/vlib/v/checker/tests/fn_call_using_none_arg_option_err.out
+new file mode 100644
+index 0000000000000000000000000000000000000000..468fdd79fa913c98141f5cbe8fb51c0b052cd166
+--- /dev/null
++++ b/vlib/v/checker/tests/fn_call_using_none_arg_option_err.out
+@@ -0,0 +1,13 @@
++vlib/v/checker/tests/fn_call_using_none_arg_option_err.vv:10:4: error: cannot use `none` as generic argument
++    8 | 
++    9 | fn main() {
++   10 |     f(none, 1)
++      |       ~~~~
++   11 |     call_or(none, fn () {})
++   12 | }
++vlib/v/checker/tests/fn_call_using_none_arg_option_err.vv:11:10: error: cannot use `none` as generic argument
++    9 | fn main() {
++   10 |     f(none, 1)
++   11 |     call_or(none, fn () {})
++      |             ~~~~
++   12 | }
+diff --git a/vlib/v/checker/tests/fn_call_using_none_arg_option_err.vv b/vlib/v/checker/tests/fn_call_using_none_arg_option_err.vv
+new file mode 100644
+index 0000000000000000000000000000000000000000..8d9918fe2d79c6a2d4184f6ef6c8ac68e7d58ed2
+--- /dev/null
++++ b/vlib/v/checker/tests/fn_call_using_none_arg_option_err.vv
+@@ -0,0 +1,12 @@
++fn f[T](v ?T, count int) {
++	println(count)
++}
++
++fn call_or[T](v ?T, make fn () T) {
++	_ := v or { make() }
++}
++
++fn main() {
++	f(none, 1)
++	call_or(none, fn () {})
++}
+diff --git a/vlib/v/tests/fns/fn_generic_option_none_test.v b/vlib/v/tests/fns/fn_generic_option_none_test.v
+index 3126e3da28e91e8fbdfc1ea3c96b2b72108f43cd..7ed4fbe12c19dbb19b6c0a598ea3faf9ed359921 100644
+--- a/vlib/v/tests/fns/fn_generic_option_none_test.v
++++ b/vlib/v/tests/fns/fn_generic_option_none_test.v
+@@ -17,3 +17,111 @@ fn test_generic_option_and_result_with_same_payload() {
+ 		assert err.msg() == 'missing'
+ 	}
+ }
++
++fn text_or_none[T](x T, n ?int) string {
++	number := n or { return '${x} none' }
++	return '${x} ${number}'
++}
++
++fn number_first[T](n ?int, x T) string {
++	return text_or_none(x, n)
++}
++
++fn value_or[T](value ?T, fallback T) T {
++	return value or { fallback }
++}
++
++fn value_or_forwarded[T](fallback T) T {
++	return value_or(none, fallback)
++}
++
++fn test_none_for_a_parameter_without_a_type_parameter() {
++	assert text_or_none('a', none) == 'a none'
++	assert text_or_none('a', 5) == 'a 5'
++	assert number_first(none, 1.5) == '1.5 none'
++	assert number_first(7, true) == 'true 7'
++}
++
++fn test_none_with_the_type_of_another_argument() {
++	assert value_or(none, 3) == 3
++	assert value_or(none, 'a') == 'a'
++	assert value_or(4, 3) == 4
++	assert value_or_forwarded(2.5) == 2.5
++}
++
++struct Box[T] {
++	value T
++}
++
++fn box_or[T](value ?T, box Box[T]) T {
++	return value or { box.value }
++}
++
++fn unbox_or[T](box Box[T], value ?T) T {
++	return value or { box.value }
++}
++
++fn test_none_with_the_type_of_a_generic_struct() {
++	assert box_or(none, Box[int]{3}) == 3
++	assert unbox_or(Box[string]{'a'}, none) == 'a'
++}
++
++interface Shelf[T] {
++	get() T
++}
++
++struct Numbers {
++	n int
++}
++
++fn (s Numbers) get() int {
++	return s.n
++}
++
++fn shelf_or[T](value ?T, shelf Shelf[T]) T {
++	return value or { shelf.get() }
++}
++
++fn test_none_with_the_type_of_a_generic_interface() {
++	assert shelf_or(none, Numbers{4}) == 4
++}
++
++struct Leaf[T] {
++	value T
++}
++
++struct Empty {}
++
++type Tree[T] = Empty | Leaf[T]
++
++fn tree_or[T](value ?T, tree Tree[T]) T {
++	if tree is Leaf[T] {
++		return value or { tree.value }
++	}
++	return value or { panic('empty') }
++}
++
++fn test_none_with_the_type_of_a_generic_sum_type() {
++	assert tree_or(none, Tree[int](Leaf[int]{2})) == 2
++}
++
++fn list[T](first ?T, rest ...T) string {
++	value := first or { return 'none ${rest}' }
++	return '${value} ${rest}'
++}
++
++fn test_none_before_variadic_arguments() {
++	assert list(none, 1, 2) == 'none [1, 2]'
++	assert list(3, 1, 2) == '3 [1, 2]'
++}
++
++struct Shop {}
++
++fn (s Shop) is_none[T](value ?T) bool {
++	return value == none
++}
++
++fn test_none_alone_for_a_generic_method() {
++	assert Shop{}.is_none(none)
++	assert !Shop{}.is_none(1)
++}
+diff --git a/vlib/v/transform/monomorphize.v b/vlib/v/transform/monomorphize.v
+index f745a6e6d8882cf746b99bd4c5fb5e1524fedc34..6f4fd48241bfbc2090c2cbd13a1ce06dfcea405c 100644
+--- a/vlib/v/transform/monomorphize.v
++++ b/vlib/v/transform/monomorphize.v
+@@ -11187,7 +11187,9 @@ fn (t &Transformer) infer_generic_type_args(param_type_id u32, arg_type_id u32,
+ 		key := source_type_name(param)
+ 		same_placeholder := !t.is_known_concrete_type_name(source_type_name(arg))
+ 			&& flat.source_type_query(arg).has(.generic_fn_name) && arg == param
+-		if key !in inferred && !same_placeholder { inferred[key] = arg }
++		if !same_placeholder && generic_arg_is_open(inferred, key) {
++			inferred[key] = arg
++		}
+ 		return
+ 	}
+ 	if p_shape.has(.pointer) {
+@@ -16726,12 +16728,22 @@ fn (value &PendingGenericFnSpec) args_text() []string {
+ 	return value.args.names()
+ }
+ 
++// generic_arg_is_open reports whether `inferred` has no type for the type parameter `name`.
++// A `none` argument binds it to `void`. `none` has no type, so another argument may decide.
++@[inline]
++fn generic_arg_is_open(inferred map[string]u32, name string) bool {
++	return (inferred[name] or { flat.source_type_void }) == flat.source_type_void
++}
++
+ // generic_inferred_ids keys inferred type arguments by the spelling IDs of
+-// their type parameters, as the checker's inference takes them.
++// their type parameters, as the checker's inference takes them. A type parameter
++// that is still open is not in it.
+ fn generic_inferred_ids(inferred map[string]u32) map[u32]u32 {
+ 	mut ids := map[u32]u32{}
+ 	for name, id in inferred {
+-		ids[source_type_id(name)] = id
++		if id != flat.source_type_void {
++			ids[source_type_id(name)] = id
++		}
+ 	}
+ 	return ids
+ }
+@@ -16741,7 +16753,7 @@ fn generic_inferred_ids(inferred map[string]u32) map[u32]u32 {
+ fn merge_generic_inferred_ids(mut inferred map[string]u32, ids map[u32]u32) {
+ 	for name_id, id in ids {
+ 		name := source_type_name(name_id)
+-		if name !in inferred {
++		if generic_arg_is_open(inferred, name) {
+ 			inferred[name] = id
+ 		}
+ 	}
+diff --git a/vlib/v/types/checker_tail.v b/vlib/v/types/checker_tail.v
+index fafbec7a3b4e733df8ceae9f0895e8ab8700207e..7be7a5e41b088f8bc7336dfbf90ac695f8b6b98f 100644
+--- a/vlib/v/types/checker_tail.v
++++ b/vlib/v/types/checker_tail.v
+@@ -5221,6 +5221,37 @@ fn (mut tc TypeChecker) check_struct_builder_call(id flat.NodeId, node flat.Node
+ 	return true
+ }
+ 
++// generic_call_accepts_none reports whether `none` can be the argument `arg_idx` of the call
++// `node` of a generic function. `none` has no type, so the other arguments must decide every type
++// parameter. Then a parameter like `?T` accepts `none`. The ordinary check decides for a
++// parameter without type parameters.
++fn (mut tc TypeChecker) generic_call_accepts_none(id flat.NodeId, node flat.Node, arg_idx int) bool {
++	info := tc.resolve_call_info(id, node) or { return false }
++	generic_params := tc.declared_fn_generic_params(info.name) or { return false }
++	param_texts := tc.fn_param_type_texts.type_ids(info.name) or { return false }
++	if param_texts.len == 0 { return false }
++	saved_generic_decl_file := tc.generic_decl_file
++	tc.generic_decl_file = tc.fn_type_files[info.name] or { '' }
++	mut inferred := map[u32]u32{}
++	mut inferred_types := map[u32]Type{}
++	tc.infer_plain_generic_call_args(node, info, generic_params, param_texts, mut inferred, mut inferred_types)
++	tc.generic_decl_file = saved_generic_decl_file
++	for generic_param in generic_params {
++		type_arg := inferred[generic_param] or { return false }
++		if type_arg == flat.source_type_void { return false }
++		// An argument without a type of its own, such as `.red`, leaves `T` as it is. In the body
++		// of a generic function the argument can have the type `T` of that function.
++		if type_arg == generic_param && !tc.active_generic_param_id(generic_param) { return false }
++	}
++	mut param_id := trimmed_source_type_id(param_texts[int_min(arg_idx, param_texts.len) - 1])
++	if flat.source_type_shape(param_id).has(.variadic) {
++		param_id = flat.source_type_syntax(param_id).raw_base()
++	}
++	if flat.source_type_shape(param_id).has(.option_type) { return true }
++	symbols := flat.source_type_syntax(param_id).symbols()
++	return !generic_params.any(it in symbols)
++}
++
+ fn (mut tc TypeChecker) check_call(id flat.NodeId, node flat.Node) {
+ 	if tc.fn_context.return_type.is_meta_type() && tc.check_struct_builder_call(id, node) {
+ 		return
+@@ -5392,6 +5423,7 @@ fn (mut tc TypeChecker) check_call(id flat.NodeId, node flat.Node) {
+ 			for i in 1 .. node.children_count {
+ 				arg_id := tc.call_arg_value(tc.a.child(&node, i))
+ 				arg := tc.node_of_kind(arg_id, .none_expr) or { continue }
++				if tc.generic_call_accepts_none(id, node, i) { continue }
+ 				tc.record_error_at(.call_arg_mismatch, 'cannot use `none` as generic argument', arg_id, arg.pos)
+ 				return
+ 			}
+@@ -18314,15 +18346,12 @@ fn (mut tc TypeChecker) specialized_plain_generic_call_info(node flat.Node, info
+ 	return tc.specialize_plain_generic_call_info(node, info, generic_params, param_texts)
+ }
+ 
+-@[noinline]
+-fn (mut tc TypeChecker) specialize_plain_generic_call_info(node flat.Node, info CallInfo, generic_params []u32, param_texts []u32) CallInfo {
+-	saved_generic_decl_file := tc.generic_decl_file
+-	tc.generic_decl_file = tc.fn_type_files[info.name] or { '' }
+-	defer {
+-		tc.generic_decl_file = saved_generic_decl_file
+-	}
+-	mut inferred := map[u32]u32{}
+-	mut inferred_types := map[u32]Type{}
++// infer_plain_generic_call_args binds the type parameters of the called function from the
++// arguments of the call `node`: their source types in `inferred`, and in `inferred_types` the
++// caller's types that are known.
++fn (mut tc TypeChecker) infer_plain_generic_call_args(node flat.Node, info CallInfo, generic_params []u32, param_texts []u32, mut inferred map[u32]u32, mut inferred_types map[u32]Type) {
++	mut none_type := builtin_void_type
++	mut none_param_ids := []u32{}
+ 	mut first_param_idx := 0
+ 	if info.has_receiver && param_texts.len > 0 {
+ 		if fn_node := tc.nonempty_child_of_kind(&node, 0, .selector) {
+@@ -18357,6 +18386,11 @@ fn (mut tc TypeChecker) specialize_plain_generic_call_info(node flat.Node, info
+ 					continue
+ 				}
+ 				actual := tc.resolve_generic_call_arg_type(arg_id)
++				if tc.branch_tail_is_none_literal(arg_id) {
++					none_type = actual
++					none_param_ids << elem_text
++					continue
++				}
+ 				tc.infer_generic_type_text_from_type(elem_text, actual, generic_params, mut inferred)
+ 			}
+ 			break
+@@ -18364,6 +18398,11 @@ fn (mut tc TypeChecker) specialize_plain_generic_call_info(node flat.Node, info
+ 		raw_arg := tc.a.child_node(&node, arg_idx)
+ 		arg_id := tc.call_arg_value(tc.a.child(&node, arg_idx))
+ 		arg_node := tc.a.node(arg_id)
++		if raw_arg.kind != .field_init && tc.branch_tail_is_none_literal(arg_id) {
++			none_type = tc.resolve_generic_call_arg_type(arg_id)
++			none_param_ids << param_texts[param_idx]
++			continue
++		}
+ 		mut actual := tc.short_struct_call_arg_type(raw_arg) or {
+ 			tc.resolve_generic_call_arg_type(arg_id)
+ 		}
+@@ -18426,6 +18465,23 @@ fn (mut tc TypeChecker) specialize_plain_generic_call_info(node flat.Node, info
+ 			tc.infer_generic_bindings(param_type_id, actual, generic_params, .both, mut inferred, mut inferred_types)
+ 		}
+ 	}
++	// `none` has no type. It decides only what no other argument does.
++	for none_param_id in none_param_ids {
++		open_params := generic_params.filter(it !in inferred)
++		tc.infer_generic_bindings(none_param_id, none_type, open_params, .both, mut inferred, mut inferred_types)
++	}
++}
++
++@[noinline]
++fn (mut tc TypeChecker) specialize_plain_generic_call_info(node flat.Node, info CallInfo, generic_params []u32, param_texts []u32) CallInfo {
++	saved_generic_decl_file := tc.generic_decl_file
++	tc.generic_decl_file = tc.fn_type_files[info.name] or { '' }
++	defer {
++		tc.generic_decl_file = saved_generic_decl_file
++	}
++	mut inferred := map[u32]u32{}
++	mut inferred_types := map[u32]Type{}
++	tc.infer_plain_generic_call_args(node, info, generic_params, param_texts, mut inferred, mut inferred_types)
+ 	mut concrete_args := []u32{cap: generic_params.len}
+ 	mut concrete_types := []Type{cap: generic_params.len}
+ 	for param in generic_params {

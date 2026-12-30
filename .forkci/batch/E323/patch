@@ -1,0 +1,62 @@
+diff --git a/vlib/v/tests/structs/struct_local_test.v b/vlib/v/tests/structs/struct_local_test.v
+index 361ca0526039ddf8da4211898cbb83dd4054697f..c49941e7a41bfb30bd7570f8439a023b46e5f1de 100644
+--- a/vlib/v/tests/structs/struct_local_test.v
++++ b/vlib/v/tests/structs/struct_local_test.v
+@@ -17,3 +17,38 @@ fn x() {
+ 	println(fb.baz)
+ 	assert true
+ }
++
++fn test_local_generic_struct() {
++	struct Point {
++		x int
++	}
++
++	struct Pair[T, U] {
++		first  T
++		second []U
++	}
++
++	pair := Pair[Point, string]{
++		first:  Point{5}
++		second: ['a', 'b']
++	}
++	assert pair.first.x == 5
++	assert pair.second == ['a', 'b']
++	other := Pair[int, Point]{
++		first:  7
++		second: [Point{8}]
++	}
++	assert other.first == 7
++	assert other.second[0].x == 8
++}
++
++fn test_local_generic_struct_with_the_name_of_another_function() {
++	struct Pair[T] {
++		value ?T
++	}
++
++	pair := Pair[string]{
++		value: 'a'
++	}
++	assert pair.value? == 'a'
++}
+diff --git a/vlib/v/types/checker.v b/vlib/v/types/checker.v
+index c2f90368a2aa491c8c6a672b4494d0acbeabe767..51022f629b1782be451c75e40708c2707dab82c7 100644
+--- a/vlib/v/types/checker.v
++++ b/vlib/v/types/checker.v
+@@ -16491,9 +16491,11 @@ fn (mut tc TypeChecker) check_decl_type_strings(node_id flat.NodeId, node flat.N
+ 			continue
+ 		}
+ 		child := tc.a.nodes[int(child_id)]
+-		// These nodes use `typ` for a non-type payload: a comptime loop source or an
+-		// offsetof field name. Their actual type inputs are validated separately.
+-		if child.kind in [.comptime_for, .offsetof_expr] {
++		// These nodes use `typ` for a non-type payload: a comptime loop source, an
++		// offsetof field name or the flags of a struct that is declared in the body.
++		// Their actual type inputs are validated separately. The fields of such a
++		// struct can use its own type parameters, which are not in `generic_params`.
++		if child.kind in [.comptime_for, .offsetof_expr, .struct_decl] {
+ 			continue
+ 		}
+ 		if !decl_generic_mentions_error

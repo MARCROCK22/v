@@ -1,0 +1,2 @@
+vlib/v/tests/interfaces/interface_or_smartcast_test.v
+vlib/v/transform/if.v

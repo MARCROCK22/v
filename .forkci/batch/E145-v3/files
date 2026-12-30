@@ -1,0 +1,5 @@
+vlib/v/checker/tests/fn_call_using_none_arg_option_err.out
+vlib/v/checker/tests/fn_call_using_none_arg_option_err.vv
+vlib/v/tests/fns/fn_generic_option_none_test.v
+vlib/v/transform/monomorphize.v
+vlib/v/types/checker_tail.v

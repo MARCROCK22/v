@@ -1,0 +1,23 @@
+struct Dog {
+	n string
+}
+
+struct Cat {
+	n   string
+	age int
+}
+
+type Animal = Cat | Dog
+
+fn has_name(a Animal) bool {
+	if a is Dog {
+		text := a.str()
+		return text.contains('rex')
+	}
+	return false
+}
+
+fn main() {
+	println(has_name(Animal(Dog{'rex'})))
+	println(has_name(Animal(Cat{'tom', 3})))
+}

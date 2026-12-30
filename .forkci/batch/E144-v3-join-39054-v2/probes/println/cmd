@@ -1,0 +1,1 @@
+"$V" $F -o prog main.v && ./prog plain > plain.txt && ./prog option > option.txt && grep -q rex plain.txt && diff plain.txt option.txt && echo same
