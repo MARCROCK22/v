@@ -1,0 +1,9 @@
+BASE_SHA=8b5595c7eeecc1e94fedbda81ae32bc64e9a4a28
+BASE_RUN_CFG=52624607664
+OSES='ubuntu-24.04'
+FLAGS='default|-cc gcc|-no-parallel'
+NEW_PROD=0
+PROBE_JOBS=6
+NEAR='vlib/v/tests/comptime/comptime_fn_library_generic_instances_test.v vlib/v/parser vlib/v/transform vlib/v/types vlib/v/gen/v vlib/v/tests/generics vlib/v/tests/comptime vlib/v/compiler_errors_test.v vlib/x/json2 vlib/json2 vlib/config vlib/encoding/cbor vlib/veb/openapi_test.v vlib/veb/openapi_document_test.v'
+CDIFF='vlib/v/tests/generics vlib/v/tests/comptime vlib/x/json2 vlib/json2 vlib/encoding/cbor vlib/orm vlib/datatypes'
+

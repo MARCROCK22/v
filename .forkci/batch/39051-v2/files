@@ -1,0 +1,3 @@
+vlib/v/flat/source_type_syntax.c.v
+vlib/v/flat/source_type_syntax_test.v
+vlib/v/tests/concurrency/thread_returns_test.v

@@ -1,0 +1,7 @@
+Job{
+    name: 'x'
+    a: thread([]Item)
+    b: thread(Item)
+}
+[item 1]
+item 2
