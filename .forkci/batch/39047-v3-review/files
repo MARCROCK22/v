@@ -1,0 +1,6 @@
+vlib/v/parser/parser.v
+vlib/v/parser/source_value_test.v
+vlib/v/tests/comptime/comptime_accessor_helper/helper.v
+vlib/v/tests/comptime/comptime_type_accessors_zero_new_test.v
+vlib/v/transform/transform.v
+vlib/v/transform/type_propagation.v

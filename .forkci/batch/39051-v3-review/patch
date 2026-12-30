@@ -1,0 +1,173 @@
+diff --git a/vlib/v/flat/source_type_syntax.c.v b/vlib/v/flat/source_type_syntax.c.v
+index 5e95537716a986307ffe410dcd12ad5cbfffa96b..2129c7c53897f8085af1e4efa8684bf3a0c44ece 100644
+--- a/vlib/v/flat/source_type_syntax.c.v
++++ b/vlib/v/flat/source_type_syntax.c.v
+@@ -5442,12 +5442,31 @@ fn source_type_syntax_matching_bracket(text string, start int) int {
+ 	return text.len
+ }
+ 
++// source_type_syntax_thread_payload_bracket reports whether the first bracket of a `thread` type
++// belongs to an array, a map or a function in its payload, as in `thread []T`. It holds no type
++// arguments of `thread` then. `thread Box[T]` still counts as an application.
++fn source_type_syntax_thread_payload_bracket(text string, bracket int) bool {
++	if !text.starts_with('thread ') { return false }
++	mut payload := text[..bracket]
++	for {
++		prefix := source_type_syntax_wrapper_len(payload, true)
++		if prefix == 0 { break }
++		payload = payload[prefix..]
++	}
++	return payload in ['', 'map'] || payload.starts_with('fn(') || payload.starts_with('fn (')
++}
++
+ // These independent views preserve the permissive legacy query grammars. They
+ // must not become stricter merely because the complete spelling is malformed.
+ fn source_type_syntax_application(text string, transform bool) (u32, []u32, bool) {
+ 	bracket := text.index_u8(`[`)
+ 	if bracket <= 0 { return 0, source_type_syntax_empty_ids(), false }
+ 	if transform {
++		// The checker keeps the old reading: it rebuilds the signature of a call of
++		// `fn f[T](t thread []T)` from the text only if the text counts as an application.
++		if source_type_syntax_thread_payload_bracket(text, bracket) {
++			return 0, source_type_syntax_empty_ids(), false
++		}
+ 		if text.starts_with('fn(') || text.starts_with('fn (') {
+ 			return 0, source_type_syntax_empty_ids(), false
+ 		}
+diff --git a/vlib/v/flat/source_type_syntax_test.v b/vlib/v/flat/source_type_syntax_test.v
+index 6dce9cedefbaf0331c99a34c0171d06d3b2eab78..ccaef6bc38610d423ac3b74b44175da239732e86 100644
+--- a/vlib/v/flat/source_type_syntax_test.v
++++ b/vlib/v/flat/source_type_syntax_test.v
+@@ -89,6 +89,22 @@ fn test_source_type_syntax_retains_permissive_query_boundaries() {
+ 	]
+ }
+ 
++fn test_source_type_syntax_thread_payload_is_no_application() {
++	for text in ['thread []T', 'thread ?[]T', 'thread !&[]T', 'thread chan []T', 'thread map[K]V',
++		'thread fn (int) []T'] {
++		syntax := source_type_syntax(source_type_id(text))
++		assert syntax.kind() == .thread, text
++		assert !syntax.generic_app_valid(), text
++	}
++	// The checker rebuilds the signatures of generic calls from the text with this view.
++	assert source_type_syntax(source_type_id('thread []T')).application_valid()
++	boxed := source_type_syntax(source_type_id('thread Box[T]'))
++	assert boxed.kind() == .thread
++	assert boxed.application_valid()
++	assert boxed.generic_app_valid()
++	assert boxed.generic_app_args() == [source_type_id('T')]
++}
++
+ fn test_source_type_syntax_parameter_normalization() {
+ 	cases := ['mut value &Dog', 'value []T', 'mut []T', 'shared Thing', 'arg fn (int) int', 'int']
+ 	expected := ['&&Dog', '[]T', '&[]T', 'shared Thing', 'fn (int) int', 'int']
+diff --git a/vlib/v/tests/concurrency/thread_returns_test.v b/vlib/v/tests/concurrency/thread_returns_test.v
+index 4925aff13511a3b4e60ebdb5574394f4d142c759..cb854ac2848dd8ad6b032c1025c72fb968f21b67 100644
+--- a/vlib/v/tests/concurrency/thread_returns_test.v
++++ b/vlib/v/tests/concurrency/thread_returns_test.v
+@@ -71,3 +71,65 @@ fn test_anon_fn_statement_returning_thread_with_multi_returns() {
+ 	}(1).wait()
+ 	assert a == 1 && b == 2
+ }
++
++fn get_strings() []string {
++	return ['a', 'b']
++}
++
++fn get_counts() map[string]int {
++	return {
++		'a': 1
++	}
++}
++
++fn start_strings() thread []string {
++	return spawn get_strings()
++}
++
++fn start_counts() thread map[string]int {
++	return spawn get_counts()
++}
++
++fn twice[T](x T) []T {
++	return [x, x]
++}
++
++fn start_twice[T](x T) thread []T {
++	return spawn twice[T](x)
++}
++
++fn wait_for[T](t thread []T) []T {
++	return t.wait()
++}
++
++struct ThreadsOfContainers {
++	strings thread []string
++	counts  thread map[string]int
++}
++
++fn test_threads_with_arrays_and_maps() {
++	t := start_strings()
++	strings := t.wait()
++	assert strings == ['a', 'b']
++	c := start_counts()
++	counts := c.wait()
++	assert counts['a'] == 1
++	threads := ThreadsOfContainers{
++		strings: start_strings()
++		counts:  start_counts()
++	}
++	field_strings := threads.strings.wait()
++	assert field_strings == ['a', 'b']
++	field_counts := threads.counts.wait()
++	assert field_counts['a'] == 1
++}
++
++fn test_threads_with_arrays_in_generic_functions() {
++	strings := wait_for(start_strings())
++	assert strings == ['a', 'b']
++	numbers := wait_for(start_twice(3))
++	assert numbers == [3, 3]
++	t := start_twice('c')
++	texts := t.wait()
++	assert texts == ['c', 'c']
++}
+diff --git a/vlib/v/transform/generic_channel_argument_test.v b/vlib/v/transform/generic_channel_argument_test.v
+index c702867b76ec1eab56e0d4462449af32a8d01807..2d0c99d12e80d122f763d8f42698ccea56895858 100644
+--- a/vlib/v/transform/generic_channel_argument_test.v
++++ b/vlib/v/transform/generic_channel_argument_test.v
+@@ -20,3 +20,19 @@ fn test_channel_generic_arguments_use_the_element_type() {
+ 
+ 	assert !t.explicit_generic_arg_is_known_type('chan MissingType', 'main')
+ }
++
++fn test_thread_generic_arguments_use_the_result_type() {
++	mut a := flat.FlatAst.new()
++	mut tc := types.TypeChecker.new(&a)
++	mut t := new_transformer(mut a, &tc, map[string]bool{})
++
++	for name in ['thread', 'thread !', 'thread ?', 'thread int', 'thread ?int', 'thread []int',
++		'thread map[string][]int', '[]thread !'] {
++		assert !t.generic_arg_is_unresolved(flat.source_type_id(name)), name
++	}
++
++	for name in ['thread T', 'thread !T', 'thread []T', 'thread ?[]T', 'thread map[string]T',
++		'[]thread T'] {
++		assert t.generic_arg_is_unresolved(flat.source_type_id(name)), name
++	}
++}
+diff --git a/vlib/v/transform/monomorphize.v b/vlib/v/transform/monomorphize.v
+index f745a6e6d8882cf746b99bd4c5fb5e1524fedc34..677f1f98789d77073c18a961e623f7d25c9c676e 100644
+--- a/vlib/v/transform/monomorphize.v
++++ b/vlib/v/transform/monomorphize.v
+@@ -16325,6 +16325,11 @@ fn (t &Transformer) generic_arg_is_unresolved_uncached(arg_id u32) bool {
+ 		|| shape.has(.array_type) || shape.has(.channel_type) {
+ 		return t.generic_arg_is_unresolved(syntax.raw_base())
+ 	}
++	if shape.has(.thread_type) {
++		// `thread !` and `thread ?` give no value.
++		result := syntax.raw_base()
++		return is_nonvoid_type(t.optional_base_type(result)) && t.generic_arg_is_unresolved(result)
++	}
+ 	if shape.has(.leading_bracket) && syntax.bracket_closed() {
+ 		return t.generic_arg_is_unresolved(syntax.raw_base())
+ 	}

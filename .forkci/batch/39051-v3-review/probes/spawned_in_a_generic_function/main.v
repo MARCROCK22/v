@@ -1,0 +1,16 @@
+fn double[T](x T) T {
+	return x + x
+}
+
+fn run[T](x T) T {
+	h := spawn double(x)
+	f := fn [x] () T {
+		inner := spawn double(x)
+		return inner.wait()
+	}
+	return h.wait() + f()
+}
+
+fn main() {
+	println(run('a'))
+}

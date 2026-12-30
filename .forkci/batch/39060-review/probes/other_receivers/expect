@@ -1,0 +1,6 @@
+string,bool
+string,bool
+int,bool
+string,int
+string,int
+string,u8

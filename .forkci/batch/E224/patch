@@ -1,0 +1,144 @@
+diff --git a/vlib/v/tests/comptime/concrete_field_variants_test.v b/vlib/v/tests/comptime/concrete_field_variants_test.v
+index 7f1b055a5e88e0a2195f519721a015e23036a5bb..9d708f4d17548d39cfc610a8a643801c79c972c7 100644
+--- a/vlib/v/tests/comptime/concrete_field_variants_test.v
++++ b/vlib/v/tests/comptime/concrete_field_variants_test.v
+@@ -43,3 +43,55 @@ fn test_outer_field_variants_across_nested_loop() {
+ 	}
+ 	assert names == ['count', 's:int', 's:string', 'int:s', 'string:s']
+ }
++
++struct Issue39188Item {
++	a int
++	b string
++}
++
++fn issue39188_field_types[T]() []string {
++	mut names := []string{}
++	$for field in T.fields {
++		list := $zero([]field.typ)
++		nested := $zero([][]field.typ)
++		option := $zero(?field.typ)
++		values := $zero(map[string]field.typ)
++		pair := $zero([2]field.typ)
++		new_list := $new([]field.typ)
++		assert list.len == 0
++		assert nested.len == 0
++		assert option == none
++		assert values.len == 0
++		assert pair[0] == pair[1]
++		assert new_list.len == 0
++		names << typeof(list).name
++		names << typeof(option).name
++		names << typeof(values).name
++	}
++	return names
++}
++
++fn test_zero_of_a_type_with_the_type_of_a_field() {
++	expected := ['[]int', '?int', 'map[string]int', '[]string', '?string', 'map[string]string']
++	assert issue39188_field_types[Issue39188Item]() == expected
++}
++
++fn issue39188_variant_types[T, K]() []string {
++	mut names := []string{}
++	$for v in T.variants {
++		list := $zero([]v.typ)
++		option := $zero(?v.typ)
++		values := $zero(map[K]v.typ)
++		assert list.len == 0
++		assert option == none
++		assert values.len == 0
++		names << typeof(list).name
++		names << typeof(values).name
++	}
++	return names
++}
++
++fn test_zero_of_a_type_with_the_type_of_a_variant() {
++	expected := ['[]int', 'map[string]int', '[]string', 'map[string]string']
++	assert issue39188_variant_types[Choice, string]() == expected
++}
+diff --git a/vlib/v/transform/comptime.v b/vlib/v/transform/comptime.v
+index a42fbe0cc8a15daab37275c1f28b98ae2de4febe..25c11b1f9c4a9d2699a4cd6c19cb5c6f365620cb 100644
+--- a/vlib/v/transform/comptime.v
++++ b/vlib/v/transform/comptime.v
+@@ -4346,9 +4346,7 @@ fn (mut t Transformer) clone_variant_subst_with_smartcast(id NodeId, var_name st
+ 		// The marker can share its loop-variable leaf with the discarded generic
+ 		// template. The marker itself is sufficient to recover the variant type
+ 		// after that leaf has been pruned.
+-		if member := t.variant_type_member(t.first_child(node), var_name, true) {
+-			target_id := t.variant_member_type(member, item)
+-
++		if target_id := t.variant_operand_type(t.first_child(node), var_name, item) {
+ 			return if node.value == '__v_comptime_new' {
+ 				t.comptime_new_value(target_id)
+ 			} else {
+@@ -4596,6 +4594,35 @@ fn (t &Transformer) variant_member_type(member string, item VariantMeta) u32 {
+ 	}
+ }
+ 
++// variant_operand_type is the type named by the operand of a `$zero` or `$new` marker, if the
++// operand uses the variant loop variable.
++fn (t &Transformer) variant_operand_type(id NodeId, var_name string, item VariantMeta) ?u32 {
++	if member := t.variant_type_member(id, var_name, true) {
++		return t.variant_member_type(member, item)
++	}
++	return t.loop_type_name_operand(id, var_name, item.typ, t.comptime_typeof_unaliased_type(item.typ))
++}
++
++// loop_type_name_operand is the type named by an operand of `$zero` or `$new` that has the type
++// of the `$for` variable `var_name` only as a part, as in `[]v.typ` or `?v.typ`. That operand is
++// a type name and not a selector, and the parser leaves `.typ` out of type names: `?v.typ` is
++// `?v` here.
++fn (t &Transformer) loop_type_name_operand(id NodeId, var_name string, typ u32, unaliased_typ u32) ?u32 {
++	node := t.checked_node(id) or { return none }
++	if node.kind == .array_init && node.value_text() == '__v_comptime_type_array'
++		&& node.children_count == 1 {
++		elem := t.loop_type_name_operand(t.first_child(node), var_name, typ, unaliased_typ)?
++		return array_of(elem)
++	}
++	if node.kind != .ident { return none }
++	params := [var_name, '${var_name}.unaliased_typ']
++	source := node.source_value_id()
++	substituted := substitute_generic_type_text_with_params(source, [typ, unaliased_typ], params)
++	if substituted == source { return none }
++	locked := t.lock_colliding_main_substitution_type_text(source, substituted, t.cur_module, params)
++	return t.resolve_substituted_type_text(locked)
++}
++
+ fn (t &Transformer) subst_variant_cond(cond string, var_name string, item VariantMeta) string {
+ 	mut result := comptime_cond_replace_int_compared(cond, '${var_name}.typ', item.typ_id.str())
+ 	result = result.replace('${var_name}.typ', item.typ_text())
+@@ -5319,8 +5346,11 @@ fn (mut t Transformer) clone_field_subst_scoped(id NodeId, var_name string, fm F
+ 	node := t.node_value(id)
+ 	if node.kind == .string_literal && node.children_count > 0
+ 		&& node.value in ['__v_comptime_zero', '__v_comptime_new'] {
+-		target := t.comptime_field_type_accessor(t.first_child(node), var_name, fm) or {
+-			return t.clone_field_subst_children(node, var_name, fm, inner_vars)
++		operand_id := t.first_child(node)
++		target := t.comptime_field_type_accessor(operand_id, var_name, fm) or {
++			t.loop_type_name_operand(operand_id, var_name, fm.comptime_typ, fm.comptime_unaliased) or {
++				return t.clone_field_subst_children(node, var_name, fm, inner_vars)
++			}
+ 		}
+ 		return if node.value == '__v_comptime_new' {
+ 			t.comptime_new_value(target)
+diff --git a/vlib/v/transform/monomorphize.v b/vlib/v/transform/monomorphize.v
+index f745a6e6d8882cf746b99bd4c5fb5e1524fedc34..3aae08d7a9e556e82ee346084eff4bd5dd8a01a5 100644
+--- a/vlib/v/transform/monomorphize.v
++++ b/vlib/v/transform/monomorphize.v
+@@ -12655,7 +12655,13 @@ fn (mut t Transformer) generic_comptime_type_expr(id NodeId, args_ids []u32) ?u3
+ 		return array_of(elem)
+ 	}
+ 	if node.kind == .typeof_expr { return t.generic_comptime_typeof_target(node, args_ids) }
+-	if node.kind == .ident { return t.generic_comptime_base_type(id, args_ids) }
++	if node.kind == .ident {
++		// `map[T]v.typ` has no type before the loop of `v` is unrolled.
++		if generic_id_contains_param(node.source_value_id(), t.cloning_comptime_for_vars) {
++			return none
++		}
++		return t.generic_comptime_base_type(id, args_ids)
++	}
+ 	if !is_selector(node) { return none }
+ 	base_id := t.generic_comptime_type_expr(t.first_child(node), args_ids) or { return none }
+ 	return match node.value_text() {

@@ -1,0 +1,4 @@
+vlib/v/tests/interfaces/interface_smartcast_field_access_test.v
+vlib/v/tests/options/option_none_narrowed_values_test.v
+vlib/v/transform/if.v
+vlib/v/transform/transform.v

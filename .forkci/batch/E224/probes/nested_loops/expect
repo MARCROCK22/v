@@ -1,0 +1,4 @@
+[]int map[string]int
+[]int map[string]string
+[]string map[string]int
+[]string map[string]string

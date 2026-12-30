@@ -1,0 +1,158 @@
+diff --git a/vlib/v/checker/tests/fn_call_using_none_arg_option_err.out b/vlib/v/checker/tests/fn_call_using_none_arg_option_err.out
+new file mode 100644
+index 0000000000000000000000000000000000000000..285c02da50619d0953d7f95b9d730ea038a19a68
+--- /dev/null
++++ b/vlib/v/checker/tests/fn_call_using_none_arg_option_err.out
+@@ -0,0 +1,6 @@
++vlib/v/checker/tests/fn_call_using_none_arg_option_err.vv:6:4: error: cannot use `none` as generic argument
++    4 | 
++    5 | fn main() {
++    6 |     f(none, 1)
++      |       ~~~~
++    7 | }
+diff --git a/vlib/v/checker/tests/fn_call_using_none_arg_option_err.vv b/vlib/v/checker/tests/fn_call_using_none_arg_option_err.vv
+new file mode 100644
+index 0000000000000000000000000000000000000000..8dc72c25d56ba66a2cc017263e8ae6d5daececae
+--- /dev/null
++++ b/vlib/v/checker/tests/fn_call_using_none_arg_option_err.vv
+@@ -0,0 +1,7 @@
++fn f[T](v ?T, count int) {
++	println(count)
++}
++
++fn main() {
++	f(none, 1)
++}
+diff --git a/vlib/v/tests/fns/fn_generic_option_none_test.v b/vlib/v/tests/fns/fn_generic_option_none_test.v
+index 3126e3da28e91e8fbdfc1ea3c96b2b72108f43cd..948717916a4b76998be23ddd1406c57ede40910a 100644
+--- a/vlib/v/tests/fns/fn_generic_option_none_test.v
++++ b/vlib/v/tests/fns/fn_generic_option_none_test.v
+@@ -17,3 +17,34 @@ fn test_generic_option_and_result_with_same_payload() {
+ 		assert err.msg() == 'missing'
+ 	}
+ }
++
++fn text_or_none[T](x T, n ?int) string {
++	number := n or { return '${x} none' }
++	return '${x} ${number}'
++}
++
++fn number_first[T](n ?int, x T) string {
++	return text_or_none(x, n)
++}
++
++fn value_or[T](value ?T, fallback T) T {
++	return value or { fallback }
++}
++
++fn value_or_forwarded[T](fallback T) T {
++	return value_or(none, fallback)
++}
++
++fn test_none_for_a_parameter_without_a_type_parameter() {
++	assert text_or_none('a', none) == 'a none'
++	assert text_or_none('a', 5) == 'a 5'
++	assert number_first(none, 1.5) == '1.5 none'
++	assert number_first(7, true) == 'true 7'
++}
++
++fn test_none_with_the_type_of_another_argument() {
++	assert value_or(none, 3) == 3
++	assert value_or(none, 'a') == 'a'
++	assert value_or(4, 3) == 4
++	assert value_or_forwarded(2.5) == 2.5
++}
+diff --git a/vlib/v/transform/monomorphize.v b/vlib/v/transform/monomorphize.v
+index f745a6e6d8882cf746b99bd4c5fb5e1524fedc34..c01a88a9c6d15aa07ef1c55693b8733c7414bf6b 100644
+--- a/vlib/v/transform/monomorphize.v
++++ b/vlib/v/transform/monomorphize.v
+@@ -11187,7 +11187,11 @@ fn (t &Transformer) infer_generic_type_args(param_type_id u32, arg_type_id u32,
+ 		key := source_type_name(param)
+ 		same_placeholder := !t.is_known_concrete_type_name(source_type_name(arg))
+ 			&& flat.source_type_query(arg).has(.generic_fn_name) && arg == param
+-		if key !in inferred && !same_placeholder { inferred[key] = arg }
++		// A `none` argument binds `T` to `void`. It has no type, so a later argument decides.
++		if !same_placeholder
++			&& (inferred[key] or { flat.source_type_void }) == flat.source_type_void {
++			inferred[key] = arg
++		}
+ 		return
+ 	}
+ 	if p_shape.has(.pointer) {
+diff --git a/vlib/v/types/checker_tail.v b/vlib/v/types/checker_tail.v
+index fafbec7a3b4e733df8ceae9f0895e8ab8700207e..cab230cdcb3b789f8a979aec58925d02928ddabd 100644
+--- a/vlib/v/types/checker_tail.v
++++ b/vlib/v/types/checker_tail.v
+@@ -5221,6 +5221,39 @@ fn (mut tc TypeChecker) check_struct_builder_call(id flat.NodeId, node flat.Node
+ 	return true
+ }
+ 
++// generic_call_accepts_none reports whether `none` can be the argument `arg_idx` of the call
++// `node` of a generic function. `none` has no type, so the other arguments must decide every type
++// parameter. Then a parameter like `?T` accepts `none`. The ordinary check decides for a
++// parameter without type parameters.
++fn (tc &TypeChecker) generic_call_accepts_none(node flat.Node, arg_idx int) bool {
++	callee := tc.a.child_node(&node, 0)
++	qualified := tc.qualify_fn_name(callee.value)
++	name := if tc.fn_has_generic_params(qualified) { qualified } else { callee.value }
++	generic_params := tc.declared_fn_generic_params(name) or { return false }
++	param_texts := tc.fn_param_type_texts.type_ids(name) or { return false }
++	if param_texts.len == 0 { return false }
++	for generic_param in generic_params {
++		mut is_decided := false
++		for i in 1 .. node.children_count {
++			arg := tc.a.node(tc.call_arg_value(tc.a.child(&node, i)))
++			param_id := param_texts[int_min(i, param_texts.len) - 1]
++			if arg.kind !in [.none_expr, .lambda_expr]
++				&& generic_param in flat.source_type_syntax(param_id).symbols() {
++				is_decided = true
++				break
++			}
++		}
++		if !is_decided { return false }
++	}
++	mut param_id := trimmed_source_type_id(param_texts[int_min(arg_idx, param_texts.len) - 1])
++	if flat.source_type_shape(param_id).has(.variadic) {
++		param_id = flat.source_type_syntax(param_id).raw_base()
++	}
++	if flat.source_type_shape(param_id).has(.option_type) { return true }
++	symbols := flat.source_type_syntax(param_id).symbols()
++	return !generic_params.any(it in symbols)
++}
++
+ fn (mut tc TypeChecker) check_call(id flat.NodeId, node flat.Node) {
+ 	if tc.fn_context.return_type.is_meta_type() && tc.check_struct_builder_call(id, node) {
+ 		return
+@@ -5392,6 +5425,7 @@ fn (mut tc TypeChecker) check_call(id flat.NodeId, node flat.Node) {
+ 			for i in 1 .. node.children_count {
+ 				arg_id := tc.call_arg_value(tc.a.child(&node, i))
+ 				arg := tc.node_of_kind(arg_id, .none_expr) or { continue }
++				if tc.generic_call_accepts_none(node, i) { continue }
+ 				tc.record_error_at(.call_arg_mismatch, 'cannot use `none` as generic argument', arg_id, arg.pos)
+ 				return
+ 			}
+@@ -18907,7 +18941,9 @@ fn (mut tc TypeChecker) infer_generic_bindings(param_id u32, actual Type, generi
+ 	if clean_id !in generic_params {
+ 		return
+ 	}
+-	if mode != .values_only && clean_id !in inferred {
++	// A `none` argument binds `T` to `void`. It has no type, so a later argument decides.
++	if mode != .values_only
++		&& (inferred[clean_id] or { flat.source_type_void }) == flat.source_type_void {
+ 		actual_id := tc.generic_infer_type_text(actual)
+ 		inferred[clean_id] = if actual_id in [flat.source_type_unknown, flat.source_type_generic] {
+ 			clean_id
+@@ -18915,8 +18951,11 @@ fn (mut tc TypeChecker) infer_generic_bindings(param_id u32, actual Type, generi
+ 			actual_id
+ 		}
+ 	}
+-	if mode != .text_only && clean_id !in values {
+-		values[clean_id] = actual
++	if mode != .text_only {
++		bound := values[clean_id] or { builtin_void_type }
++		if bound is Void {
++			values[clean_id] = actual
++		}
+ 	}
+ }
+ 

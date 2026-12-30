@@ -1,0 +1,8 @@
+one int,string,bool
+two string,int,bool
+one int,string,u8
+two string,int,u8
+one int,string,bool
+two string,int,bool
+one int,string,u8
+two string,int,u8

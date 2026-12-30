@@ -1,0 +1,2 @@
+vlib/v/tests/generics/generics_array_of_threads_test.v
+vlib/v/types/checker_tail_stmt.v

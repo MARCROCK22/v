@@ -1,0 +1,168 @@
+diff --git a/vlib/v/tests/interfaces/interface_smartcast_field_access_test.v b/vlib/v/tests/interfaces/interface_smartcast_field_access_test.v
+index abaf9a56d3931456cab70a9c45bc9467467c214a..2c34762a16610f6db48941d54ce63b8f818d45a6 100644
+--- a/vlib/v/tests/interfaces/interface_smartcast_field_access_test.v
++++ b/vlib/v/tests/interfaces/interface_smartcast_field_access_test.v
+@@ -114,3 +114,52 @@ fn test_voidptr_mut_receiver_in_generic_method() {
+ 	bus.publish('hit', unsafe { nil }, unsafe { nil })
+ 	assert c.hits == 2
+ }
++
++// ── (4) smart-cast of a constant of an interface type ─────────────────────
++
++interface ConstShape {
++	area() int
++}
++
++struct ConstSquare {
++	side int
++}
++
++fn (s ConstSquare) area() int {
++	return s.side * s.side
++}
++
++struct ConstCircle {
++	radius int
++}
++
++fn (c ConstCircle) area() int {
++	return 3 * c.radius * c.radius
++}
++
++const const_shape = ConstShape(ConstSquare{4})
++
++fn const_shape_side() int {
++	if const_shape !is ConstSquare {
++		return -1
++	}
++	return const_shape.side
++}
++
++fn test_smartcast_of_a_constant_interface() {
++	mut side := 0
++	if const_shape is ConstSquare {
++		side = const_shape.side
++		assert const_shape.area() == 16
++	}
++	assert side == 4
++	if const_shape is ConstCircle {
++		assert const_shape.radius == 0
++	}
++	assert const_shape_side() == 4
++	match const_shape {
++		ConstSquare { assert const_shape.side == 4 }
++		else { assert false }
++	}
++	assert const_shape.area() == 16
++}
+diff --git a/vlib/v/tests/options/option_none_narrowed_values_test.v b/vlib/v/tests/options/option_none_narrowed_values_test.v
+index 289a9fd1c4a9bf5ff8b9e738981b8d969e037e18..0f5cb02918ba00a2ffa9176f25f7fe2de9da9039 100644
+--- a/vlib/v/tests/options/option_none_narrowed_values_test.v
++++ b/vlib/v/tests/options/option_none_narrowed_values_test.v
+@@ -124,3 +124,32 @@ fn test_nonmutating_else() {
+ 	assert narrowed_with_intermediate(2) == 2
+ 	assert narrowed_with_intermediate(none) == 0
+ }
++
++fn constant_option(n int) ?int {
++	if n == 0 {
++		return none
++	}
++	return n
++}
++
++const narrowed_present = constant_option(5)
++const narrowed_absent = constant_option(0)
++
++fn narrowed_constant_after_return() int {
++	if narrowed_present == none {
++		return -1
++	}
++	return narrowed_present + 1
++}
++
++fn test_none_checks_unwrap_a_constant() {
++	mut seen := 0
++	if narrowed_present != none {
++		seen = narrowed_present + 1
++		assert '${narrowed_present}' == '5'
++	}
++	assert seen == 6
++	assert if narrowed_present == none { 0 } else { narrowed_present * 2 } == 10
++	assert if narrowed_absent == none { 0 } else { narrowed_absent * 2 } == 0
++	assert narrowed_constant_after_return() == 6
++}
+diff --git a/vlib/v/transform/if.v b/vlib/v/transform/if.v
+index 6c3ca371d7f5041240daf3ef9bb5da653ce7c94e..1f8d2808edad7af75e627f314ff01aed5ad30283 100644
+--- a/vlib/v/transform/if.v
++++ b/vlib/v/transform/if.v
+@@ -2801,7 +2801,7 @@ fn (t &Transformer) option_none_cmp_info(cond Node) ?IsExprInfo {
+ 	if opt_id < 0 { return none }
+ 	ek := t.expr_key(opt_id)
+ 	if ek.len == 0 { return none }
+-	mut expr_type := t.original_expr_type(opt_id)
++	mut expr_type := t.narrowing_subject_type(opt_id)
+ 	if !t.is_optional_type_name(expr_type) {
+ 		if sc := t.find_smartcast(ek) {
+ 			expr_type = t.smartcast_target_type(sc)
+@@ -3010,7 +3010,7 @@ fn (t &Transformer) is_expr_subject_type(expr_id NodeId, pattern_id u32) u32 {
+ 			return narrowed
+ 		}
+ 	}
+-	return t.original_expr_type(expr_id)
++	return t.narrowing_subject_type(expr_id)
+ }
+ 
+ // chained_is_expr_subject_type returns the `is` subject type for a later `&&` operand.
+@@ -3035,11 +3035,33 @@ fn (t &Transformer) chained_is_expr_subject_type(expr_id NodeId, key string, pat
+ 				return narrowed
+ 			}
+ 		}
+-		return t.original_expr_type(expr_id)
++		return t.narrowing_subject_type(expr_id)
+ 	}
+ 	return t.is_expr_subject_type(expr_id, pattern_id)
+ }
+ 
++// narrowing_subject_type returns the declared type of an expression that a condition tests.
++// The name of a constant gets its type only in its transform, which comes after the condition
++// is read.
++fn (t &Transformer) narrowing_subject_type(id NodeId) u32 {
++	typ := t.original_expr_type(id)
++	if typ != 0 || !t.valid_node_id(id) { return typ }
++	node := t.a.node(id)
++	return if node.kind == .ident { t.constant_ident_type(node.value) } else { u32(0) }
++}
++
++// constant_ident_type returns the type of the constant that `name` stands for, or 0.
++fn (t &Transformer) constant_ident_type(name string) u32 {
++	if t.var_type_index(name) >= 0 { return 0 }
++	if _ := t.current_module_global_type(name) { return 0 }
++	if !t.current_module_declares_const(name) {
++		if _ := t.imported_global_name(name) { return 0 }
++	}
++	key := t.const_type_key_in_context(name, t.cur_module, t.cur_file) or { return 0 }
++	typ := t.const_type_name(key) or { return 0 }
++	return t.normalize_type_alias(typ)
++}
++
+ // sum_type_for_is_expr supports sum type for is expr handling for Transformer.
+ fn (t &Transformer) sum_type_for_is_expr(expr_type_id u32, variant_id u32) u32 {
+ 	clean_expr_type := t.trim_all_pointer_type(expr_type_id)
+diff --git a/vlib/v/transform/transform.v b/vlib/v/transform/transform.v
+index f2536fff8d4d71e8fe44d39617ccbd64452ee718..2ad0ecb4f0ff61592f950f8c6f93f3a5483c3009 100644
+--- a/vlib/v/transform/transform.v
++++ b/vlib/v/transform/transform.v
+@@ -29558,7 +29558,11 @@ fn (mut t Transformer) smartcast_ident_value(name string) ?NodeId {
+ 		if contexts.len == 1 { return payload }
+ 		return t.apply_smartcast_contexts(payload, view_param.payload, contexts[1..])
+ 	}
+-	return t.apply_smartcast_contexts(t.make_ident(name), t.var_type(name), contexts)
++	mut typ := t.var_type(name)
++	if typ == 0 && t.is_interface_type_name(contexts[0].sum_type_name) {
++		typ = t.constant_ident_type(name)
++	}
++	return t.apply_smartcast_contexts(t.make_ident(name), typ, contexts)
+ }
+ 
+ // mut_optional_view_unwrapped_payload returns `*a.value`, the caller's payload, when `name`

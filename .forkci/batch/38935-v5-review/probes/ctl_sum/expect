@@ -1,0 +1,11 @@
+param ok
+param_str ok
+cast ok
+cast_str ok
+loop ok
+ref ok
+option ok
+closure ok
+local ok
+field ok
+method ok

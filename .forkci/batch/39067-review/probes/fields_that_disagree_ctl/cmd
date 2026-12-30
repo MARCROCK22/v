@@ -1,0 +1,1 @@
+"$V" $F run . > out.txt 2>&1 && cat out.txt || { grep -q "C compilation" out.txt && echo "C error" || echo refused; }

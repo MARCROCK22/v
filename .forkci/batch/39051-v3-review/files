@@ -1,0 +1,5 @@
+vlib/v/flat/source_type_syntax.c.v
+vlib/v/flat/source_type_syntax_test.v
+vlib/v/tests/concurrency/thread_returns_test.v
+vlib/v/transform/generic_channel_argument_test.v
+vlib/v/transform/monomorphize.v
