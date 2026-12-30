@@ -1,0 +1,14 @@
+module lib
+
+pub fn used() int {
+	return 1
+}
+
+pub struct Box[T] {
+pub:
+	value T
+}
+
+pub fn pair() (Box[int], int) {
+	return Box[int]{1}, 2
+}
