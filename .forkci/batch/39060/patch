@@ -1,0 +1,72 @@
+diff --git a/vlib/v/tests/generics/generic_method_explicit_args_on_alias_receiver_test.v b/vlib/v/tests/generics/generic_method_explicit_args_on_alias_receiver_test.v
+index 9b7088cd8a41957dfd37ede82dfca0180bc3038e..e53298789cdce592d6f946b5feaac4650d0499bb 100644
+--- a/vlib/v/tests/generics/generic_method_explicit_args_on_alias_receiver_test.v
++++ b/vlib/v/tests/generics/generic_method_explicit_args_on_alias_receiver_test.v
+@@ -98,3 +98,33 @@ fn test_alias_of_a_generic_struct() {
+ fn test_alias_of_an_array_alias() {
+ 	assert IntsAlias(Ints([1, 2, 3])).total[f64]() == 6.0
+ }
++
++struct Holder[T] {
++	value T
++}
++
++type Boxed[T] = Holder[T]
++type BoxedAgain[T] = Boxed[T]
++
++fn (h Holder[T]) names[U](_ U) string {
++	return '${T.name},${U.name}'
++}
++
++fn (h Holder[T]) convert[U]() U {
++	return U(h.value)
++}
++
++fn test_generic_alias_of_a_generic_struct() {
++	b := Boxed[string]{}
++	assert b.names[bool](true) == 'string,bool'
++	assert b.names(true) == 'string,bool'
++	c := Boxed[int]{
++		value: 3
++	}
++	assert c.convert[f64]() == 3.0
++}
++
++fn test_generic_alias_of_a_generic_alias() {
++	b := BoxedAgain[string]{}
++	assert b.names[bool](true) == 'string,bool'
++}
+diff --git a/vlib/v/types/checker_tail.v b/vlib/v/types/checker_tail.v
+index fafbec7a3b4e733df8ceae9f0895e8ab8700207e..5bb3c3373ab34a9e605da7936520c878ab5bcfbf 100644
+--- a/vlib/v/types/checker_tail.v
++++ b/vlib/v/types/checker_tail.v
+@@ -10861,7 +10861,8 @@ fn (mut tc TypeChecker) resolve_generic_call_info(id flat.NodeId, fn_node flat.N
+ 			tc.check_node(recv_id)
+ 		}
+ 		base_type := tc.resolve_type(recv_id)
+-		mut type_name := resolve_type_name_for_method(unwrap_pointer(base_type))
++		mut receiver := unwrap_pointer(base_type)
++		mut type_name := resolve_type_name_for_method(receiver)
+ 		// The methods of an alias come first, then those of the types it aliases.
+ 		for _ in 0 .. 16 {
+ 			if type_name == 0 {
+@@ -10916,8 +10917,17 @@ fn (mut tc TypeChecker) resolve_generic_call_info(id flat.NodeId, fn_node flat.N
+ 
+ 				return tc.explicit_generic_call_info(embedded_info.name, true, checked_args_source_ids) or { return embedded_info }
+ 			}
+-			alias_target := tc.alias_target_type_text(type_name) or { break }
+-			type_name = resolve_type_name_for_method(tc.parse_type(alias_target))
++			level := receiver
++			if alias_target := tc.alias_target_type_text(type_name) {
++				receiver = *tc.parse_type(alias_target)
++			} else if level is Alias {
++				// The application of a generic alias, `Boxed[string]`, has no entry of
++				// its own: its type knows what it aliases.
++				receiver = *level.base_type
++			} else {
++				break
++			}
++			type_name = resolve_type_name_for_method(receiver)
+ 		}
+ 		if static_name := tc.explicit_generic_static_selector_key(base_node) {
+ 			if tc.explicit_generic_arg_count_mismatch(static_name, type_args_source_ids, id) {

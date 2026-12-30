@@ -1,0 +1,5 @@
+vlib/v/fmt/tests/generic_fn_value_type_args_keep.vv
+vlib/v/parser/array_init_positional_test.v
+vlib/v/parser/parser.v
+vlib/v/tests/generics/generic_fn_value_scan_gate_test.v
+vlib/v/transform/transform.v

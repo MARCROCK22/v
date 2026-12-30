@@ -1,0 +1,1 @@
+"$V" $F -nocolor -o prog . 2>&1 | grep -oE "main.v:[0-9]+:[0-9]+: (error|warning|notice): .*" | sort

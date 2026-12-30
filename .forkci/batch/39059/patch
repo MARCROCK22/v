@@ -1,0 +1,109 @@
+diff --git a/vlib/v/tests/generics/generic_method_variadic_decompose_test.v b/vlib/v/tests/generics/generic_method_variadic_decompose_test.v
+index e5be0e8e1b7bba8f6c0363d0ee8d0d8913cee1c7..1946b3269aafc2f8c2c81a2c698934ca0b8fd0b2 100644
+--- a/vlib/v/tests/generics/generic_method_variadic_decompose_test.v
++++ b/vlib/v/tests/generics/generic_method_variadic_decompose_test.v
+@@ -28,3 +28,27 @@ fn test_generic_method_with_array_as_one_variadic_element() {
+ 	ints := [2, 1]
+ 	assert Receiver{}.show(ints) == '...[]int [[2, 1]]'
+ }
++
++struct Holder[T] {
++	item T
++}
++
++fn (h Holder[T]) join[U](sep string, args ...U) string {
++	return args.map('${it}').join(sep) + '${typeof(args).name} ${h.item}'
++}
++
++fn first[T](values ...T) string {
++	return Receiver{}.show(values[0], values[0])
++}
++
++fn test_generic_method_infers_its_type_from_one_variadic_element() {
++	r := Receiver{}
++	assert r.show(2, 1) == '...int [2, 1]'
++	assert r.show('a') == "...string ['a']"
++	assert r.show_ref(1.5, 2.5) == '...f64 [1.5, 2.5]'
++	assert r.show_after(7, 'a', 'b') == "7 ...string ['a', 'b']"
++	assert Holder{
++		item: 'x'
++	}.join('-', 1, 2) == '1-2...int x'
++	assert first('b') == "...string ['b', 'b']"
++}
+diff --git a/vlib/v/types/checker_generic_variadic_inference_test.v b/vlib/v/types/checker_generic_variadic_inference_test.v
+index 3c8b003eff8eb9eed81f000b444e87c87f3a6982..15bfae66467501489ec71c16edc8dbebf6319719 100644
+--- a/vlib/v/types/checker_generic_variadic_inference_test.v
++++ b/vlib/v/types/checker_generic_variadic_inference_test.v
+@@ -40,3 +40,42 @@ fn main() {
+ 	assert tc.errors.len == 1, tc.errors.str()
+ 	assert tc.errors[0].msg == 'could not infer generic type `U` in call to `accept`'
+ }
++
++fn test_variadic_method_parameters_supply_generic_inference_sources() {
++	tc := generic_variadic_inference_checker('module main
++struct Plain {}
++fn (p Plain) accept[T](items ...T) {}
++fn (p Plain) prefixed[T](name string, items ...T) {}
++fn (p Plain) nested[T](items ...[]T) {}
++struct Holder[T] { item T }
++fn (h Holder[T]) count[U](items ...U) {}
++fn main() {
++	p := Plain{}
++	p.accept(1, 2)
++	values := [1, 2]
++	p.accept(...values)
++	p.accept(values)
++	p.prefixed("values", "a", "b")
++	p.nested([1], [2])
++	h := Holder[string]{}
++	h.count("a", "b")
++}
++')
++	assert tc.errors.len == 0, tc.errors.str()
++}
++
++fn test_variadic_method_parameters_do_not_bind_missing_or_unmentioned_generic_types() {
++	tc := generic_variadic_inference_checker('module main
++struct Plain {}
++fn (p Plain) accept[T, U](items ...T) {}
++fn (p Plain) list[T](items ...T) {}
++fn main() {
++	p := Plain{}
++	p.accept(1)
++	p.list()
++}
++')
++	assert tc.errors.len == 2, tc.errors.str()
++	assert tc.errors[0].msg == 'could not infer generic type `U` in call to `accept`'
++	assert tc.errors[1].msg == 'could not infer generic type `T` in call to `list`'
++}
+diff --git a/vlib/v/types/checker_tail.v b/vlib/v/types/checker_tail.v
+index fafbec7a3b4e733df8ceae9f0895e8ab8700207e..5cf24a0c42fb0d6476a54583b5dea9571588d96a 100644
+--- a/vlib/v/types/checker_tail.v
++++ b/vlib/v/types/checker_tail.v
+@@ -6562,16 +6562,22 @@ fn (mut tc TypeChecker) record_uninferred_generic_method_type(id flat.NodeId, no
+ 		if arg_node.kind == .lambda_expr && param_idx < info.params.len {
+ 			actual = tc.contextual_generic_lambda_type(arg_id, info.params[param_idx], generic_params, inferred_types) or { actual }
+ 		}
++		mut param_text := param_texts[param_idx]
++		if info.is_variadic && param_idx == param_texts.len - 1
++			&& tc.spread_arg_child(arg_id) == none {
++			// An argument that is not spread is one element of the variadic parameter.
++			param_text = generic_variadic_elem_param_text(param_text)
++		}
+ 		if raw_arg.kind == .field_init {
+-			param_syntax := flat.source_type_syntax(param_texts[param_idx])
++			param_syntax := flat.source_type_syntax(param_text)
+ 			if param_syntax.application_valid() {
+-				if field_text_source_id := tc.field_init_struct_field_type(param_syntax.application_base(), param_texts[param_idx], raw_arg.value) {
++				if field_text_source_id := tc.field_init_struct_field_type(param_syntax.application_base(), param_text, raw_arg.value) {
+ 					tc.infer_generic_bindings(field_text_source_id, actual, generic_params, .both, mut inferred, mut inferred_types)
+ 				}
+ 				continue
+ 			}
+ 		}
+-		tc.infer_generic_bindings(param_texts[param_idx], actual, generic_params, .both, mut inferred, mut inferred_types)
++		tc.infer_generic_bindings(param_text, actual, generic_params, .both, mut inferred, mut inferred_types)
+ 	}
+ 	// A type parameter that only the constraint of another one names, `T` of
+ 	// `[C Container[T], T Named]`, from the type bound to that one, as in a call

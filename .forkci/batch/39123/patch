@@ -1,0 +1,210 @@
+diff --git a/vlib/v/fmt/tests/generic_fn_value_type_args_keep.vv b/vlib/v/fmt/tests/generic_fn_value_type_args_keep.vv
+new file mode 100644
+index 0000000000000000000000000000000000000000..8c768f85cd470cfe2904d87a11f39f6511c46a44
+--- /dev/null
++++ b/vlib/v/fmt/tests/generic_fn_value_type_args_keep.vv
+@@ -0,0 +1,20 @@
++struct Row {}
++
++fn (r Row) kind[A]() string {
++	return A.name
++}
++
++fn kind[A, B]() string {
++	return A.name
++}
++
++fn main() {
++	f := kind[[]int, string]
++	g := kind[string, map[string][]int]
++	h := kind[[][]int, [2]int]
++	k := Row{}.kind[[]int]
++	mut counts := map[[2]int]int{}
++	counts[[2]int{}] = 1
++	println(f() + g() + h() + k())
++	println(kind[[]string, bool]())
++}
+diff --git a/vlib/v/parser/array_init_positional_test.v b/vlib/v/parser/array_init_positional_test.v
+index c50ab47d91d74d4f3eb8b0faaf705b223ac51aab..9c9a99ba4b8209b9b8e85613661d3ee704bf1098 100644
+--- a/vlib/v/parser/array_init_positional_test.v
++++ b/vlib/v/parser/array_init_positional_test.v
+@@ -57,3 +57,23 @@ fn test_array_initializer_named_fields_and_square_bracket_elements_remain_valid(
+ 	assert p.diagnostics.len == 0, p.diagnostics.str()
+ 	assert a.nodes.filter(it.kind in [.array_init, .array_literal]).len == expressions.len
+ }
++
++fn test_array_type_in_the_brackets_of_a_generic_value_is_a_type() {
++	declarations := 'struct Row {}\nfn (r Row) kind[A]() string { return A.name }\nfn kind[A, B]() string { return A.name }\n'
++	warnings := {
++		'kind[[]int, string]':          0
++		'kind[string, [][]int]':        0
++		'kind[[2]int, map[string]int]': 0
++		'row.kind[[]int]':              0
++		'counts[[2]int]':               1
++		'[]int':                        1
++	}
++	for expression, count in warnings {
++		source := declarations +
++			'fn main() {\n\trow := Row{}\n\tcounts := map[[2]int]int{}\n\tx := ${expression}\n}\n'
++		mut p := Parser.new(pref.new_preferences())
++		p.parse_text('generic_value.v', source)
++		assert p.diagnostics.len == count, '${expression}\n${p.diagnostics}'
++		assert p.diagnostics.all(it.severity == 'warning:' && it.message.starts_with('use '))
++	}
++}
+diff --git a/vlib/v/parser/parser.v b/vlib/v/parser/parser.v
+index 5e80618ce75b3006bfdf8b1af1a8a1458fe18f35..6c6584021bfdea11f3302bfb71af033d95059073 100644
+--- a/vlib/v/parser/parser.v
++++ b/vlib/v/parser/parser.v
+@@ -15773,7 +15773,11 @@ fn (mut p Parser) index_expr(lhs flat.NodeId) flat.NodeId {
+ 		if p.a.nodes[int(first)].kind == .range {
+ 			return p.index_range_expr(lhs, first, gated_op)
+ 		}
+-		type_arg := if p.tok == .lpar { p.generic_call_type_arg_id(first) } else { first }
++		type_arg := if p.tok == .lpar {
++			p.generic_call_type_arg_id(first)
++		} else {
++			p.generic_value_type_arg_id(lhs, first)
++		}
+ 		istart := p.add_children2(lhs, type_arg)
+ 		return p.add_node_from(flat.Node{
+ 			kind:           .index
+@@ -15799,6 +15803,10 @@ fn (mut p Parser) index_expr(lhs flat.NodeId) flat.NodeId {
+ 				ids[i] = p.generic_call_type_arg_id(ids[i])
+ 			}
+ 		}
++	} else {
++		for i in 1 .. ids.len {
++			ids[i] = p.generic_value_type_arg_id(lhs, ids[i])
++		}
+ 	}
+ 	istart := p.add_children(ids)
+ 	return p.add_node_from(flat.Node{
+@@ -15945,6 +15953,28 @@ fn (mut p Parser) generic_call_type_arg_id(id flat.NodeId) flat.NodeId {
+ 	})
+ }
+ 
++// generic_value_type_arg_id returns the part `id` of the brackets after `lhs` when no call
++// follows. An array or a map type without `{}`, as in `f[[]int]`, is a type argument of the
++// function or method that `lhs` names, and not a value that lacks its `{}`. A local variable
++// names neither.
++fn (mut p Parser) generic_value_type_arg_id(lhs flat.NodeId, id flat.NodeId) flat.NodeId {
++	node := p.a.node(id)
++	if node.kind !in [.array_init, .map_init] || !node.pos.is_valid()
++		|| node.pos.end > p.s.src.len || p.s.src[node.pos.end - 1] == `}` {
++		return id
++	}
++	lhs_node := p.a.node(lhs)
++	if lhs_node.kind !in [.ident, .selector]
++		|| (lhs_node.kind == .ident && p.is_local_binding(lhs_node.value)) {
++		return id
++	}
++	if p.prefs.is_fmt {
++		return p.generic_call_type_arg_id(id)
++	}
++	p.discard_generic_type_array_init_warnings(node.pos)
++	return id
++}
++
+ fn (mut p Parser) discard_generic_type_array_init_warnings(pos token.Pos) {
+ 	if !pos.is_valid() {
+ 		return
+diff --git a/vlib/v/tests/generics/generic_fn_value_scan_gate_test.v b/vlib/v/tests/generics/generic_fn_value_scan_gate_test.v
+index 16605bb031649c9a3a541a8bc7ce87c6fc97c927..90a917b9a7185a6951c23a368158e9d81b44c9ae 100644
+--- a/vlib/v/tests/generics/generic_fn_value_scan_gate_test.v
++++ b/vlib/v/tests/generics/generic_fn_value_scan_gate_test.v
+@@ -19,3 +19,46 @@ fn test_array_indices_and_generic_values_can_share_the_scan() {
+ 	assert callback(values[1]) == 22
+ 	assert values[0] == 11
+ }
++
++fn names_of[A, B]() string {
++	return '${A.name} ${B.name}'
++}
++
++fn name_of[A]() string {
++	return A.name
++}
++
++fn call_it(f fn () string) string {
++	return f()
++}
++
++fn test_generic_values_of_array_and_map_types() {
++	array := name_of[[]int]
++	assert array() == '[]int'
++	first := names_of[[]int, string]
++	assert first() == '[]int string'
++	second := names_of[string, [][]f64]
++	assert second() == 'string [][]f64'
++	table := names_of[map[string]int, map[string][]int]
++	assert table() == 'map[string]int map[string][]int'
++	fixed := names_of[[2]int, []string]
++	assert fixed() == '[2]int []string'
++	assert call_it(name_of[[]string]) == '[]string'
++	assert call_it(name_of[map[int]bool]) == 'map[int]bool'
++}
++
++fn test_generic_values_of_array_and_map_types_from_a_module() {
++	list := renamed.original[[]int]
++	assert list([3, 4]) == [3, 4]
++	table := original[map[string]int]
++	assert table({
++		'a': 5
++	})['a'] == 5
++}
++
++fn test_a_map_with_array_keys_is_still_indexed_by_a_value() {
++	mut counts := map[[2]int]int{}
++	counts[[2]int{}] = 7
++	assert counts[[2]int{}] == 7
++	assert counts[[0, 0]!] == 7
++}
+diff --git a/vlib/v/transform/transform.v b/vlib/v/transform/transform.v
+index f2536fff8d4d71e8fe44d39617ccbd64452ee718..e215430a7fa3bad4f527e93cb776f37c1522d211 100644
+--- a/vlib/v/transform/transform.v
++++ b/vlib/v/transform/transform.v
+@@ -25706,6 +25706,7 @@ fn (mut t Transformer) transform_index_expr(id NodeId, node Node) NodeId {
+ 			}
+ 		}
+ 	}
++	if t.index_is_generic_fn_value_of_container_type(id, node) { return id }
+ 	if !isnil(t.tc) && t.tc.autofree_mode {
+ 		if value := t.lower_autofree_temporary_projection(id) { return value }
+ 	}
+@@ -25732,6 +25733,35 @@ fn (mut t Transformer) transform_index_expr(id NodeId, node Node) NodeId {
+ 	return value
+ }
+ 
++// index_is_generic_fn_value_of_container_type reports whether the index `node` names a
++// generic function with an array or a map type among its type arguments, `f[[]int]`. These
++// types have the nodes of empty values: monomorphization, which replaces the index, would
++// not find them after they are lowered.
++fn (t &Transformer) index_is_generic_fn_value_of_container_type(id NodeId, node Node) bool {
++	if isnil(t.tc) || !t.index_has_container_type(node) { return false }
++	base_id := t.first_child(node)
++	base := t.node_value(base_id)
++	if typ := t.tc.expr_type(id) {
++		if typ !is types.FnType { return false }
++	} else if base.kind == .ident && t.raw_var_type(base.value_text()) != 0 {
++		return false
++	}
++	return t.generic_call_type_args(node).len > 0
++		&& t.explicit_generic_fn_value_decl_candidates(id, base_id, base, t.cur_module).any(it in t.tc.fn_generic_params)
++}
++
++// index_has_container_type reports whether the brackets of the index `node` contain an array
++// or a map type, also as a type argument: `f[Box[[]int]]`.
++fn (t &Transformer) index_has_container_type(node Node) bool {
++	if node.value == 'range' { return false }
++	for i in 1 .. node.children_count {
++		part := t.child_value(node, i)
++		if part.kind in [.array_init, .map_init] && part.children_count == 0 { return true }
++		if part.kind == .index && t.index_has_container_type(part) { return true }
++	}
++	return false
++}
++
+ fn (mut t Transformer) transform_index_storage(id NodeId, node Node) NodeId {
+ 	if lowered := t.try_lower_map_index_expr(id, node) { return lowered }
+ 	if lowered := t.lower_gated_scalar_index(node) {

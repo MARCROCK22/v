@@ -1,0 +1,10 @@
+BASE_SHA=8b5595c7eeecc1e94fedbda81ae32bc64e9a4a28
+BASE_RUN_CFG=52624607664
+OSES='ubuntu-24.04'
+FLAGS='default|-cc gcc|-no-parallel'
+NEW_PROD=0
+PROBE_JOBS=6
+NEAR='vlib/v/flat vlib/v/types vlib/v/transform vlib/v/tests/concurrency vlib/v/tests/generics vlib/v/compiler_tests/spawn_args_test.v vlib/v/compiler_tests/generic_chan_thread_param_main_type_codegen_test.v vlib/sync'
+CDIFF='vlib/v/tests/concurrency vlib/v/tests/generics vlib/sync vlib/v/tests/fns vlib/pool'
+
+NEW_PROD=0
