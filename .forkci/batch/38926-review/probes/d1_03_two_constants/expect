@@ -1,0 +1,2 @@
+main.v:5:2: error: cannot modify constant `config.counter`
+main.v:6:2: error: cannot modify constant `app_config.counter`

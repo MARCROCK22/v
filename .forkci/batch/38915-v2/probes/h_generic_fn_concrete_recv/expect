@@ -1,0 +1,4 @@
+string,Id string,f64 string,Id,f64 string,f64,Id f64,Id f64,bool string,Id f64,Id
+string,Id string,string string,Id,string string,string,Id string,Id string,bool string,Id string,Id
+string,Id string,[]int string,Id,[]int string,[]int,Id []int,Id []int,bool string,Id []int,Id
+a:bool,int:bool,Id b:bool,string:bool,Id c:bool,Id:bool,Id

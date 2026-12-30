@@ -1,0 +1,1 @@
+"$V" $F -o p . >log 2>&1; grep -oE "unknown function|unknown ident" log | head -1

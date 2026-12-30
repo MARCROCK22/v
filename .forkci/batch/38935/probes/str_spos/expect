@@ -1,0 +1,16 @@
+SPos arr same=true [spos] / [spos]
+[spos]
+[spos]
+SPos map same=true {'k': spos} / {'k': spos}
+{'k': spos}
+{'k': spos}
+SPos opt same=true Option(spos) / Option(spos)
+Option(spos)
+Option(spos)
+SPos fix same=true [spos] / [spos]
+[spos]
+[spos]
+SPos arr2 same=true [[spos]] / [[spos]]
+[[spos]]
+[[spos]]
+SPos gen same=true [spos] / [spos]

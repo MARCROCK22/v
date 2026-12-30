@@ -1,0 +1,16 @@
+SText arr same=true ['stext'] / ['stext']
+['stext']
+['stext']
+SText map same=true {'k': 'stext'} / {'k': 'stext'}
+{'k': 'stext'}
+{'k': 'stext'}
+SText opt same=true Option(stext) / Option(stext)
+Option(stext)
+Option(stext)
+SText fix same=true ['stext'] / ['stext']
+['stext']
+['stext']
+SText arr2 same=true [['stext']] / [['stext']]
+[['stext']]
+[['stext']]
+SText gen same=true ['stext'] / ['stext']

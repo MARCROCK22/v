@@ -1,0 +1,16 @@
+SPair arr same=true [spair] / [spair]
+[spair]
+[spair]
+SPair map same=true {'k': spair} / {'k': spair}
+{'k': spair}
+{'k': spair}
+SPair opt same=true Option(spair) / Option(spair)
+Option(spair)
+Option(spair)
+SPair fix same=true [spair] / [spair]
+[spair]
+[spair]
+SPair arr2 same=true [[spair]] / [[spair]]
+[[spair]]
+[[spair]]
+SPair gen same=true [spair] / [spair]

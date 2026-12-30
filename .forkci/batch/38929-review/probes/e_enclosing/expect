@@ -1,0 +1,9 @@
+string,int
+f64,int
+int,string
+int,f64
+int,string
+string,string
+bool,bool
+[]string,map[string]string
+[]int,map[string]int

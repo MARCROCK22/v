@@ -1,0 +1,331 @@
+diff --git a/vlib/v/gen/c/fn.v b/vlib/v/gen/c/fn.v
+index 8dd34187e4..4c1d720ac2 100644
+--- a/vlib/v/gen/c/fn.v
++++ b/vlib/v/gen/c/fn.v
+@@ -15610,7 +15610,7 @@ fn (mut g FlatGen) precompute_non_generic_fn_index() {
+ 				cur_module = node.value
+ 			}
+ 			.fn_decl {
+-				if node.generic_params().len == 0 && !flat.source_type_query(node.typ).has(.generic_word) {
++				if node.generic_params().len == 0 {
+ 					g.non_generic_fn_names_by_module['${cur_module}\x01${node.value}'] = true
+ 				}
+ 			}
+diff --git a/vlib/v/gen/c/struct.v b/vlib/v/gen/c/struct.v
+index 8fb5e8d193..682b60f839 100644
+--- a/vlib/v/gen/c/struct.v
++++ b/vlib/v/gen/c/struct.v
+@@ -4046,7 +4046,7 @@ fn (mut g FlatGen) collect_shared_type_names() {
+ 	old_module := g.tc.cur_module
+ 	for _, info in g.struct_decl_infos {
+ 		g.tc.cur_module = info.module
+-		if info.node.generic_params().len > 0 || flat.source_type_query(info.node.typ).has(.generic_word) {
++		if info.node.generic_params().len > 0 || struct_decl_is_generic(info.node) {
+ 			g.collect_generic_shared_type_names(info)
+ 			continue
+ 		}
+@@ -8535,15 +8535,21 @@ fn (g &FlatGen) struct_decl_pack_for_name(type_name_id u32) string {
+ fn (g &FlatGen) is_generic_struct(name string) bool {
+ 	name_id := flat.source_type_id(name)
+ 	if info := g.struct_decl_infos[name_id] {
+-		return flat.source_type_id('generic') in flat.source_type_syntax(info.node.typ).plain_comma_parts()
++		return struct_decl_is_generic(info.node)
+ 	}
+ 	short_name_id := flat.source_type_syntax(name_id).unqualified()
+ 	if info := g.struct_decl_short_infos[short_name_id] {
+-		return info.full_name == name_id && flat.source_type_id('generic') in flat.source_type_syntax(info.node.typ).plain_comma_parts()
++		return info.full_name == name_id && struct_decl_is_generic(info.node)
+ 	}
+ 	return false
+ }
+ 
++// struct_decl_is_generic reads the flag that the parser sets. The word can also be a part of
++// another flag, as in `implements=generics.Counter`.
++fn struct_decl_is_generic(node flat.Node) bool {
++	return flat.source_type_generic in flat.source_type_syntax(node.typ).plain_comma_parts()
++}
++
+ fn (mut g FlatGen) soa_companion_decls() {
+ 	mut names := g.tc.soa_structs.keys()
+ 	names.sort_with_compare(compare_reflection_source_type_ids)
+diff --git a/vlib/v/markused/markused.v b/vlib/v/markused/markused.v
+index 02ce19ac08..8104007099 100644
+--- a/vlib/v/markused/markused.v
++++ b/vlib/v/markused/markused.v
+@@ -469,7 +469,7 @@ fn build_markused_decl_scan(a &flat.FlatAst, tc &types.TypeChecker) MarkusedDecl
+ 				result.body_in_cached_header << fn_decl_file.ends_with('.vh')
+ 			}
+ 			has_dot := node.value.index_u8(`.`) >= 0
+-			can_suffix_match := !markused_fn_decl_is_generic_template(node, a)
++			can_suffix_match := !markused_fn_decl_is_generic_template(node)
+ 			if trace_markused {
+ 				result.fn_count++
+ 				if has_dot {
+@@ -1179,7 +1179,7 @@ fn mark_used_with_test_files(a &flat.FlatAst, tc &types.TypeChecker, test_files
+ 	if all_functions {
+ 		for index, node_idx in body_ids {
+ 			node := a.nodes[node_idx]
+-			if node.kind != .fn_decl || markused_fn_decl_is_generic_template(node, a) {
++			if node.kind != .fn_decl || markused_fn_decl_is_generic_template(node) {
+ 				continue
+ 			}
+ 			enqueue(qualify_fn(body_modules[index], node.value), mut used, mut queue)
+@@ -2286,18 +2286,8 @@ fn add_candidate_suffix(mut suffixes map[string]bool, name string) {
+ 	suffixes[name.all_after_last('.')] = true
+ }
+ 
+-fn markused_fn_decl_is_generic_template(node flat.Node, a &flat.FlatAst) bool {
+-	if node.generic_params().len > 0 || node.value.contains('[')
+-		|| flat.source_type_query(node.typ).has(.generic_word) {
+-		return true
+-	}
+-	for i in 0 .. node.children_count {
+-		child := a.child_node(&node, i)
+-		if child.kind == .param && flat.source_type_query(child.typ).has(.generic_word) {
+-			return true
+-		}
+-	}
+-	return false
++fn markused_fn_decl_is_generic_template(node flat.Node) bool {
++	return node.generic_params().len > 0 || node.value.contains('[')
+ }
+ 
+ // add_fn_decl_info registers `info` under the key `name`. Every key gets a dense
+@@ -2343,7 +2333,7 @@ fn fn_decl_infos_for_generic_specialization_name(name string, fn_decl_lists map[
+ 		mut generic_infos := []FnDeclInfo{}
+ 		for info in infos {
+ 			node := a.node(info.node_id)
+-			if markused_fn_decl_is_generic_template(node, a) {
++			if markused_fn_decl_is_generic_template(node) {
+ 				generic_infos << info
+ 			}
+ 		}
+@@ -3147,7 +3137,7 @@ fn build_prepared_markused_declarations(a &flat.FlatAst, tc &types.TypeChecker)
+ 		result.body_modules << fn_decl_module
+ 		result.body_import_contexts << fn_decl_import_context
+ 		has_dot := node.value.index_u8(`.`) >= 0
+-		can_suffix_match := !markused_fn_decl_is_generic_template(node, a)
++		can_suffix_match := !markused_fn_decl_is_generic_template(node)
+ 		info := FnDeclInfo{
+ 			node_id:           flat.NodeId(node_idx)
+ 			module:            fn_decl_module
+diff --git a/vlib/v/tests/c_structs/c_struct_named_like_marker.h b/vlib/v/tests/c_structs/c_struct_named_like_marker.h
+new file mode 100644
+index 0000000000..13ea420b72
+--- /dev/null
++++ b/vlib/v/tests/c_structs/c_struct_named_like_marker.h
+@@ -0,0 +1,7 @@
++struct generic {
++	int n;
++};
++
++struct unknown {
++	int n;
++};
+diff --git a/vlib/v/tests/c_structs/c_struct_named_like_marker_test.c.v b/vlib/v/tests/c_structs/c_struct_named_like_marker_test.c.v
+new file mode 100644
+index 0000000000..f43112739f
+--- /dev/null
++++ b/vlib/v/tests/c_structs/c_struct_named_like_marker_test.c.v
+@@ -0,0 +1,37 @@
++#include "@VMODROOT/c_struct_named_like_marker.h"
++
++// The compiler uses the words `generic` and `unknown` for types that are still open.
++struct C.generic {
++	n int
++}
++
++struct C.unknown {
++	n int
++}
++
++struct Box[T] {
++	v T
++}
++
++fn id[T](x T) T {
++	return x
++}
++
++fn last[T](xs []T) T {
++	return xs[xs.len - 1]
++}
++
++fn test_c_struct_as_type_argument() {
++	a := C.generic{
++		n: 3
++	}
++	assert id(a).n == 3
++	assert Box[C.generic]{a}.v.n == 3
++	assert last([a, C.generic{
++		n: 4
++	}]).n == 4
++	b := C.unknown{
++		n: 5
++	}
++	assert id(b).n == 5
++}
+diff --git a/vlib/v/tests/module_named_generics/autofree_test.v b/vlib/v/tests/module_named_generics/autofree_test.v
+new file mode 100644
+index 0000000000..3de5af2870
+--- /dev/null
++++ b/vlib/v/tests/module_named_generics/autofree_test.v
+@@ -0,0 +1,14 @@
++// vtest vflags: -autofree
++module main
++
++import generics
++import user
++
++fn id[T](x T) T {
++	return x
++}
++
++fn test_module_fn_named_like_a_generic_fn_of_main() {
++	assert id(generics.Item{1}).n == 1
++	assert user.run(5) == 205
++}
+diff --git a/vlib/v/tests/module_named_generics/generics/generics.v b/vlib/v/tests/module_named_generics/generics/generics.v
+new file mode 100644
+index 0000000000..19ca73ec55
+--- /dev/null
++++ b/vlib/v/tests/module_named_generics/generics/generics.v
+@@ -0,0 +1,10 @@
++module generics
++
++pub struct Item {
++pub:
++	n int
++}
++
++pub interface Counter {
++	count() int
++}
+diff --git a/vlib/v/tests/module_named_generics/main_test.v b/vlib/v/tests/module_named_generics/main_test.v
+new file mode 100644
+index 0000000000..d5b38814f9
+--- /dev/null
++++ b/vlib/v/tests/module_named_generics/main_test.v
+@@ -0,0 +1,27 @@
++module main
++
++import generics
++
++struct Inner {
++mut:
++	n int
++}
++
++// The name of the interface is a part of the flags of the struct, next to the one for generic structs.
++struct Holder implements generics.Counter {
++	inner shared Inner
++}
++
++fn (h Holder) count() int {
++	return rlock h.inner {
++		h.inner.n
++	}
++}
++
++fn test_shared_field_of_a_struct_that_implements_an_interface_of_the_module() {
++	h := Holder{}
++	lock h.inner {
++		h.inner.n = 4
++	}
++	assert generics.Counter(h).count() == 4
++}
+diff --git a/vlib/v/tests/module_named_generics/user/user.v b/vlib/v/tests/module_named_generics/user/user.v
+new file mode 100644
+index 0000000000..5fe67eca8e
+--- /dev/null
++++ b/vlib/v/tests/module_named_generics/user/user.v
+@@ -0,0 +1,12 @@
++module user
++
++import generics
++
++// The main module of the test has a generic function with the same name.
++fn id(x generics.Item) generics.Item {
++	return generics.Item{x.n + 100}
++}
++
++pub fn run(n int) int {
++	return id(id(generics.Item{n})).n
++}
+diff --git a/vlib/v/tests/module_named_generics/v.mod b/vlib/v/tests/module_named_generics/v.mod
+new file mode 100644
+index 0000000000..2205805afc
+--- /dev/null
++++ b/vlib/v/tests/module_named_generics/v.mod
+@@ -0,0 +1,3 @@
++Module {
++	name: 'module_named_generics'
++}
+diff --git a/vlib/v/tests/structs/struct_named_like_marker_test.v b/vlib/v/tests/structs/struct_named_like_marker_test.v
+new file mode 100644
+index 0000000000..d6b7e003d1
+--- /dev/null
++++ b/vlib/v/tests/structs/struct_named_like_marker_test.v
+@@ -0,0 +1,24 @@
++@[generated]
++module main
++
++// `generic` is also the word that the compiler uses for a type that is still open. Generated code
++// can declare a type with a lowercase name.
++struct generic {
++	n int
++}
++
++fn make(n int) generic {
++	return generic{
++		n: n
++	}
++}
++
++fn id[T](x T) T {
++	return x
++}
++
++fn test_struct_named_like_the_marker_of_an_open_type() {
++	assert make(1).n == 1
++	assert id(2) == 2
++	assert '${make(3)}' == 'generic{\n    n: 3\n}'
++}
+diff --git a/vlib/v/transform/monomorphize.v b/vlib/v/transform/monomorphize.v
+index f745a6e6d8..a2a07319d4 100644
+--- a/vlib/v/transform/monomorphize.v
++++ b/vlib/v/transform/monomorphize.v
+@@ -13868,7 +13868,9 @@ fn (mut t Transformer) type_text_has_generic_placeholder(typ_id u32, module_name
+ 		typ_id
+ 	}
+ 	if clean_id == 0 { return false }
+-	if clean_id == flat.source_type_generic { return true }
++	if clean_id == flat.source_type_generic {
++		return !t.concrete_type_name_known_id(clean_id, module_name)
++	}
+ 	shape := if clean_id == typ_id { input_shape } else { source_type_shape(clean_id) }
+ 	syntax := source_type_syntax(clean_id)
+ 	// A wrapper's genericity comes from the types it wraps: `[]main.T` is concrete
+@@ -16310,7 +16312,8 @@ fn (t &Transformer) generic_arg_is_unresolved_uncached(arg_id u32) bool {
+ 	syntax := source_type_syntax(clean_id)
+ 	if syntax.unqualified() in [flat.source_type_unknown, flat.source_type_void,
+ 		flat.source_type_generic, generic_anonymous_struct_type_id, transform_source_type_union] {
+-		return true
++		// A declared type can have one of these names, like `C.generic`.
++		return !t.is_known_concrete_type_name_id(clean_id)
+ 	}
+ 	if syntax.tuple_like() {
+ 		// Tuple checks use the function-parameter splitter, which skips empty parts.
+diff --git a/vlib/v/transform/transform.v b/vlib/v/transform/transform.v
+index f2536fff8d..e70c00b755 100644
+--- a/vlib/v/transform/transform.v
++++ b/vlib/v/transform/transform.v
+@@ -26357,7 +26357,7 @@ fn (t &Transformer) generic_struct_params_for_stringify(base_id u32) []string {
+ fn (t &Transformer) stringify_type_has_generic_placeholder(typ_id u32) bool {
+ 	clean_id := transform_trimmed_type_id(typ_id)
+ 	if clean_id == 0 { return false }
+-	if clean_id == source_type_id('generic') { return true }
++	if clean_id == source_type_id('generic') { return !t.is_known_concrete_type_name_id(clean_id) }
+ 	if flat.source_type_query(clean_id).has(.generic_fn_name) {
+ 		return !t.is_known_concrete_type_name_id(clean_id)
+ 	}

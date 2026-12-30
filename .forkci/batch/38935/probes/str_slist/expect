@@ -1,0 +1,16 @@
+SList arr same=true [slist] / [slist]
+[slist]
+[slist]
+SList map same=true {'k': slist} / {'k': slist}
+{'k': slist}
+{'k': slist}
+SList opt same=true Option(slist) / Option(slist)
+Option(slist)
+Option(slist)
+SList fix same=true [slist] / [slist]
+[slist]
+[slist]
+SList arr2 same=true [[slist]] / [[slist]]
+[[slist]]
+[[slist]]
+SList gen same=true [slist] / [slist]

@@ -1,0 +1,4 @@
+value map[string]int
+n int
+value [3]int
+n int

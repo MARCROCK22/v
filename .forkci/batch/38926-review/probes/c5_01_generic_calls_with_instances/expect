@@ -1,0 +1,7 @@
+['value map[string]int', 'n int']
+['value [3]int', 'n int']
+['value []int', 'n int']
+2
+Box[map[string]int]
+Box[[3]int]
+16

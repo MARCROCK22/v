@@ -1,0 +1,1 @@
+"$V" $F run . && cp two.txt main.v && "$V" $F run . && cp three.txt main.v && "$V" $F run . && "$V" $F run .

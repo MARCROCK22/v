@@ -1,0 +1,1212 @@
+diff --git a/vlib/v/gen/c/interface.v b/vlib/v/gen/c/interface.v
+index e56f7f5f50..c82d71be9d 100644
+--- a/vlib/v/gen/c/interface.v
++++ b/vlib/v/gen/c/interface.v
+@@ -824,6 +824,14 @@ fn (g &FlatGen) iface_type_id_for_pattern(iface_id u32, pattern_id u32) int {
+ 	if id != 0 {
+ 		return id
+ 	}
++	// The dispatch table spells a main type argument bare, as for a boxed value.
++	unlocked_id := flat.source_type_syntax(pattern_key_id).main_unlocked()
++	if unlocked_id != pattern_key_id {
++		uid := g.iface_type_id(iface_id, unlocked_id)
++		if uid != 0 {
++			return uid
++		}
++	}
+ 	qpattern_id := g.tc.qualify_type_name(pattern_key_id)
+ 	if qpattern_id != pattern_key_id {
+ 		qid := g.iface_type_id(iface_id, qpattern_id)
+diff --git a/vlib/v/gen/c/stmt.v b/vlib/v/gen/c/stmt.v
+index 468666ecea..a02f46519e 100644
+--- a/vlib/v/gen/c/stmt.v
++++ b/vlib/v/gen/c/stmt.v
+@@ -10416,10 +10416,11 @@ fn (g &FlatGen) checker_struct_field_type(type_name_id u32, field_name string) ?
+ }
+ 
+ fn (g &FlatGen) checker_owner_field_type(owner_id u32, field_name string) ?types.Type {
+-	raw_source_id := g.tc.struct_field_type_name(owner_id, field_name) or { return none }
+-	typ := g.tc.parse_type(raw_source_id)
++	// The registered type is semantic. Parsing its text again would read the bare name
++	// of a main type in the current module, which can declare a type of the same name.
++	typ := g.tc.struct_field_type(owner_id, field_name) or { return none }
+ 	if typ !is types.Unknown && typ !is types.Void {
+-		return *typ
++		return typ
+ 	}
+ 	return none
+ }
+diff --git a/vlib/v/tests/generic_box_of_main_type_named_like_lib_type/generic_box_of_main_type_named_like_lib_type_test.v b/vlib/v/tests/generic_box_of_main_type_named_like_lib_type/generic_box_of_main_type_named_like_lib_type_test.v
+index 0c1db7d835..5cd8eb72de 100644
+--- a/vlib/v/tests/generic_box_of_main_type_named_like_lib_type/generic_box_of_main_type_named_like_lib_type_test.v
++++ b/vlib/v/tests/generic_box_of_main_type_named_like_lib_type/generic_box_of_main_type_named_like_lib_type_test.v
+@@ -1,4 +1,5 @@
+ import lib
++import other
+ 
+ // https://github.com/vlang/v/issues/34962
+ // The boxed generic instance is `lib.Bound[main.Ban]`, while the interface
+@@ -6,8 +7,124 @@ import lib
+ // interface literal must still be found, or the first interface call panics.
+ struct Ban {}
+ 
++struct Kick {
++	n int
++}
++
++struct Free {
++	n int
++}
++
++// An alias named like one of lib.
++type Label = int
++
++struct Under {
++	n int
++}
++
++// An alias named like a struct of lib.
++type Badge = Under
++
+ fn test_generic_box_of_main_type_named_like_lib_type() {
+ 	mut r := lib.Registry{}
+ 	r.add(Ban{})
+ 	assert r.all[0].invoke() == 'invoked'
+ }
++
++const bound = 'true false invoked match'
++
++// https://github.com/vlang/v/issues/36118
++// `Bound[T]` in a type test has to name the same instance as the box.
++fn test_type_tests_of_a_fresh_box() {
++	assert lib.tests(Free{}) == bound
++	assert lib.tests(Ban{}) == bound
++	assert lib.tests(Kick{}) == bound
++	assert lib.tests(lib.Ban{}) == bound
++	assert lib.tests(other.Ban{}) == bound
++	assert lib.tests(Label(1)) == bound
++}
++
++fn test_type_tests_with_a_composed_argument() {
++	assert lib.tests([Kick{}]) == bound
++	assert lib.tests(?Kick(Kick{})) == bound
++	assert lib.tests(&Kick{}) == bound
++	assert lib.tests({
++		'a': Kick{}
++	}) == bound
++}
++
++fn test_type_tests_tell_homonyms_apart() {
++	main_ban := lib.wrap(Ban{})
++	assert lib.is_bound[Ban](main_ban)
++	assert !lib.is_bound[lib.Ban](main_ban)
++	assert !lib.is_bound[other.Ban](main_ban)
++	assert !lib.is_bound[Kick](main_ban)
++	lib_ban := lib.wrap(lib.Ban{})
++	assert !lib.is_bound[Ban](lib_ban)
++	assert lib.is_bound[lib.Ban](lib_ban)
++	assert !lib.is_bound[other.Ban](lib_ban)
++	other_ban := lib.wrap(other.Ban{})
++	assert !lib.is_bound[Ban](other_ban)
++	assert !lib.is_bound[lib.Ban](other_ban)
++	assert lib.is_bound[other.Ban](other_ban)
++}
++
++fn test_as_cast_and_smartcast_keep_the_main_type() {
++	assert lib.unwrap[Kick](lib.wrap(Kick{ n: 3 })).n == 3
++	assert lib.unwrap[lib.Kick](lib.wrap(lib.Kick{ reason: 'r' })).reason == 'r'
++	assert lib.unwrap[Label](lib.wrap(Label(7))) == 7
++	assert lib.through_any(Kick{ n: 4 }).n == 4
++	assert lib.cast_any(Kick{ n: 5 }).n == 5
++	assert lib.cast_any(lib.Kick{ reason: 's' }).reason == 's'
++}
++
++// The name written in `lib` is the type of `lib`, also when main names its own instance.
++fn test_type_named_in_the_module_is_its_own() {
++	main_ban := lib.Invoker(lib.Bound[Ban]{})
++	lib_ban := lib.wrap(lib.Ban{ reason: 'spam' })
++	assert main_ban is lib.Bound[Ban]
++	assert main_ban !is lib.Bound[lib.Ban]
++	assert !lib.has_lib_ban(main_ban)
++	assert lib.has_lib_ban(lib_ban)
++	assert !lib.generic_has_lib_ban(main_ban, Ban{})
++	assert lib.generic_has_lib_ban(lib_ban, Ban{})
++	assert lib.match_lib_ban(main_ban) == 'other'
++	assert lib.match_lib_ban(lib_ban) == 'spam'
++}
++
++fn test_match_arm_gives_the_payload() {
++	assert lib.payload[Free](lib.wrap(Free{ n: 1 })).n == 1
++	assert lib.payload[Kick](lib.wrap(Kick{ n: 2 })).n == 2
++	assert lib.payload[lib.Kick](lib.wrap(lib.Kick{ reason: 'r' })).reason == 'r'
++	assert lib.payload[other.Ban](lib.wrap(other.Ban{ id: 3 })).id == 3
++	assert lib.payload[Label](lib.wrap(Label(4))) == 4
++	assert lib.payload[Badge](lib.wrap(Badge(Under{ n: 5 }))).n == 5
++	list := lib.payload[[]Kick](lib.wrap([Kick{ n: 6 }]))
++	assert list[0].n == 6
++	table := lib.payload[map[string]Kick](lib.wrap({
++		'a': Kick{
++			n: 7
++		}
++	}))
++	assert table['a'].n == 7
++}
++
++fn test_match_arm_with_a_box_of_another_module() {
++	assert other.box_payload[Kick](lib.wrap(Kick{ n: 2 })).n == 2
++	list := other.box_payload[[]Kick](lib.wrap([Kick{ n: 3 }]))
++	assert list[0].n == 3
++	assert other.box_payload[other.Ban](lib.wrap(other.Ban{ id: 4 })).id == 4
++	assert other.box_payload[lib.Ban](lib.wrap(lib.Ban{ reason: 'r' })).reason == 'r'
++	assert other.is_box[Ban](lib.wrap(Ban{}))
++	assert !other.is_box[other.Ban](lib.wrap(Ban{}))
++	assert !other.is_box[lib.Ban](lib.wrap(Ban{}))
++}
++
++// The dispatch tables spell a main alias bare as well.
++fn test_type_test_of_a_boxed_main_alias() {
++	assert lib.any_tests(Badge(Under{})) == 'true false'
++	assert lib.any_tests(Under{}) == 'true false'
++	assert lib.any_tests(Kick{}) == 'true false'
++	assert lib.any_tests(Label(1)) == 'true false'
++	assert lib.any_tests(lib.Badge{}) == 'true true'
++}
+diff --git a/vlib/v/tests/generic_box_of_main_type_named_like_lib_type/lib/lib.v b/vlib/v/tests/generic_box_of_main_type_named_like_lib_type/lib/lib.v
+index ad1c1ca04a..f2e96cedd0 100644
+--- a/vlib/v/tests/generic_box_of_main_type_named_like_lib_type/lib/lib.v
++++ b/vlib/v/tests/generic_box_of_main_type_named_like_lib_type/lib/lib.v
+@@ -5,10 +5,24 @@ pub:
+ 	reason string
+ }
+ 
++pub struct Kick {
++pub:
++	reason string
++}
++
++pub type Label = Ban
++
++pub struct Badge {
++pub:
++	reason string
++}
++
+ pub interface Invoker {
+ 	invoke() string
+ }
+ 
++pub interface Any {}
++
+ pub struct Bound[T] {
+ pub:
+ 	proto T
+@@ -28,3 +42,72 @@ pub fn (mut r Registry) add[T](proto T) {
+ 		proto: proto
+ 	})
+ }
++
++pub fn wrap[T](proto T) Invoker {
++	return Bound[T]{
++		proto: proto
++	}
++}
++
++pub fn is_bound[T](i Invoker) bool {
++	return i is Bound[T]
++}
++
++// tests returns how `is`, `!is`, a smartcast and `match` see a fresh box.
++pub fn tests[T](proto T) string {
++	i := Invoker(Bound[T]{
++		proto: proto
++	})
++	smartcast := if i is Bound[T] { i.invoke() } else { 'not bound' }
++	matched := match i {
++		Bound[T] { 'match' }
++		else { 'no match' }
++	}
++	return '${i is Bound[T]} ${i !is Bound[T]} ${smartcast} ${matched}'
++}
++
++pub fn unwrap[T](i Invoker) T {
++	return (i as Bound[T]).proto
++}
++
++pub fn through_any[T](value T) T {
++	a := Any(value)
++	if a is T {
++		return *a
++	}
++	return value
++}
++
++pub fn cast_any[T](value T) T {
++	a := Any(value)
++	return a as T
++}
++
++pub fn has_lib_ban(i Invoker) bool {
++	return i is Bound[Ban]
++}
++
++pub fn generic_has_lib_ban[T](i Invoker, _ T) bool {
++	return i is Bound[Ban]
++}
++
++pub fn match_lib_ban(i Invoker) string {
++	return match i {
++		Bound[Ban] { i.proto.reason }
++		else { 'other' }
++	}
++}
++
++// payload uses the value of the box in a `match` arm.
++pub fn payload[T](i Invoker) T {
++	match i {
++		Bound[T] { return i.proto }
++		else {}
++	}
++	panic('the box has another type')
++}
++
++pub fn any_tests[T](value T) string {
++	a := Any(value)
++	return '${a is T} ${a is Badge}'
++}
+diff --git a/vlib/v/tests/generic_box_of_main_type_named_like_lib_type/other/other.v b/vlib/v/tests/generic_box_of_main_type_named_like_lib_type/other/other.v
+new file mode 100644
+index 0000000000..a259967960
+--- /dev/null
++++ b/vlib/v/tests/generic_box_of_main_type_named_like_lib_type/other/other.v
+@@ -0,0 +1,21 @@
++module other
++
++import lib
++
++pub struct Ban {
++pub:
++	id int
++}
++
++// box_payload uses the value of a box of another module in a `match` arm.
++pub fn box_payload[T](i lib.Invoker) T {
++	match i {
++		lib.Bound[T] { return i.proto }
++		else {}
++	}
++	panic('the box has another type')
++}
++
++pub fn is_box[T](i lib.Invoker) bool {
++	return i is lib.Bound[T]
++}
+diff --git a/vlib/v/tests/main_type_named_like_module_type_in_generics/main_test.v b/vlib/v/tests/main_type_named_like_module_type_in_generics/main_test.v
+index 3de7832abf..94bbe85389 100644
+--- a/vlib/v/tests/main_type_named_like_module_type_in_generics/main_test.v
++++ b/vlib/v/tests/main_type_named_like_module_type_in_generics/main_test.v
+@@ -1,4 +1,5 @@
+ import namelib
++import otherlib
+ 
+ // https://github.com/vlang/v/issues/35222
+ // A main type named like a type in an imported module must keep its identity
+@@ -35,3 +36,164 @@ fn test_generic_array_element_keeps_main_type_identity() {
+ 	}
+ 	assert namelib.nested[Json](nested).x == 3
+ }
++
++// https://github.com/vlang/v/issues/36118
++struct Ban {
++	n int
++}
++
++struct Kick {
++	n int
++}
++
++struct Crate[T] {
++	content T
++}
++
++// An alias named like one of namelib, and one of a type named like one of namelib.
++type Label = int
++type Banned = Ban
++type Trusted = string
++
++type Carried = namelib.Config[Ban] | Kick | []Ban | map[string]Ban
++type Mixed = Ban | Kick | Good | int
++type Own = namelib.Ban | int
++
++struct Good {
++	reason string
++}
++
++fn (g Good) check() string {
++	return g.reason
++}
++
++// Aliases named like a struct of namelib that has `check`.
++type Mark = Ban
++type Stamp = Good
++
++struct Marked {
++	mark Mark
++}
++
++struct Parent {
++	child  Ban
++	second Kick
++	list   []Ban
++	opt    ?Ban
++	table  map[string]Ban
++	good   Good
++	lib    namelib.Ban
++	third  otherlib.Ban
++}
++
++fn test_captured_function_of_generic_closure_keeps_main_type() {
++	mut seen := []string{}
++	mut seen_ref := &seen
++	namelib.collect([Ban{ n: 7 }], fn [mut seen_ref] (b Ban, s string) {
++		seen_ref << '${b.n} ${s}'
++	})
++	namelib.collect([Kick{ n: 8 }], fn [mut seen_ref] (k Kick, s string) {
++		seen_ref << '${k.n} ${s}'
++	})
++	namelib.collect([otherlib.Ban{ id: 9 }], fn [mut seen_ref] (b otherlib.Ban, s string) {
++		seen_ref << '${b.id} ${s}'
++	})
++	namelib.collect([namelib.Ban{ reason: 'spam' }], fn [mut seen_ref] (b namelib.Ban, s string) {
++		seen_ref << '${b.reason} ${s}'
++	})
++	assert seen == ['7 x', '8 x', '9 x', 'spam x']
++}
++
++fn test_captured_function_result_and_composed_arguments_keep_main_type() {
++	assert namelib.later(Ban{ n: 1 }, fn (b Ban) Ban {
++		return Ban{b.n + 1}
++	})().n == 2
++	assert namelib.later_composed(Ban{ n: 3 }, fn (b []Ban) int {
++		return b[0].n
++	}, fn (b ?Ban) int {
++		return if ban := b { ban.n * 10 } else { 0 }
++	}, fn (b &Ban) int {
++		return b.n * 100
++	}, fn (b map[string]Ban) int {
++		return b['a'].n * 1000
++	})() == 3333
++	assert namelib.later_own(namelib.Ban{ reason: 'own' }, fn (b namelib.Ban) string {
++		return b.reason
++	})() == 'own'
++}
++
++fn test_comptime_interface_check_keeps_main_type() {
++	parent := Parent{
++		good: Good{'fine'}
++		lib:  namelib.Ban{
++			reason: 'spam'
++		}
++	}
++	assert namelib.guards(parent) == 'child:none second:none list:none opt:none table:none good:guard:fine good:reasoned lib:guard:spam lib:reasoned lib:ban third:none'
++	assert namelib.guard_or_reason(Ban{}) == 'none'
++	assert namelib.guard_or_reason(Kick{}) == 'none'
++	assert namelib.guard_or_reason(otherlib.Ban{}) == 'none'
++	assert namelib.guard_or_reason(Label(1)) == 'none'
++	assert namelib.guard_or_reason(Banned(Ban{})) == 'none'
++	assert namelib.guard_or_reason(Crate[int]{}) == 'none'
++	assert namelib.guard_or_reason(Good{'fine'}) == 'fine'
++	assert namelib.guard_or_reason(namelib.Ban{ reason: 'spam' }) == 'spam'
++	assert namelib.guard_or_reason(namelib.Kick{ reason: 'boot' }) == 'boot'
++	assert namelib.guard_or_reason(namelib.Label(namelib.Ban{ reason: 'tag' })) == 'tag'
++	assert namelib.guard_or_reason(namelib.Crate[int]{}) == 'crate'
++}
++
++fn test_comptime_type_check_keeps_main_type() {
++	assert !namelib.is_ban(Ban{})
++	assert namelib.is_ban(namelib.Ban{})
++	assert !namelib.is_ban(otherlib.Ban{})
++	assert !namelib.is_ban_list([Ban{}])
++	assert namelib.is_ban_list([namelib.Ban{}])
++}
++
++fn test_comptime_check_of_unaliased_type_keeps_main_type() {
++	assert !namelib.unaliased_is_ban(Ban{})
++	assert !namelib.unaliased_is_ban(Banned(Ban{}))
++	assert !namelib.unaliased_is_ban(otherlib.Ban{})
++	assert namelib.unaliased_is_ban(namelib.Ban{})
++	assert namelib.unaliased_is_ban(namelib.Label(namelib.Ban{}))
++}
++
++fn test_comptime_check_of_sum_variant_keeps_main_type() {
++	assert namelib.variant_kinds(Mixed(1)) == '..guard..'
++	assert namelib.variant_kinds(Own(1)) == 'banguard..'
++}
++
++fn test_comptime_check_sees_the_type_behind_a_main_alias() {
++	assert namelib.builtin_kind(Label(1)) == 'int'
++	assert namelib.builtin_kind(Trusted('a')) == 'string'
++	assert namelib.builtin_kind(Ban{}) == 'other'
++	assert namelib.shown(Trusted('a')) == 'escaped a'
++	assert namelib.shown(namelib.Trusted('a')) == 'a'
++	assert namelib.shown('a') == 'escaped a'
++	assert !namelib.is_struct(Label(1))
++	assert !namelib.is_struct(Trusted('a'))
++	assert namelib.is_struct(Ban{})
++}
++
++fn test_comptime_interface_check_of_main_alias_named_like_a_struct() {
++	assert namelib.guard_or_reason(Mark(Ban{})) == 'none'
++	assert namelib.guard_or_reason(Stamp(Good{'fine'})) == 'fine'
++	assert namelib.guard_or_reason(namelib.Mark{ reason: 'own' }) == 'own'
++	assert namelib.guards(Marked{}) == 'mark:none'
++}
++
++fn test_composed_variants_of_main_sum_type_are_told_apart() {
++	ban := Ban{
++		n: 7
++	}
++	table := {
++		'a': ban
++	}
++	assert namelib.sum_tests(Carried(namelib.Config[Ban]{ n: 1 }), ban) == 'true false false true config'
++	assert namelib.sum_tests(Carried([ban]), ban) == 'false true false false array'
++	assert namelib.sum_tests(Carried(table), ban) == 'false false true true map'
++	assert namelib.sum_tests(Carried(Kick{}), ban) == 'false false false true none'
++	list := namelib.sum_array(Carried([ban]), ban)
++	assert list[0].n == 7
++}
+diff --git a/vlib/v/tests/main_type_named_like_module_type_in_generics/namelib/namelib.v b/vlib/v/tests/main_type_named_like_module_type_in_generics/namelib/namelib.v
+index 4b5c862d2b..e6579b7354 100644
+--- a/vlib/v/tests/main_type_named_like_module_type_in_generics/namelib/namelib.v
++++ b/vlib/v/tests/main_type_named_like_module_type_in_generics/namelib/namelib.v
+@@ -55,3 +55,207 @@ fn nested_index[T](c Config[Config[T]]) T {
+ }
+ 
+ struct Json {}
++
++pub struct Ban {
++pub:
++	reason string
++}
++
++pub fn (b Ban) check() string {
++	return b.reason
++}
++
++pub struct Kick {
++pub:
++	reason string
++}
++
++pub type Label = Ban
++pub type Trusted = string
++
++pub struct Mark {
++pub:
++	reason string
++}
++
++pub fn (m Mark) check() string {
++	return m.reason
++}
++
++pub struct Stamp {
++pub:
++	reason string
++}
++
++pub fn (s Stamp) check() string {
++	return s.reason
++}
++
++pub struct Crate[T] {
++pub:
++	content T
++}
++
++pub fn (c Crate[T]) check() string {
++	return 'crate'
++}
++
++fn drain[T](values []T, each fn (T)) {
++	for value in values {
++		each(value)
++	}
++}
++
++pub fn collect[T](values []T, each fn (T, string)) {
++	drain(values, fn [each] [T](value T) {
++		each(value, 'x')
++	})
++}
++
++pub fn later[T](value T, change fn (T) T) fn () T {
++	return fn [value, change] [T]() T {
++		return change(value)
++	}
++}
++
++pub fn later_composed[T](value T, list fn ([]T) int, opt fn (?T) int, ptr fn (&T) int, table fn (map[string]T) int) fn () int {
++	return fn [value, list, opt, ptr, table] [T]() int {
++		return list([value]) + opt(value) + ptr(&value) + table({
++			'a': value
++		})
++	}
++}
++
++pub fn later_own(ban Ban, show fn (Ban) string) fn () string {
++	return fn [ban, show] () string {
++		return show(ban)
++	}
++}
++
++pub interface Guard {
++	check() string
++}
++
++pub interface Reasoned {
++	reason string
++}
++
++fn run_guard[G Guard](g G) string {
++	return g.check()
++}
++
++// guards lists the interfaces that each field type of `T` implements.
++pub fn guards[T](parent T) string {
++	mut out := []string{}
++	$for field in T.fields {
++		$if field.typ is Guard {
++			reason := run_guard(parent.$(field.name))
++			out << '${field.name}:guard:${reason}'
++		}
++		$if field.typ is Reasoned {
++			out << '${field.name}:reasoned'
++		}
++		$if field.typ !is Guard {
++			out << '${field.name}:none'
++		}
++		$if field.typ is Ban {
++			out << '${field.name}:ban'
++		}
++	}
++	return out.join(' ')
++}
++
++pub fn guard_or_reason[T](value T) string {
++	$if T is Guard {
++		return value.check()
++	} $else $if T is Reasoned {
++		return value.reason
++	} $else {
++		return 'none'
++	}
++}
++
++pub fn is_ban[T](_ T) bool {
++	$if T is Ban {
++		return true
++	}
++	return false
++}
++
++pub fn is_ban_list[T](_ T) bool {
++	$if T is []Ban {
++		return true
++	}
++	return false
++}
++
++pub fn unaliased_is_ban[T](_ T) bool {
++	$if T.unaliased_typ is Ban {
++		return true
++	}
++	return false
++}
++
++// variant_kinds marks each variant of `S` that is the `Ban` of this module or a `Guard`.
++pub fn variant_kinds[S](_ S) string {
++	mut out := ''
++	$for v in S.variants {
++		$if v.typ is Ban {
++			out += 'ban'
++		}
++		$if v.typ is Guard {
++			out += 'guard'
++		}
++		out += '.'
++	}
++	return out
++}
++
++// builtin_kind returns the branch of the builtin type behind an alias.
++pub fn builtin_kind[T](_ T) string {
++	$if T is string {
++		return 'string'
++	} $else $if T is int {
++		return 'int'
++	} $else {
++		return 'other'
++	}
++}
++
++pub fn is_struct[T](_ T) bool {
++	$if T is $struct {
++		return true
++	}
++	return false
++}
++
++// shown trusts only the alias of this module, as `veb.filter_html` does.
++pub fn shown[T](x T) string {
++	$if T is string {
++		if typeof(x).name == 'namelib.Trusted' {
++			return x
++		}
++		return escaped(x)
++	} $else {
++		return 'no string'
++	}
++}
++
++fn escaped(text string) string {
++	return 'escaped ${text}'
++}
++
++// sum_tests returns how `is`, `!is` and `match` see a composed variant of a sum type.
++pub fn sum_tests[S, T](sum S, _ T) string {
++	matched := match sum {
++		Config[T] { 'config' }
++		[]T { 'array' }
++		map[string]T { 'map' }
++		else { 'none' }
++	}
++	return '${sum is Config[T]} ${sum is []T} ${sum is map[string]T} ${sum !is []T} ${matched}'
++}
++
++pub fn sum_array[S, T](sum S, _ T) []T {
++	return sum as []T
++}
+diff --git a/vlib/v/tests/main_type_named_like_module_type_in_generics/otherlib/otherlib.v b/vlib/v/tests/main_type_named_like_module_type_in_generics/otherlib/otherlib.v
+new file mode 100644
+index 0000000000..38eb315e12
+--- /dev/null
++++ b/vlib/v/tests/main_type_named_like_module_type_in_generics/otherlib/otherlib.v
+@@ -0,0 +1,6 @@
++module otherlib
++
++pub struct Ban {
++pub:
++	id int
++}
+diff --git a/vlib/v/transform/comptime.v b/vlib/v/transform/comptime.v
+index a42fbe0cc8..edac350a2c 100644
+--- a/vlib/v/transform/comptime.v
++++ b/vlib/v/transform/comptime.v
+@@ -4404,7 +4404,7 @@ fn (mut t Transformer) clone_variant_subst_with_smartcast(id NodeId, var_name st
+ 		mut cond := t.subst_variant_cond(node.value, var_name, item)
+ 		if smartcast_names.len > 0 {
+ 			for name in smartcast_names {
+-				cond = comptime_cond_replace_bare_ident(cond, name, item.typ_text())
++				cond = comptime_cond_replace_bare_ident(cond, name, t.variant_cond_type_text(item))
+ 			}
+ 		}
+ 		if !comptime_cond_has_any_loop_member_ref(cond, inner_vars) {
+@@ -4598,11 +4598,18 @@ fn (t &Transformer) variant_member_type(member string, item VariantMeta) u32 {
+ 
+ fn (t &Transformer) subst_variant_cond(cond string, var_name string, item VariantMeta) string {
+ 	mut result := comptime_cond_replace_int_compared(cond, '${var_name}.typ', item.typ_id.str())
+-	result = result.replace('${var_name}.typ', item.typ_text())
+-	result = comptime_cond_replace_bare_ident(result, var_name, item.typ_text())
++	type_text := t.variant_cond_type_text(item)
++	result = result.replace('${var_name}.typ', type_text)
++	result = comptime_cond_replace_bare_ident(result, var_name, type_text)
+ 	return result
+ }
+ 
++// variant_cond_type_text spells a variant for a condition of the current module. A bare
++// variant is a type of main, and this module can declare a type of the same name.
++fn (t &Transformer) variant_cond_type_text(item VariantMeta) string {
++	return source_type_name(t.lock_colliding_main_generic_type_text(item.typ, t.cur_module))
++}
++
+ // make_enum_data_literal builds `EnumData{name: '<name>', value: <value>, attrs: [...]}`.
+ fn (mut t Transformer) make_enum_data_literal(item EnumValueMeta) NodeId {
+ 	name_field := t.make_named_field_init('name', t.make_string_literal(item.name), flat.source_type_string)
+diff --git a/vlib/v/transform/monomorphize.v b/vlib/v/transform/monomorphize.v
+index f745a6e6d8..880c0c1a1a 100644
+--- a/vlib/v/transform/monomorphize.v
++++ b/vlib/v/transform/monomorphize.v
+@@ -11959,6 +11959,9 @@ fn (mut t Transformer) clone_generic_node_from(node Node, args_ids []u32, is_roo
+ 			t.pop_smartcast()
+ 		}
+ 		t.generic_typeof_smartcasts.trim(typeof_smartcasts_len)
++		if node.kind == .match_branch && i < t.count_conds(node) {
++			t.lock_cloned_match_pattern(t.child(node, i), child)
++		}
+ 		t.generic_clone_children[scratch_start + i] = child
+ 		if node.kind == .if_expr && i == 0 {
+ 			t.unwrap_cloned_if_guard_binding(child)
+@@ -14470,12 +14473,7 @@ fn (t &Transformer) subst_type(typ_id u32, args_ids []u32) u32 {
+ fn (mut t Transformer) subst_node_source_value(node Node, args_ids []u32) u32 {
+ 	source := node.source_value_id()
+ 	match node.kind {
+-		.is_expr {
+-			// A comptime loop variable must remain a bare name until the loop is unrolled.
+-			if node.value_text() in t.cloning_comptime_for_vars { return source }
+-			return t.resolve_substituted_type_text(t.subst_type(source, args_ids))
+-		}
+-		.array_init, .map_init, .struct_init, .assoc, .cast_expr, .as_expr, .offsetof_expr {
++		.array_init, .map_init, .struct_init, .assoc, .cast_expr, .offsetof_expr {
+ 			substituted := t.subst_type(source, args_ids)
+ 			if node.kind == .cast_expr && substituted != source
+ 				&& t.generic_type_text_contains_alias(substituted, t.cur_module) {
+@@ -14485,9 +14483,14 @@ fn (mut t Transformer) subst_node_source_value(node Node, args_ids []u32) u32 {
+ 			}
+ 			return t.resolve_substituted_type_text(substituted)
+ 		}
+-		.sizeof_expr, .typeof_expr {
++		.sizeof_expr, .typeof_expr, .is_expr, .as_expr {
++			// A comptime loop variable must remain a bare name until the loop is unrolled.
++			if node.kind == .is_expr && node.value_text() in t.cloning_comptime_for_vars {
++				return source
++			}
+ 			substituted := t.subst_type(source, args_ids)
+-			// An unchanged sizeof/typeof operand can be a local expression name.
++			// An unchanged sizeof/typeof operand can be a local expression name, and an
++			// unchanged `is`/`as` type belongs to this module, not to a main homonym.
+ 			return if substituted == source {
+ 				source
+ 			} else {
+@@ -14819,6 +14822,29 @@ fn (t &Transformer) lock_colliding_main_substitution_type_text(original_id u32,
+ 	return t.lock_colliding_main_generic_type_text(concrete, module_name)
+ }
+ 
++// lock_cloned_match_pattern locks a cloned `Bound[T]` match pattern, which is an
++// expression node, as the type of a cloned `is` is locked.
++fn (mut t Transformer) lock_cloned_match_pattern(source_id NodeId, clone_id NodeId) {
++	source := t.a.nodes[int(source_id)]
++	if source.kind !in [.ident, .selector] || !has_shape(source.source_value_id(), .bracketed) {
++		return
++	}
++	pattern := t.type_pattern_name(source_id)
++	substituted := t.type_pattern_name(clone_id)
++	if pattern == substituted { return }
++	locked := t.lock_colliding_main_substitution_type_text(pattern, substituted, t.cur_module, t.active_generic_params)
++	if locked == substituted { return }
++	value := if source.kind == .selector {
++		// A selector keeps its module in its child. The locked argument has a dot too.
++		syntax := source_type_syntax(locked)
++		flat.source_type_composition_two(.concat, unqualified_type(syntax.generic_app_base()),
++			syntax.generic_app_legacy_suffix())
++	} else {
++		locked
++	}
++	t.set_node_source_value(int(clone_id), value)
++}
++
+ fn (t &Transformer) qualify_decl_module_generic_base_id(base_id u32, module_name string) u32 {
+ 	clean := transform_trimmed_type_id(base_id)
+ 	if is_dotted_type(clean) || !qualifies_names(module_name) {
+@@ -15285,17 +15311,17 @@ fn (t &Transformer) subst_comptime_type_operand(raw string, args_ids []u32) stri
+ 	}
+ 	if clean.starts_with('sizeof(') && clean.ends_with(')') {
+ 		inner := clean['sizeof('.len..clean.len - 1].trim_space()
+-		concrete_id := t.resolve_substituted_type_text(t.subst_type(source_type_id(inner), args_ids))
++		concrete_id := t.resolve_substituted_type_text(t.subst_comptime_type_name(source_type_id(inner), args_ids))
+ 		if layout := t.comptime_type_layout(concrete_id, []u32{}) {
+ 			return layout.size.str()
+ 		}
+ 	}
+ 	if reflected_type, reflected_member := generic_comptime_typeof_operand(clean) {
+-		substituted_id := t.resolve_substituted_type_text(t.subst_type(source_type_id(reflected_type), args_ids))
++		substituted_id := t.resolve_substituted_type_text(t.subst_comptime_type_name(source_type_id(reflected_type), args_ids))
+ 		return match reflected_member {
+ 			'idx' { t.type_index(substituted_id, t.cur_module).str() }
+ 			'unaliased_typ' {
+-				source_type_name(t.comptime_typeof_unaliased_type(substituted_id))
++				source_type_name(t.comptime_unaliased_operand(substituted_id))
+ 			}
+ 			'typ' { source_type_name(substituted_id) + '.typ' }
+ 			else { source_type_name(substituted_id) }
+@@ -15345,7 +15371,7 @@ fn (t &Transformer) subst_comptime_type_operand(raw string, args_ids []u32) stri
+ 	payload_suffix := '.unaliased_typ.payload_type'
+ 	if clean.ends_with(payload_suffix) {
+ 		base := clean[..clean.len - payload_suffix.len]
+-		substituted := t.comptime_normalize_type_alias_chain(t.resolve_substituted_type_text(t.subst_type(source_type_id(base), args_ids)))
++		substituted := t.comptime_normalize_type_alias_chain(t.resolve_substituted_type_text(t.subst_comptime_type_name(source_type_id(base), args_ids)))
+ 		if has_shape(substituted, .optional) {
+ 			payload := source_type_syntax(raw_base(substituted)).trimmed()
+ 			return t.type_index(payload, t.cur_module).str()
+@@ -15354,8 +15380,8 @@ fn (t &Transformer) subst_comptime_type_operand(raw string, args_ids []u32) stri
+ 	}
+ 	if clean.ends_with('.unaliased_typ') {
+ 		base := clean[..clean.len - '.unaliased_typ'.len]
+-		substituted_id := t.resolve_substituted_type_text(t.subst_type(source_type_id(base), args_ids))
+-		return source_type_name(t.comptime_typeof_unaliased_type(substituted_id))
++		substituted_id := t.resolve_substituted_type_text(t.subst_comptime_type_name(source_type_id(base), args_ids))
++		return source_type_name(t.comptime_unaliased_operand(substituted_id))
+ 	}
+ 	if clean.ends_with('.typ') {
+ 		base := clean[..clean.len - '.typ'.len]
+@@ -15363,10 +15389,24 @@ fn (t &Transformer) subst_comptime_type_operand(raw string, args_ids []u32) stri
+ 			// Substitute the base but keep the `.typ_text()` selector: subst_type does
+ 			// not recognize the selector form, and evaluation uses the suffix
+ 			// to preserve alias identity (`MyAlias.typ is string` is false).
+-			return source_type_name(t.subst_type(source_type_id(base), args_ids)) + '.typ'
++			return source_type_name(t.subst_comptime_type_name(source_type_id(base), args_ids)) + '.typ'
+ 		}
+ 	}
+-	return source_type_name(t.resolve_substituted_type_text(t.subst_type(source_type_id(clean), args_ids)))
++	return source_type_name(t.resolve_substituted_type_text(t.subst_comptime_type_name(source_type_id(clean), args_ids)))
++}
++
++// subst_comptime_type_name substitutes a type that a condition names and pins its owner:
++// a substituted argument belongs to the caller, and every other name to this module.
++fn (t &Transformer) subst_comptime_type_name(source u32, args_ids []u32) u32 {
++	substituted := t.subst_type(source, args_ids)
++	if substituted == source { return t.qualify_generic_alias_cast_type_text(source) }
++	return t.lock_colliding_main_substitution_type_text(source, substituted, t.cur_module, t.active_generic_params)
++}
++
++// comptime_unaliased_operand returns the target of an alias. Parsing the type drops the
++// `main.` lock of the operand, which a comparison in this module still needs.
++fn (t &Transformer) comptime_unaliased_operand(type_id u32) u32 {
++	return t.lock_colliding_main_generic_type_text(t.comptime_typeof_unaliased_type(type_id), t.cur_module)
+ }
+ 
+ fn (mut t Transformer) subst_comptime_type_test_operand(raw string, args_ids []u32) string {
+@@ -15385,7 +15425,7 @@ fn (mut t Transformer) subst_comptime_type_test_operand(raw string, args_ids []u
+ 	}
+ 	if reflected_type, reflected_member := generic_comptime_typeof_operand(raw) {
+ 		if reflected_member == 'idx' {
+-			substituted := source_type_name(t.resolve_substituted_type_text(t.subst_type(source_type_id(reflected_type), args_ids)))
++			substituted := source_type_name(t.resolve_substituted_type_text(t.subst_comptime_type_name(source_type_id(reflected_type), args_ids)))
+ 			// In a type test, `.idx` denotes the reflected type rather than the
+ 			// integer value of its runtime type index. Preserve aliases just as
+ 			// `.typ_text()` does; ordinary comparisons still receive the numeric index.
+diff --git a/vlib/v/transform/sum.v b/vlib/v/transform/sum.v
+index 5858d46590..20e63f4a1b 100644
+--- a/vlib/v/transform/sum.v
++++ b/vlib/v/transform/sum.v
+@@ -132,8 +132,8 @@ fn (t &Transformer) generic_sum_arg_variant_for_pattern(sum_name_id u32, variant
+ 	if params.len == args.len {
+ 		concrete_pattern := substitute_generic_type_text_with_params(variant_id, args, params)
+ 		for concrete_variant_source_id in t.concrete_sum_variants_for_candidate(sum_name_id) {
+-			if t.variant_names_match(concrete_variant_source_id, concrete_pattern)
+-				|| t.variant_names_match(concrete_variant_source_id, variant_id) {
++			if t.sum_variant_matches_pattern(concrete_variant_source_id, concrete_pattern)
++				|| t.sum_variant_matches_pattern(concrete_variant_source_id, variant_id) {
+ 				return concrete_variant_source_id
+ 			}
+ 		}
+@@ -1221,8 +1221,9 @@ fn (t &Transformer) interface_alias_equivalent_names_uncached(name_id u32) []u32
+ 		target_normalized_short := t.variant_short_name(target_normalized)
+ 		if target == name_id || target == normalized || target_normalized == name_id || target_normalized == normalized
+ 			|| (allow_short_match && (target_short == name_short || target_short == normalized_short || target_normalized_short == name_short || target_normalized_short == normalized_short)) {
+-			t.push_interface_alias_equivalent_name(mut names, mut seen, alias_source_id)
+-			t.push_interface_alias_equivalent_name(mut names, mut seen, target)
++			// The table spells names of main bare. Read later, they would be types of this module.
++			t.push_interface_alias_equivalent_name(mut names, mut seen, t.lock_colliding_main_generic_type_text(alias_source_id, t.cur_module))
++			t.push_interface_alias_equivalent_name(mut names, mut seen, t.lock_colliding_main_generic_type_text(target, t.cur_module))
+ 			t.push_interface_alias_equivalent_name(mut names, mut seen, target_normalized)
+ 		}
+ 	}
+@@ -1258,6 +1259,12 @@ fn (t &Transformer) interface_concrete_impl_name(name_id u32) ?u32 {
+ 	if shape.has(.dotted) && interface_concrete_primitive_type(syntax.unqualified()) {
+ 		return syntax.unqualified()
+ 	}
++	// The dispatch tables spell a locked main type bare.
++	unlocked_id := syntax.main_unlocked()
++	if unlocked_id != name_id
++		&& (unlocked_id in t.tc.structs || t.tc.type_aliases.contains(unlocked_id) || unlocked_id in t.tc.enum_names) {
++		return unlocked_id
++	}
+ 	if syntax.generic_app_valid() && !t.generic_arg_is_unresolved(name_id) {
+ 		base := syntax.generic_app_base()
+ 		if base in t.tc.structs || t.tc.type_aliases.contains(base) { return name_id }
+@@ -1267,7 +1274,13 @@ fn (t &Transformer) interface_concrete_impl_name(name_id u32) ?u32 {
+ 		] {
+ 			qualified := type_in_module(t.cur_module, base)
+ 			if qualified in t.tc.structs || t.tc.type_aliases.contains(qualified) {
+-				return flat.source_type_composition_two(.concat, qualified, syntax.generic_app_legacy_suffix())
++				concrete_id := flat.source_type_composition_two(.concat, qualified, syntax.generic_app_legacy_suffix())
++				// A bare argument read here names this module's type, not its main homonym.
++				return if t.lock_colliding_main_generic_type_text(concrete_id, t.cur_module) == concrete_id {
++					concrete_id
++				} else {
++					t.normalize_type_in_module(name_id, t.cur_module)
++				}
+ 			}
+ 		}
+ 	}
+diff --git a/vlib/v/transform/transform.v b/vlib/v/transform/transform.v
+index f2536fff8d..86096675e5 100644
+--- a/vlib/v/transform/transform.v
++++ b/vlib/v/transform/transform.v
+@@ -23426,7 +23426,8 @@ fn (t &Transformer) comptime_struct_type_known(raw_id u32) bool {
+ 			return !t.comptime_interface_type_known(clean_id) && !t.comptime_enum_type_known(candidate_id)
+ 				&& !t.generic_checker_sum_name_known(candidate_id)
+ 				&& !(flat.source_type_query(candidate_id).has(.main_prefix)
+-					&& t.generic_checker_sum_name_known(source_type_syntax(candidate_id).main_base()))
++					&& (t.generic_checker_sum_name_known(source_type_syntax(candidate_id).main_base())
++					|| t.generic_exact_alias_name_known(source_type_syntax(candidate_id).main_base())))
+ 		}
+ 	}
+ 	return false
+@@ -30294,14 +30295,14 @@ fn (t &Transformer) qualify_variant(variant_id u32, sum_type_name_id u32) u32 {
+ // sum_variant_name supports sum variant name handling for Transformer.
+ fn (t &Transformer) sum_variant_name(sum_name_id u32, variant_id u32) ?u32 {
+ 	for v_source_id in t.concrete_sum_variants_for_candidate(sum_name_id) {
+-		if t.variant_names_match(v_source_id, variant_id)
++		if t.sum_variant_matches_pattern(v_source_id, variant_id)
+ 			|| t.concrete_variant_matches_generic_pattern(v_source_id, variant_id) {
+ 			return v_source_id
+ 		}
+ 	}
+ 	variants := t.sum_types.type_ids(t.resolve_sum_name(sum_name_id)) or { return none }
+ 	for v in variants {
+-		if t.variant_names_match(v, variant_id)
++		if t.sum_variant_matches_pattern(v, variant_id)
+ 			|| t.concrete_variant_matches_generic_pattern(v, variant_id) {
+ 			return v
+ 		}
+@@ -30309,6 +30310,17 @@ fn (t &Transformer) sum_variant_name(sum_name_id u32, variant_id u32) ?u32 {
+ 	return none
+ }
+ 
++// sum_variant_matches_pattern compares a declared variant with a pattern. The declaration
++// spells a type of main bare, and a pattern cloned from a generic of another module can
++// lock it: the variant `[]Ban` is the pattern `[]main.Ban`.
++fn (t &Transformer) sum_variant_matches_pattern(variant_id u32, pattern_id u32) bool {
++	if t.variant_names_match(variant_id, pattern_id) { return true }
++	pattern := source_type_syntax(pattern_id)
++	if !pattern.main_fragment() || source_type_syntax(variant_id).main_fragment() { return false }
++	return pattern.main_unlocked() == variant_id
++		|| t.variant_names_match(t.lock_colliding_main_generic_type_text(variant_id, t.cur_module), pattern_id)
++}
++
+ fn (t &Transformer) concrete_variant_matches_generic_pattern(concrete_id u32, pattern_id u32) bool {
+ 	pattern := source_type_syntax(pattern_id)
+ 	if !pattern.generic_app_valid() { return false }
+@@ -32419,7 +32431,13 @@ fn (t &Transformer) resolve_interface_pattern(pattern_id u32, subject_type_id u3
+ 			}
+ 		} else if t.tc.named_type_implements_interface(candidate_source_id_3, iface) {
+ 			// Use the canonical type ID registered for interface implementations.
+-			return t.tc.parse_resolution_type_in_file(candidate_source_id_3, t.cur_file).source_type_id()
++			resolved := t.tc.parse_resolution_type_in_file(candidate_source_id_3, t.cur_file).source_type_id()
++			// Parsing drops the `main.` lock of a pattern, which this module still needs.
++			return if source_type_syntax(candidate_source_id_3).main_fragment() {
++				t.lock_colliding_main_generic_type_text(resolved, t.cur_module)
++			} else {
++				resolved
++			}
+ 		}
+ 	}
+ 	return none
+diff --git a/vlib/v/transform/type_propagation.v b/vlib/v/transform/type_propagation.v
+index 1257f27760..e3bf08a55a 100644
+--- a/vlib/v/transform/type_propagation.v
++++ b/vlib/v/transform/type_propagation.v
+@@ -1240,6 +1240,18 @@ fn (t &Transformer) normalize_dotted_canonical_fast(type_id u32) bool {
+ 	return !t.tc.type_aliases.contains(type_id) && t.type_authority_has(type_id)
+ }
+ 
++// locked_main_alias_target returns the target of a main alias spelled `main.Name`, with
++// the main types in it locked as well. The alias tables spell the names of main bare.
++fn (t &Transformer) locked_main_alias_target(type_id u32) ?u32 {
++	if !flat.source_type_query(type_id).has(.main_prefix) || t.ident_is_import_alias('main') {
++		return none
++	}
++	alias_id := source_type_syntax(type_id).main_base()
++	target_id := t.tc.type_aliases.type_id(alias_id) or { return none }
++	if t.tc.type_alias_attribute_value(alias_id, 'callconv') != none { return none }
++	return t.lock_colliding_main_generic_type_text(target_id, t.cur_module)
++}
++
+ // normalize_type_alias_uncached resolves aliases while preserving source spelling identities.
+ fn (t &Transformer) normalize_type_alias_uncached(type_id u32) u32 {
+ 	if flat.source_type_query(type_id).has(.generic_name) && !t.is_known_type_name(type_id) {
+@@ -1297,6 +1309,9 @@ fn (t &Transformer) normalize_type_alias_uncached(type_id u32) u32 {
+ 		if target_id := t.tc.type_aliases.type_id(type_id) {
+ 			return t.normalize_type_alias(target_id)
+ 		}
++		if target_id := t.locked_main_alias_target(type_id) {
++			return t.normalize_type_alias(target_id)
++		}
+ 		if t.type_authority_has(type_id) { return type_id }
+ 	}
+ 	// Resolve the importing file's alias before any short-name or suffix fallback.
+@@ -1411,6 +1426,8 @@ fn (t &Transformer) expand_generic_type_alias(typ_id u32) ?u32 {
+ 	if !syntax.generic_app_valid() || syntax.generic_app_args().len == 0 { return none }
+ 	base := syntax.generic_app_base()
+ 	mut candidates := [base]
++	main_locked := flat.source_type_query(base).has(.main_prefix) && !t.ident_is_import_alias('main')
++	if main_locked { candidates << source_type_syntax(base).main_base() }
+ 	if imported := t.resolve_imported_type_name(base) {
+ 		if imported !in candidates { candidates << imported }
+ 	}
+@@ -1432,7 +1449,11 @@ fn (t &Transformer) expand_generic_type_alias(typ_id u32) ?u32 {
+ 			// Qualify a bare target there before normalizing it at the use site.
+ 			return t.normalize_type_in_module(expanded, source_type_name(source_type_syntax(candidate).qualifier()))
+ 		}
+-		return expanded
++		return if main_locked {
++			t.lock_colliding_main_generic_type_text(expanded, t.cur_module)
++		} else {
++			expanded
++		}
+ 	}
+ 	return none
+ }
+diff --git a/vlib/v/types/checker_comptime.v b/vlib/v/types/checker_comptime.v
+index f8c084071b..ea3fc46769 100644
+--- a/vlib/v/types/checker_comptime.v
++++ b/vlib/v/types/checker_comptime.v
+@@ -6163,7 +6163,8 @@ fn (tc &TypeChecker) interface_actual_field(concrete_name_id u32, field_name str
+ 		}
+ 	}
+ 	mut candidates := [concrete_name_id]
+-	underlying_name_id := method_type_name(unalias_type(tc.parse_type(concrete_name_id)))
++	// A main type keeps its identity here: the current module can have a type of its name.
++	underlying_name_id := tc.lock_main_homonym_name(method_type_name(unalias_type(tc.parse_type(concrete_name_id))))
+ 	if underlying_name_id != 0 && underlying_name_id !in candidates {
+ 		candidates << underlying_name_id
+ 	}
+diff --git a/vlib/v/types/checker_tail_stmt.v b/vlib/v/types/checker_tail_stmt.v
+index 6dd8416c15..8a7a311be6 100644
+--- a/vlib/v/types/checker_tail_stmt.v
++++ b/vlib/v/types/checker_tail_stmt.v
+@@ -12994,10 +12994,34 @@ fn type_implements_interface_guarded(tc &TypeChecker, actual &Type, expected Int
+ 		}
+ 		return true
+ 	}
+-	concrete_name_id := method_type_name(clean)
++	concrete_name_id := tc.lock_main_homonym_name(method_type_name(clean))
+ 	return concrete_name_id != 0 && named_type_implements_interface_guarded(tc, concrete_name_id, expected.source_type_id(), visited)
+ }
+ 
++// lock_main_homonym_name returns the bare name of a main type as `main.Name` when the
++// current module sees a type of the same name, which a lookup there would find instead.
++fn (tc &TypeChecker) lock_main_homonym_name(name_id u32) u32 {
++	if name_id == 0 || tc.cur_module in ['', 'main', 'builtin']
++		|| flat.source_type_shape(name_id).has(.dotted) || is_builtin_type_name_id(name_id) {
++		return name_id
++	}
++	syntax := flat.source_type_syntax(name_id)
++	decl_id := if syntax.generic_app_valid() { syntax.generic_app_base() } else { name_id }
++	homonym_id := tc.qualify_type_name(decl_id)
++	if homonym_id == decl_id || !tc.type_symbol_known(homonym_id) {
++		return name_id
++	}
++	owner := tc.struct_modules[decl_id] or {
++		tc.sum_modules[decl_id] or {
++			tc.enum_modules[decl_id] or { tc.type_alias_modules[decl_id] or { return name_id } }
++		}
++	}
++	if owner !in ['', 'main'] {
++		return name_id
++	}
++	return flat.source_type_composition_two(.qualified, checker_source_main_module, name_id)
++}
++
+ fn (tc &TypeChecker) builtin_array_field_type(name string) ?Type {
+ 	return match name {
+ 		'element_size', 'offset', 'len', 'cap' { builtin_int_type }
+@@ -14741,7 +14765,8 @@ fn (tc &TypeChecker) concrete_method_signature_key_seen(concrete_name_id u32, me
+ 	for candidate in receiver_candidates {
+ 		indexed := tc.receiver_method_suffix(candidate) or { continue }
+ 		if indexed != receiver_method_suffix_ambiguous
+-			&& tc.suffix_indexed_method_fits_receiver(receiver_type, indexed) {
++			&& tc.suffix_indexed_method_fits_receiver(receiver_type, indexed)
++			&& !tc.is_method_of_main_alias_homonym(receiver_type, indexed) {
+ 			return indexed
+ 		}
+ 	}
+@@ -14756,7 +14781,8 @@ fn (tc &TypeChecker) concrete_method_signature_key_seen(concrete_name_id u32, me
+ 	}
+ 	if indexed := tc.receiver_method_suffix(key) {
+ 		if indexed != receiver_method_suffix_ambiguous
+-			&& tc.suffix_indexed_method_fits_receiver(receiver_type, indexed) {
++			&& tc.suffix_indexed_method_fits_receiver(receiver_type, indexed)
++			&& !tc.is_method_of_main_alias_homonym(receiver_type, indexed) {
+ 			return indexed
+ 		}
+ 	}
+@@ -14803,7 +14829,7 @@ fn (tc &TypeChecker) concrete_alias_targets(concrete_name_id u32, qualified_id u
+ 			alias_target_source_id
+ 		}
+ 		if alias_target_id != alias_id && alias_target_id != concrete_name_id {
+-			targets << alias_target_id
++			targets << tc.lock_main_homonym_name(alias_target_id)
+ 		}
+ 	}
+ 	if !isnil(memo) {
+@@ -16263,8 +16289,9 @@ pub fn (tc &TypeChecker) struct_fields_for_type(struct_name_id u32) []StructFiel
+ 	return tc.struct_fields_for_init(struct_name_id)
+ }
+ 
++// struct_field_type returns the semantic type of a struct field.
+ @[direct_array_access; inline]
+-fn (tc &TypeChecker) struct_field_type(struct_name_id u32, field_name string) ?Type {
++pub fn (tc &TypeChecker) struct_field_type(struct_name_id u32, field_name string) ?Type {
+ 	if !isnil(tc.type_cache) {
+ 		cache := tc.type_cache
+ 		slot := struct_field_cache_slot(struct_name_id, field_name)
+@@ -17677,6 +17704,15 @@ fn (tc &TypeChecker) sum_variant_type_for_pattern_depth(sum_name_id u32, variant
+ 	base_id := tc.sum_base_name(sum_name_id)
+ 	variants := tc.sum_types.type_ids(base_id) or { return none }
+ 	variant_shape := flat.source_type_shape(variant_name_id)
++	variant_syntax := flat.source_type_syntax(variant_name_id)
++	if variant_syntax.main_fragment() {
++		// The declaration spells bare the main type that a specialization locks as `main.Ban`.
++		// Read in this module, the bare name can be another variant.
++		for variant in variants {
++			concrete := tc.concrete_sum_variant_name(sum_name_id, variant)
++			if concrete == variant_syntax.main_unlocked() { return concrete }
++		}
++	}
+ 	mut candidates := [variant_name_id]
+ 	qvariant := tc.qualify_type_name(variant_name_id)
+ 	if qvariant != variant_name_id { candidates << qvariant }
+@@ -17759,6 +17795,14 @@ fn (tc &TypeChecker) nested_sum_variant_type_for_pattern(concrete_id u32, candid
+ 	return none
+ }
+ 
++// is_qualified_generic_instance reports whether `name_id` is `module.Type[Arg]`, as a
++// specialization spells its pattern `Type[T]` when `Arg` needs the `main.` lock.
++fn (tc &TypeChecker) is_qualified_generic_instance(name_id u32) bool {
++	if !flat.source_type_shape(name_id).has(.bracketed) { return false }
++	syntax := flat.source_type_syntax(name_id)
++	return syntax.generic_app_valid() && tc.type_symbol_known(syntax.generic_app_base())
++}
++
+ // match_type_pattern supports match type pattern handling for TypeChecker.
+ fn (tc &TypeChecker) match_type_pattern(node &flat.Node) ?u32 {
+ 	if node.kind == .array_init && node.typ != 0 {
+@@ -17804,6 +17848,7 @@ fn (tc &TypeChecker) match_type_pattern(node &flat.Node) ?u32 {
+ 			|| tc.pattern_type_known(node.source_value_id())
+ 			|| flat.source_type_syntax(node.source_value_id()).named_variant()
+ 			|| flat.source_type_syntax(node.source_value_id()).first_capital()
++			|| tc.is_qualified_generic_instance(node.source_value_id())
+ 			|| (tc.generated_files.len > 0 && tc.type_name_known_in_current_module(node.source_value_id())) {
+ 			return node.source_value_id()
+ 		}
+@@ -23355,6 +23400,17 @@ pub fn (tc &TypeChecker) suffix_indexed_method_fits_receiver(receiver &Type, ind
+ 	return owner == type_owner_module(indexed.all_before_last('.'))
+ }
+ 
++// is_method_of_main_alias_homonym reports whether the suffix index gave, for the bare name
++// of a main alias, a method that another module declares on its own type of that name.
++fn (tc &TypeChecker) is_method_of_main_alias_homonym(receiver &Type, indexed string) bool {
++	if receiver !is Alias { return false }
++	name_id := receiver.source_type_id()
++	module_name := tc.type_alias_modules[name_id] or { return false }
++	if module_name !in ['', 'main'] { return false }
++	owner := flat.source_type_syntax(flat.source_type_id(indexed.all_before_last('.')))
++	return owner.unqualified() == name_id && owner.qualifier() != 0
++}
++
+ // receiver_owner_module returns the module declaring the struct, sum type or enum
+ // whose methods `receiver` uses (the element or value type of arrays and maps).
+ // Aliases, interfaces and structs with embedded fields can inherit methods that

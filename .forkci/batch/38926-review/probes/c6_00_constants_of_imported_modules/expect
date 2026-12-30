@@ -1,0 +1,11 @@
+main.v:7:12: error: $for expects a type name or variable name to be used here, but lib.names is not a type or variable name
+main.v:10:12: error: $for expects a type name or variable name to be used here, but lib.limits is not a type or variable name
+main.v:13:12: error: $for expects a type name or variable name to be used here, but lib.limits.inner is not a type or variable name
+main.v:16:12: error: $for expects a type name or variable name to be used here, but o.names is not a type or variable name
+main.v:19:12: error: $for expects a type name or variable name to be used here, but o.limits is not a type or variable name
+main.v:22:12: error: $for expects a type name or variable name to be used here, but o.limits.inner is not a type or variable name
+main.v:25:12: error: $for expects a type name or variable name to be used here, but deep.names is not a type or variable name
+main.v:28:12: error: $for expects a type name or variable name to be used here, but deep.limits is not a type or variable name
+main.v:31:12: error: $for expects a type name or variable name to be used here, but deep.limits.inner is not a type or variable name
+main.v:34:12: error: $for expects a type name or variable name to be used here, but d.names is not a type or variable name
+main.v:37:12: error: $for expects a type name or variable name to be used here, but d.limits is not a type or variable name

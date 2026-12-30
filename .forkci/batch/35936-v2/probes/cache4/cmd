@@ -1,0 +1,5 @@
+r() { for p in "$@"; do "$V" $F run $p.v || echo "FAIL $p"; done; echo; }
+r p2 p1
+cp lib/app/zone/zone.v keep.txt; cp noimp.txt lib/app/zone/zone.v; r p2 p1
+cp keep.txt lib/app/zone/zone.v; r p1 p2 p1
+sed -i 's/import lib.zone/import lib.zone as low/; s/zone\./low./g' lib/app/zone/zone.v; r p2 p1

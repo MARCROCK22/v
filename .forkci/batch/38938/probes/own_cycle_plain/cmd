@@ -1,0 +1,1 @@
+(ulimit -t 60; "$V" $F -o prog . >log 2>&1); r=$?; grep -qE "C compilation|C error" log && echo C-ERROR; [ $r = 1 ] && grep -q "error:" log && echo V-ERROR || { echo rc=$r; tail -3 log; }

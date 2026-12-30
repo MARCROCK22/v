@@ -1,0 +1,5 @@
+vlib/v/tests/aliases/alias_elements_of_printed_call_result_test.v
+vlib/v/transform/array.v
+vlib/v/transform/expr.v
+vlib/v/transform/fn.v
+vlib/v/transform/transform.v

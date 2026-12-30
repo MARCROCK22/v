@@ -1,0 +1,10 @@
+main.v:4:12: error: `$for` string source must use `split`, `split_any` or `fields` on a compile-time-known string
+main.v:7:12: error: `$for` string source must use `split`, `split_any` or `fields` on a compile-time-known string
+main.v:10:12: error: `$for` string source must use `split`, `split_any` or `fields` on a compile-time-known string
+main.v:13:12: error: `$for` string source must use `split`, `split_any` or `fields` on a compile-time-known string
+main.v:16:12: error: `$for` string source must use `split`, `split_any` or `fields` on a compile-time-known string
+main.v:19:12: error: iterating over .fields is supported only for structs and interfaces, and map[string]int is neither
+main.v:22:12: error: iterating over .fields is supported only for structs and interfaces, and map[string]int is neither
+main.v:25:12: error: iterating over .fields is supported only for structs and interfaces, and [3]int is neither
+main.v:28:12: error: iterating over .fields is supported only for structs and interfaces, and []int is neither
+main.v:31:12: error: iterating over .fields is supported only for structs and interfaces, and []string is neither

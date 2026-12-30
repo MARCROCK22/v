@@ -1,0 +1,4 @@
+main.v:9:2: error: cannot modify constant `app_config.counter`
+main.v:10:2: error: cannot modify constant `app_config.table`
+main.v:11:2: error: cannot modify constant `app_config.limits`
+main.v:12:10: error: `app_config.table` is immutable, declare it with `mut` to make it mutable

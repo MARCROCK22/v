@@ -1,0 +1,1 @@
+"$V" $F lib/app/zone/inner_test.v >&2; echo "inner $?"

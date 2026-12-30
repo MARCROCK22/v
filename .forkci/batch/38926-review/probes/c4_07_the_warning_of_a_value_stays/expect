@@ -1,0 +1,3 @@
+main.v:2:7: warning: use `x := []Type{}` instead of `x := []Type`
+main.v:3:7: warning: use e.g. `x := [1]Type{}` instead of `x := [1]Type`
+main.v:5:8: warning: use `x := []Type{}` instead of `x := []Type`

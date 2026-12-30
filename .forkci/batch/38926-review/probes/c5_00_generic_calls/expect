@@ -1,0 +1,15 @@
+map[string]int
+[3]int
+[]int
+?int
+{'a': 1}
+[1, 2, 3]
+{'a': 1} 2
+1 [1, 2]
+map[string]int
+[3]int
+{}
+map[string]int
+[3]int
+{'b': 2}
+[4, 5]

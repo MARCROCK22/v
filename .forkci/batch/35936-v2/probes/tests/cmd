@@ -1,0 +1,1 @@
+for t in inner outer ext; do "$V" $F lib/app/zone/${t}_test.v >&2; echo "$t $?"; done; "$V" $F test lib/app/zone >&2; echo "all $?"; cd lib/app/zone; "$V" $F test . >&2; echo "here $?"

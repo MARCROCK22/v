@@ -1,0 +1,1 @@
+out=$("$V" $F run . 2>&1); r=$?; echo "$out" | head -20 >&2; if [ $r = 0 ]; then echo accepted; elif echo "$out" | grep -q 'C compil'; then echo 'C error'; else echo refused; fi

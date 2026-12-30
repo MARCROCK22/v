@@ -1,0 +1,4 @@
+vlib/v/tests/operators/operator_used_in_operator_reached_by_lowering_test.v
+vlib/v/transform/monomorphize.v
+vlib/v/transform/monomorphize_test.v
+vlib/v/transform/transform.v

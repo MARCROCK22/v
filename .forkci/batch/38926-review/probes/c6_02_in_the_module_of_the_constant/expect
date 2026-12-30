@@ -1,0 +1,2 @@
+lib.v:17:12: error: $for expects a type name or variable name to be used here, but limits is not a type or variable name
+lib.v:20:12: error: $for expects a type name or variable name to be used here, but lib.limits is not a type or variable name

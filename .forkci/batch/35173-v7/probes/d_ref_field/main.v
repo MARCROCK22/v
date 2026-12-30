@@ -1,0 +1,16 @@
+fn show[T](value T) string {
+	return 'show ${value}'
+}
+struct Hold {
+	cb  fn () string = fn () string {
+		return show(4)
+	}
+	val int = 3
+}
+struct O {
+	h &Hold = &Hold{}
+}
+fn main() {
+	o := O{}
+	println(o.h.cb())
+}

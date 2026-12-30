@@ -1,0 +1,156 @@
+diff --git a/vlib/v/tests/generics/explicit_generic_call_args_inside_generic_fn_test.v b/vlib/v/tests/generics/explicit_generic_call_args_inside_generic_fn_test.v
+index 0b8e6adf78..74e3f67923 100644
+--- a/vlib/v/tests/generics/explicit_generic_call_args_inside_generic_fn_test.v
++++ b/vlib/v/tests/generics/explicit_generic_call_args_inside_generic_fn_test.v
+@@ -166,6 +166,41 @@ fn test_partial_explicit_method_generics_survive_inside_generic_fn() {
+ 	assert method_caller(7) == 'string/int string/int'
+ }
+ 
++fn (_h &Holder[T]) tagged_ref[U](_u U) string {
++	return '${typeof[T]().name}/${typeof[U]().name}'
++}
++
++fn (_h Holder[T]) own_first[U, T](_u U) string {
++	return '${typeof[T]().name}/${typeof[U]().name}'
++}
++
++// The full list has the parameters of the receiver before those of the method, `[T, U]`. A method
++// that declares the receiver's parameters itself takes them in the order of its declaration.
++fn full_method_list_caller[U, T](u U, value T) []string {
++	h := Holder[string]{}
++	of_t := Holder[T]{
++		value: value
++	}
++	return [
++		h.tagged[string, int](1),
++		h.tagged[string, U](u),
++		of_t.tagged[T, U](u),
++		of_t.tagged[U](u),
++		of_t.tagged_ref[T, U](u),
++		of_t.own_first[U, T](u),
++	]
++}
++
++fn test_full_explicit_method_generics_inside_generic_fn() {
++	h := Holder[string]{}
++	assert h.tagged[string, int](1) == 'string/int'
++	assert h.own_first[int, string](1) == 'string/int'
++	assert full_method_list_caller(1.5, true) == ['string/int', 'string/f64', 'bool/f64', 'bool/f64',
++		'bool/f64', 'bool/f64']
++	assert full_method_list_caller('s', 1) == ['string/int', 'string/string', 'int/string',
++		'int/string', 'int/string', 'int/string']
++}
++
+ // Regression coverage for implicit nested generic calls in a generic body that is instantiated with
+ // several outer types.
+ //
+diff --git a/vlib/v/transform/monomorphize.v b/vlib/v/transform/monomorphize.v
+index f745a6e6d8..840cd83af0 100644
+--- a/vlib/v/transform/monomorphize.v
++++ b/vlib/v/transform/monomorphize.v
+@@ -9274,9 +9274,15 @@ fn (mut t Transformer) infer_generic_call_args_with_explicit(decl GenericFnDecl,
+ 		}
+ 		// V accepts the full legacy spelling `value.method[T, U]()` as well as
+ 		// `value.method[U]()`. The receiver's `T` is already inferred from value;
+-		// only the trailing method-level arguments seed this specialization.
+-		if method_param_count > 0 && explicit_ids.len == receiver_params.len + method_param_count {
+-			method_explicit = explicit[receiver_params.len..].clone()
++		// only the method-level arguments seed this specialization.
++		if method_param_count > 0 {
++			names := t.explicit_method_arg_names(decl, receiver_params, explicit.len)
++			if names.len == explicit.len {
++				method_explicit = []u32{cap: explicit.len}
++				for i, name in names {
++					if name !in receiver_params { method_explicit << explicit[i] }
++				}
++			}
+ 		}
+ 	}
+ 	if param_names.len == 0 || method_explicit.len > param_names.len { return none }
+@@ -9308,6 +9314,40 @@ fn (mut t Transformer) infer_generic_call_args_with_explicit(decl GenericFnDecl,
+ 	return (t.infer_generic_call_args_seeded(decl, id, node, call_module, mut inferred)?).clone()
+ }
+ 
++// explicit_method_arg_names returns the type parameters that an explicit list of `count` arguments
++// gives, in the order of the list, in a call of the method `decl` whose receiver has the
++// parameters `receiver_params`. The list has the parameters that the method declares, `[U]` for
++// `names[U]`, or those of the receiver before them, `[T, U]`.
++fn (t &Transformer) explicit_method_arg_names(decl GenericFnDecl, receiver_params []string, count int) []string {
++	mut declared := []string{}
++	for raw_param in decl.node.generic_params() {
++		param := generic_param_name_from_decl_param(raw_param)
++		if param.len > 0 { declared << param }
++	}
++	if count == receiver_params.len + declared.len {
++		mut names := receiver_params.clone()
++		names << declared
++		return names
++	}
++	if count < declared.len { return declared.filter(it !in receiver_params) }
++	return declared
++}
++
++// explicit_method_args_in_param_order returns the arguments `args` that the source gives to the
++// method `decl` in the order of `param_names`, its generic_fn_param_names, where the parameters
++// that the method declares come before those of its receiver.
++fn (mut t Transformer) explicit_method_args_in_param_order(decl GenericFnDecl, param_names []string, args []u32) []u32 {
++	names := t.explicit_method_arg_names(decl, t.generic_receiver_param_names(decl), args.len)
++	if names.len != args.len || names == param_names { return args }
++	mut ordered := []u32{cap: param_names.len}
++	for param in param_names {
++		idx := names.index(param)
++		if idx < 0 { return args }
++		ordered << args[idx]
++	}
++	return ordered
++}
++
+ fn (mut t Transformer) infer_generic_call_args_seeded(decl GenericFnDecl, _id NodeId, node Node, call_module string, mut inferred map[string]u32) ?[]u32 {
+ 	param_names := t.generic_fn_param_names(decl.node, decl.module)
+ 	if param_names.len == 0 { return none }
+@@ -11702,7 +11742,9 @@ fn (mut t Transformer) generic_clone_call_type_args(node Node, decl GenericFnDec
+ 		param_idx++
+ 	}
+ 	if explicit_source_ids := t.explicit_generic_call_args(node, t.cur_module) {
+-		names := if explicit_source_ids.len == param_names.len {
++		names := if is_receiver && t.call_has_source_generic_args(node) {
++			t.explicit_method_arg_names(decl, receiver_params, explicit_source_ids.len)
++		} else if explicit_source_ids.len == param_names.len {
+ 			param_names
+ 		} else {
+ 			param_names.filter(it !in receiver_params)
+@@ -13163,7 +13205,12 @@ fn (mut t Transformer) retarget_cloned_generic_call(node Node, mut children []No
+ 			// generic arguments must be inferred from the fully cloned receiver below.
+ 			return 0
+ 		}
+-		for arg_source_id in explicit_source_ids {
++		ordered_source_ids := if is_receiver && t.call_has_source_generic_args(node) {
++			t.explicit_method_args_in_param_order(decl, param_names, explicit_source_ids)
++		} else {
++			explicit_source_ids
++		}
++		for arg_source_id in ordered_source_ids {
+ 			call_args << t.resolve_substituted_type_text(t.subst_type(arg_source_id, args_ids))
+ 		}
+ 		// A full list spells the receiver's parameters too: the cloned receiver
+diff --git a/vlib/v/types/checker_tail.v b/vlib/v/types/checker_tail.v
+index fafbec7a3b..6ddf6f32d1 100644
+--- a/vlib/v/types/checker_tail.v
++++ b/vlib/v/types/checker_tail.v
+@@ -10889,10 +10889,14 @@ fn (mut tc TypeChecker) resolve_generic_call_info(id flat.NodeId, fn_node flat.N
+ 			call_name := '${flat.source_type_name(type_name)}.${base_node.value}'
+ 			if call_name in tc.fn_ret_types
+ 				&& tc.method_can_be_called_on_receiver(base_type, base_node.value, call_name) {
+-				if tc.explicit_generic_arg_count_mismatch(call_name, type_args_source_ids, id) {
++				// A receiver spelled like the one of the declaration, `Holder[T]` in a generic
++				// function with its own `T`, is found here too.
++				method_type_args_source_ids := tc.explicit_generic_receiver_method_args(type_name, call_name, type_args_source_ids).clone()
++
++				if tc.explicit_generic_arg_count_mismatch(call_name, method_type_args_source_ids, id) {
+ 					return tc.call_info(call_name, true)
+ 				}
+-				return tc.explicit_generic_call_info(call_name, true, type_args_source_ids) or { return tc.call_info(call_name, true) }
++				return tc.explicit_generic_call_info(call_name, true, method_type_args_source_ids) or { return tc.call_info(call_name, true) }
+ 			}
+ 			if receiver_info := tc.resolve_generic_struct_method(type_name, base_node.value) {
+ 				method_type_args_source_ids := tc.explicit_generic_receiver_method_args(type_name, receiver_info.name, type_args_source_ids).clone()
