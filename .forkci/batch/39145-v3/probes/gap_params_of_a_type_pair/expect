@@ -1,0 +1,5 @@
+different
+generic:
+accepted
+normal:
+main.v:38:15: error: iterating over `.params` is supported only for functions, and `Point` is not a function

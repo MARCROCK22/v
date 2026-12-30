@@ -1,0 +1,67 @@
+diff --git a/vlib/v/tests/generics/generic_method_explicit_args_on_alias_receiver_test.v b/vlib/v/tests/generics/generic_method_explicit_args_on_alias_receiver_test.v
+index 9b7088cd8a41957dfd37ede82dfca0180bc3038e..c8da28e43df45d77b907b2a370d6541fa912923c 100644
+--- a/vlib/v/tests/generics/generic_method_explicit_args_on_alias_receiver_test.v
++++ b/vlib/v/tests/generics/generic_method_explicit_args_on_alias_receiver_test.v
+@@ -95,6 +95,39 @@ fn test_alias_of_a_generic_struct() {
+ 	}).to[u8]() == 4
+ }
+ 
++fn (b Box[T]) kinds[U]() string {
++	return '${T.name},${U.name}'
++}
++
++fn (mut b Box[T]) set[U](value T, _ U) string {
++	b.value = value
++	return '${T.name},${U.name}'
++}
++
++fn test_method_value_on_an_alias_of_a_generic_struct() {
++	b := IntBox{
++		value: 5
++	}
++	to := b.to[f64]
++	assert to() == 5.0
++	kinds := b.kinds[string]
++	assert kinds() == 'int,string'
++	ptr := &b
++	ptr_kinds := ptr.kinds[u8]
++	assert ptr_kinds() == 'int,u8'
++	alias := IntBoxAlias(b)
++	alias_kinds := alias.kinds[bool]
++	assert alias_kinds() == 'int,bool'
++}
++
++fn test_mut_method_value_on_an_alias_of_a_generic_struct() {
++	mut b := IntBox{
++		value: 5
++	}
++	set := b.set[string]
++	assert set(6, 'x') == 'int,string'
++}
++
+ fn test_alias_of_an_array_alias() {
+ 	assert IntsAlias(Ints([1, 2, 3])).total[f64]() == 6.0
+ }
+diff --git a/vlib/v/transform/monomorphize.v b/vlib/v/transform/monomorphize.v
+index f745a6e6d8882cf746b99bd4c5fb5e1524fedc34..351727926df639cd5fecc8d0ed25634f71224d7a 100644
+--- a/vlib/v/transform/monomorphize.v
++++ b/vlib/v/transform/monomorphize.v
+@@ -629,10 +629,16 @@ fn (mut t Transformer) explicit_generic_method_value_specialization(id NodeId, n
+ 	receiver_params := t.generic_receiver_param_names(decl)
+ 	declaring_receiver := t.generic_method_value_declaring_receiver(receiver_type, decl,
+ 		module_name) or { GenericMethodValueReceiver{ typ: receiver_type } }
+-	mut fixed := t.receiver_fixed_type_args(decl, declaring_receiver.typ)
++	mut declaring_type := declaring_receiver.typ
++	if t.generic_arg_is_alias_name_id(declaring_type, module_name) {
++		// The name of an alias has no type arguments: the struct it names has them.
++		declaring_type = t.trim_all_pointer_type(t.generic_inference_alias_target(declaring_type,
++			module_name))
++	}
++	mut fixed := t.receiver_fixed_type_args(decl, declaring_type)
+ 	if decl.node.children_count > 0 {
+ 		receiver_param := t.a.child_node(&decl.node, 0)
+-		t.infer_generic_receiver_suffix_args(receiver_param.typ, declaring_receiver.typ, mut fixed)
++		t.infer_generic_receiver_suffix_args(receiver_param.typ, declaring_type, mut fixed)
+ 	}
+ 	explicit := normalize_generic_args(type_args, module_name)
+ 	own := param_names.filter(it !in receiver_params)
