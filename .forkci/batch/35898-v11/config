@@ -1,0 +1,8 @@
+BASE_SHA=8b5595c7eeecc1e94fedbda81ae32bc64e9a4a28
+BASE_RUN_CFG=52624607664
+OSES='ubuntu-24.04'
+FLAGS='default|-cc gcc|-no-parallel'
+NEW_PROD=0
+PROBE_JOBS=6
+NEAR='vlib/v/gen/fastc/compiler_bootstrap_test.v vlib/v/tests/sumtypes vlib/v/tests/same_name_interface_and_sumtype vlib/v/tests/aliases vlib/v/tests/generics vlib/v/tests/structs vlib/v/tests/options vlib/v/tests/interfaces vlib/v/tests/maps vlib/json2 vlib/datatypes vlib/v/transform'
+
