@@ -1,0 +1,8 @@
+1.5
+f64,int
+[]f64,f64
+map[string]f64,f64
+s
+string,int
+[]string,string
+map[string]string,string

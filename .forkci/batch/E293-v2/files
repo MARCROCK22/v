@@ -1,0 +1,2 @@
+vlib/v/gen/c/fn.v
+vlib/v/tests/fns/method_value_of_pointer_to_local_test.v

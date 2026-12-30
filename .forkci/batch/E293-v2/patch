@@ -1,0 +1,76 @@
+diff --git a/vlib/v/gen/c/fn.v b/vlib/v/gen/c/fn.v
+index 8dd34187e40f12e157b486d2630626cc87982c02..decf290585f5a8aa44bd29f8b0ceeb7d5d402f42 100644
+--- a/vlib/v/gen/c/fn.v
++++ b/vlib/v/gen/c/fn.v
+@@ -4789,7 +4789,9 @@ fn (mut g FlatGen) gen_method_value_closure(selector_id flat.NodeId, base_id fla
+ 	base_pointer_depth := cgen_type_pointer_depth(base_type)
+ 	receiver_pointer_depth := cgen_type_pointer_depth(params[0])
+ 	base_node := g.a.node(base_id)
++	// A receiver that is a value is copied below in any case.
+ 	pointer_alias_to_local := base_node.kind == .ident && base_pointer_depth > 0
++		&& receiver_pointer_depth > 0
+ 		&& g.local_pointer_alias_source(base_node.value) != none
+ 	// Pointer-receiver method values still backed by addressable stack values need
+ 	// durable context storage. The transform heap-promotes callback-argument locals,
+diff --git a/vlib/v/tests/fns/method_value_of_pointer_to_local_test.v b/vlib/v/tests/fns/method_value_of_pointer_to_local_test.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..2d9a1d039082824b85fec134f5e475c12cc822dc
+--- /dev/null
++++ b/vlib/v/tests/fns/method_value_of_pointer_to_local_test.v
+@@ -0,0 +1,56 @@
++// A method named without a call on a pointer to a local, `p.plus`, for a method
++// whose receiver is a value and for one whose receiver is a pointer.
++struct Counter {
++	n int
++}
++
++fn (c Counter) plus(x int) int {
++	return c.n + x
++}
++
++fn (c &Counter) minus(x int) int {
++	return c.n - x
++}
++
++fn (c Counter) pair[T](x T) string {
++	return '${c.n}:${x}'
++}
++
++fn apply(f fn (int) int, x int) int {
++	return f(x)
++}
++
++fn plus_of_local() fn (int) int {
++	c := Counter{
++		n: 20
++	}
++	p := &c
++	return p.plus
++}
++
++fn test_the_receiver_is_a_value() {
++	c := Counter{
++		n: 3
++	}
++	p := &c
++	plus := p.plus
++	assert plus(4) == 7
++	assert apply(p.plus, 5) == 8
++	pair := p.pair[string]
++	assert pair('a') == '3:a'
++}
++
++fn test_the_receiver_is_a_pointer() {
++	c := Counter{
++		n: 3
++	}
++	p := &c
++	minus := p.minus
++	assert minus(1) == 2
++	assert apply(p.minus, 2) == 1
++}
++
++fn test_the_value_is_used_after_the_function_of_the_local() {
++	plus := plus_of_local()
++	assert plus(1) == 21
++}

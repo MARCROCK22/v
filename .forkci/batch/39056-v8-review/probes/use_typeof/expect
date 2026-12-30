@@ -1,0 +1,4 @@
+fn (int) string
+fn (f64) f64
+fn (int) string
+fn (string) string

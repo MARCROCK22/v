@@ -1,0 +1,259 @@
+diff --git a/vlib/v/flat/flat.v b/vlib/v/flat/flat.v
+index 1003f68c54acf04506d742e92c8dd72a10fb1159..0a71cc812bc9111e2b2e28c6d656bac87a59c863 100644
+--- a/vlib/v/flat/flat.v
++++ b/vlib/v/flat/flat.v
+@@ -471,6 +471,9 @@ pub const node_flag_in_range_index = u8(8)
+ // node_flag_retained_reference marks an implicit `&temporary` retained by a field.
+ // It uses the same bit on prefix nodes; the C backend must copy its backing value.
+ pub const node_flag_retained_reference = u8(8)
++// node_flag_value_named_like_module marks the identifier of a value that has the name of a
++// module (see Node.is_value_named_like_module()). The bit is shared with the flags above.
++pub const node_flag_value_named_like_module = u8(8)
+ // node_flag_mut_builtin_pointer_param marks a source `mut p voidptr`/`byteptr`/`charptr`
+ // parameter before the parser folds its mutable caller slot into the type text.
+ pub const node_flag_mut_builtin_pointer_param = u8(16)
+@@ -544,7 +547,7 @@ pub fn clone_node_flags(source &Node, skip_ownership_drops bool) u8 {
+ 	mut flags := node_flags(skip_ownership_drops, source.is_static_type_method())
+ 	flags |= source.flags & (node_flag_embed_payload | node_flag_freed_assignment |
+ 		node_flag_mut_builtin_pointer_param | node_flag_literal_interpolation_text |
+-		node_flag_detached_spawn | node_flag_variadic_call)
++		node_flag_detached_spawn | node_flag_variadic_call | node_flag_value_named_like_module)
+ 	return flags
+ }
+ 
+@@ -654,6 +657,14 @@ pub fn (n &Node) is_detached_spawn() bool {
+ 	return (n.flags & node_flag_detached_spawn) != 0
+ }
+ 
++// is_value_named_like_module reports whether this identifier, the base of a method, is a value
++// although a file of the program imports a module with its name. The checker marks it: only the
++// checker has the scopes of the function.
++@[inline]
++pub fn (n &Node) is_value_named_like_module() bool {
++	return n.kind == .ident && (n.flags & node_flag_value_named_like_module) != 0
++}
++
+ // skip_ownership_drops reports whether this scope node must not consume
+ // ownership drops.
+ @[inline]
+diff --git a/vlib/v/flat/flat_test.v b/vlib/v/flat/flat_test.v
+index fb90cd9e856c08a062bef02f98833e301717b8a5..6c1601f39c7581fe7dfc627d7c95653fa8d56a04 100644
+--- a/vlib/v/flat/flat_test.v
++++ b/vlib/v/flat/flat_test.v
+@@ -10,6 +10,13 @@ fn test_generic_parameter_and_embed_payload_flags_are_kind_specific() {
+ 	}
+ }
+ 
++fn test_the_copy_of_an_identifier_stays_a_value_with_the_name_of_a_module() {
++	base := Node{ kind: .ident, flags: node_flag_value_named_like_module }
++	clone := Node{ kind: .ident, flags: clone_node_flags(base, false) }
++	assert clone.is_value_named_like_module()
++	assert !Node{ kind: .index, flags: node_flag_in_range_index }.is_value_named_like_module()
++}
++
+ fn discard_capacity_on_worker() bool {
+ 	test_discard_unused_capacity_preserves_live_nodes_and_later_appends()
+ 	$if prealloc {
+diff --git a/vlib/v/tests/generics/generics_from_modules/labelmodule/labelmodule.v b/vlib/v/tests/generics/generics_from_modules/labelmodule/labelmodule.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..980e33d36d84108c74870b80ddfef6406b90a6fa
+--- /dev/null
++++ b/vlib/v/tests/generics/generics_from_modules/labelmodule/labelmodule.v
+@@ -0,0 +1,6 @@
++module labelmodule
++
++// label has the name and the signature of a method of its callers.
++pub fn label[U](u U) string {
++	return 'module ${u}'
++}
+diff --git a/vlib/v/tests/generics/generics_from_modules/labeluser/labeluser.v b/vlib/v/tests/generics/generics_from_modules/labeluser/labeluser.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..f175adc983b3f31477fb7ab994fc6d988b5717ac
+--- /dev/null
++++ b/vlib/v/tests/generics/generics_from_modules/labeluser/labeluser.v
+@@ -0,0 +1,8 @@
++module labeluser
++
++import v.tests.generics.generics_from_modules.labelmodule
++
++// module_label calls the function of labelmodule.
++pub fn module_label(n int) string {
++	return labelmodule.label[int](n)
++}
+diff --git a/vlib/v/tests/generics/generics_from_modules/loop_variable_named_like_module_test.v b/vlib/v/tests/generics/generics_from_modules/loop_variable_named_like_module_test.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..17af11668104a1cd926e480ac3ec924cac324b65
+--- /dev/null
++++ b/vlib/v/tests/generics/generics_from_modules/loop_variable_named_like_module_test.v
+@@ -0,0 +1,35 @@
++import v.tests.generics.generics_from_modules.labelmodule
++
++struct Wrapped[T] {
++	value T
++}
++
++fn (w Wrapped[T]) label[U](u U) string {
++	return 'method ${w.value} ${u}'
++}
++
++fn test_a_loop_variable_hides_the_module_until_the_end_of_the_loop() {
++	mut labels := []string{}
++	for labelmodule in [Wrapped[int]{1}, Wrapped[int]{2}] {
++		labels << labelmodule.label[int](3)
++		value := labelmodule.label[string]
++		labels << value('s')
++	}
++	assert labels == ['method 1 3', 'method 1 s', 'method 2 3', 'method 2 s']
++	assert labelmodule.label[int](4) == 'module 4'
++	after := labelmodule.label[int]
++	assert after(5) == 'module 5'
++}
++
++fn labels_of[A](a A) string {
++	mut text := ''
++	for labelmodule in [Wrapped[A]{a}] {
++		text += labelmodule.label[A](a) + ', ' + labelmodule.label(a)
++	}
++	return text + ', ' + labelmodule.label[A](a)
++}
++
++fn test_a_loop_variable_hides_the_module_in_a_generic_function() {
++	assert labels_of(6) == 'method 6 6, method 6 6, module 6'
++	assert labels_of('t') == 'method t t, method t t, module t'
++}
+diff --git a/vlib/v/tests/generics/generics_from_modules/variable_named_like_module_of_other_file_test.v b/vlib/v/tests/generics/generics_from_modules/variable_named_like_module_of_other_file_test.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..3b983e2d841db162dec98dd1331ab69add249581
+--- /dev/null
++++ b/vlib/v/tests/generics/generics_from_modules/variable_named_like_module_of_other_file_test.v
+@@ -0,0 +1,37 @@
++import v.tests.generics.generics_from_modules.labeluser
++
++struct Wrapped[T] {
++	value T
++}
++
++fn (w Wrapped[T]) label[U](u U) string {
++	return 'method ${w.value} ${u}'
++}
++
++// This file does not import labelmodule: the name can only be the variable.
++fn test_a_local_variable_has_the_name_of_a_module_that_another_file_imports() {
++	labelmodule := Wrapped[int]{1}
++	assert labelmodule.label[int](2) == 'method 1 2'
++	value := labelmodule.label[string]
++	assert value('s') == 'method 1 s'
++	in_closure := fn [labelmodule] () string {
++		return labelmodule.label[bool](true)
++	}
++	assert in_closure() == 'method 1 true'
++	assert labeluser.module_label(3) == 'module 3'
++}
++
++fn label_of_parameter[A](labelmodule Wrapped[A], a A) string {
++	return labelmodule.label[A](a) + ', ' + labelmodule.label(a)
++}
++
++fn (labelmodule Wrapped[T]) own_label(a T) string {
++	return labelmodule.label[T](a)
++}
++
++fn test_a_parameter_or_a_receiver_has_the_name_of_a_module() {
++	assert label_of_parameter(Wrapped[int]{4}, 5) == 'method 4 5, method 4 5'
++	assert label_of_parameter(Wrapped[string]{'t'}, 'u') == 'method t u, method t u'
++	receiver := Wrapped[int]{6}
++	assert receiver.own_label(7) == 'method 6 7'
++}
+diff --git a/vlib/v/transform/fn.v b/vlib/v/transform/fn.v
+index 7c728e6cccb5b4268a9e8d88ec749cfc7de8adde..10eba6d6715e71639da784768f9fc91ed5287669 100644
+--- a/vlib/v/transform/fn.v
++++ b/vlib/v/transform/fn.v
+@@ -3173,7 +3173,7 @@ fn (t &Transformer) call_selector_base_is_namespace(base_id NodeId, method strin
+ fn (t &Transformer) is_import_alias_ident(id NodeId) bool {
+ 	if id < 0 || isnil(t.tc) { return false }
+ 	node := t.node_value(id)
+-	if node.kind != .ident { return false }
++	if node.kind != .ident || node.is_value_named_like_module() { return false }
+ 	// A module may export a constant with the same short name as the import
+ 	// alias (`import core.flags`, where that module also exports `flags`). In a
+ 	// selector callee such as `flags.parse()`, the file import remains the
+diff --git a/vlib/v/transform/monomorphize.v b/vlib/v/transform/monomorphize.v
+index f745a6e6d8882cf746b99bd4c5fb5e1524fedc34..ccc22bcd29e50de3879317e19d5c71d46101890e 100644
+--- a/vlib/v/transform/monomorphize.v
++++ b/vlib/v/transform/monomorphize.v
+@@ -867,6 +867,10 @@ fn (t &Transformer) explicit_generic_fn_value_decl_candidates(id NodeId, base_id
+ 	if qualifier.kind != .ident {
+ 		return []string{}
+ 	}
++	// `shapes.names[int]` on a value `shapes` is a method value, which the check recorded.
++	if qualifier.is_value_named_like_module() && t.tc.resolved_call_name(id) != none {
++		return []string{}
++	}
+ 	file_name := t.node_file_or(int(id), t.node_file_or(int(base_id), t.cur_file))
+ 	imported_module := if mod := t.file_import_module(file_name, qualifier.value_text()) {
+ 		mod
+@@ -8566,7 +8570,8 @@ fn (mut t Transformer) unshadowed_generic_call_decl_key(id NodeId, node Node, ca
+ 			}
+ 		}
+ 		base := t.node_value(base_id)
+-		if base.kind == .ident && t.ident_is_import_alias(base.value_text()) {
++		if base.kind == .ident && !base.is_value_named_like_module()
++			&& t.ident_is_import_alias(base.value_text()) {
+ 			mod_name := t.import_alias_module(base.value_text())
+ 			for candidate in ['${mod_name}.${callee.value_text()}',
+ 				'${base.value_text()}.${callee.value_text()}'] {
+diff --git a/vlib/v/types/checker_tail.v b/vlib/v/types/checker_tail.v
+index fafbec7a3b4e733df8ceae9f0895e8ab8700207e..64f5774ac6aade3369b355a6d0e9558e269224d6 100644
+--- a/vlib/v/types/checker_tail.v
++++ b/vlib/v/types/checker_tail.v
+@@ -5755,6 +5755,7 @@ fn (mut tc TypeChecker) check_call(id flat.NodeId, node flat.Node) {
+ 		tc.check_sum_constructor_call(id, node, sum_name_source_id)
+ 		return
+ 	}
++	tc.mark_value_named_like_module(tc.unindexed_callee(&node))
+ 	if info0 := tc.resolve_call_info(id, node) {
+ 		if info0.return_type.is_meta_type() && tc.meta_evaluation_depth == 0
+ 			&& !tc.fn_context.return_type.is_meta_type() {
+@@ -9560,6 +9561,30 @@ fn (tc &TypeChecker) imported_fn_key(module_name string, fn_name string) ?string
+ 	return none
+ }
+ 
++// mark_value_named_like_module marks the base of `selector`, as in `shapes.names[int]`, if it is
++// a value of this function or file and not the module `shapes` that a file of the program imports.
++fn (mut tc TypeChecker) mark_value_named_like_module(selector &flat.Node) {
++	if selector.kind != .selector || selector.children_count == 0 {
++		return
++	}
++	base_id := tc.a.child(selector, 0)
++	base := tc.a.node(base_id)
++	if base.kind != .ident || base.value !in tc.imports {
++		return
++	}
++	if tc.non_file_scope_type(base.value) == none {
++		// A constant or a global is hidden by an import of its own file.
++		if tc.has_active_import(base.value) {
++			return
++		}
++		typ := tc.resolve_type(base_id)
++		if typ is Unknown || typ is Void {
++			return
++		}
++	}
++	tc.a.nodes[int(base_id)].flags |= flat.node_flag_value_named_like_module
++}
++
+ fn (tc &TypeChecker) unindexed_callee(node &flat.Node) &flat.Node {
+ 	callee := tc.a.child_node(node, 0)
+ 	if callee.kind == .index && callee.children_count > 0 {
+diff --git a/vlib/v/types/checker_tail_stmt.v b/vlib/v/types/checker_tail_stmt.v
+index 6dd8416c15be7ae6814c208821d0bb46750b5f99..624fccdc1d041b1273386ce2b26a053aceb29f26 100644
+--- a/vlib/v/types/checker_tail_stmt.v
++++ b/vlib/v/types/checker_tail_stmt.v
+@@ -21960,6 +21960,7 @@ fn (mut tc TypeChecker) check_generic_method_value(id flat.NodeId, node flat.Nod
+ 		&& (receiver.value in tc.imports || tc.type_symbol_known(receiver.source_value_id())) {
+ 		return none
+ 	}
++	tc.mark_value_named_like_module(selector)
+ 	info := tc.resolve_generic_call_info(id, node, true) or { return none }
+ 	if !info.has_receiver || info.params.len == 0
+ 		|| (tc.fn_generic_params[info.name] or { []u32{} }).len == 0 {

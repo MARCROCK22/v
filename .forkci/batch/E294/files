@@ -1,0 +1,10 @@
+vlib/v/flat/flat.v
+vlib/v/flat/flat_test.v
+vlib/v/tests/generics/generics_from_modules/labelmodule/labelmodule.v
+vlib/v/tests/generics/generics_from_modules/labeluser/labeluser.v
+vlib/v/tests/generics/generics_from_modules/loop_variable_named_like_module_test.v
+vlib/v/tests/generics/generics_from_modules/variable_named_like_module_of_other_file_test.v
+vlib/v/transform/fn.v
+vlib/v/transform/monomorphize.v
+vlib/v/types/checker_tail.v
+vlib/v/types/checker_tail_stmt.v
