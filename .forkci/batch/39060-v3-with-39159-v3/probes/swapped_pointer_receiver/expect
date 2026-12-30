@@ -1,0 +1,3 @@
+string,int,bool
+string,int,u8
+string,int,f32

@@ -1,0 +1,10 @@
+vlib/v/compiler_tests/type_checker_errors_test.v
+vlib/v/tests/autofree_method_of_generic_call_test.v
+vlib/v/tests/generics/generic_call_slice_for_in_test.v
+vlib/v/tests/options/index_or_block_option_context_test.v
+vlib/v/transform/or.v
+vlib/v/transform/transform.v
+vlib/v/transform/type_propagation.v
+vlib/v/types/checker_parallel.v
+vlib/v/types/checker_tail.v
+vlib/v/types/checker_tail_stmt.v

@@ -1,0 +1,3 @@
+string,bool
+string,int
+int,string

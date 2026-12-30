@@ -1,0 +1,5 @@
+string,bool
+string,bool
+0 string,int
+1 string,int
+k f64,int

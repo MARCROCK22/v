@@ -1,0 +1,12 @@
+vlib/v/tests/generics/alias_receiver_ctx/ctx.v
+vlib/v/tests/generics/generic_alias_with_the_name_of_its_target_test.v
+vlib/v/tests/generics/generic_method_explicit_args_on_alias_receiver_test.v
+vlib/v/tests/generics/generic_receiver_method_alias_argument_test.v
+vlib/v/tests/generics/generics_method_on_receiver_aliases_types_test.v
+vlib/v/transform/array.v
+vlib/v/transform/fn.v
+vlib/v/transform/for.v
+vlib/v/transform/monomorphize.v
+vlib/v/transform/monomorphize_test.v
+vlib/v/transform/transform.v
+vlib/v/types/checker_tail.v

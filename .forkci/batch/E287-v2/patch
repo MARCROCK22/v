@@ -1,0 +1,171 @@
+diff --git a/vlib/v/gen/c/struct.v b/vlib/v/gen/c/struct.v
+index 8fb5e8d193c2ccea40dd536fe0f4f21734e08add..51c3a3afb42214b16d14e53033b5009e1a188dc2 100644
+--- a/vlib/v/gen/c/struct.v
++++ b/vlib/v/gen/c/struct.v
+@@ -888,7 +888,8 @@ fn (mut g FlatGen) gen_struct_init(id flat.NodeId) {
+ 	} else {
+ 		g.struct_init_c_type_name(init_value)
+ 	}
+-	if flat.source_type_shape(init_value).has(.bracketed) {
++	if flat.source_type_shape(init_value).has(.bracketed)
++		&& !g.is_generic_interface_application(init_value) {
+ 		if qualified_name := g.unique_qualified_struct_c_type(name) {
+ 			name = qualified_name
+ 		}
+@@ -982,7 +983,8 @@ fn (mut g FlatGen) gen_struct_init(id flat.NodeId) {
+ 	}
+ 	is_union_init := init_value in g.tc.unions || lookup_source_name in g.tc.unions
+ 		|| lookup_name in g.tc.unions
+-	if flat.source_type_shape(init_value).has(.bracketed) {
++	if flat.source_type_shape(init_value).has(.bracketed)
++		&& !g.is_generic_interface_application(init_value) {
+ 		if qualified_name := g.unique_qualified_struct_c_type(name) {
+ 			name = qualified_name
+ 		}
+@@ -5258,10 +5260,29 @@ fn (mut g FlatGen) struct_init_c_type_name_uncached(type_name_id u32) string {
+ 	return g.struct_cname(info.full_name_text())
+ }
+ 
++// is_generic_interface_application reports whether `type_name_id` (`Reader[int]`)
++// names a generic interface of `main`. A struct `Reader[T]` that an imported module
++// declares has the same short name, but it is another type.
++fn (g &FlatGen) is_generic_interface_application(type_name_id u32) bool {
++	if !flat.source_type_shape(type_name_id).has(.bracketed) {
++		return false
++	}
++	base_id := flat.source_type_syntax(type_name_id).generic_base()
++	if base_id !in g.tc.interface_names {
++		return false
++	}
++	// The body of a function of that module can use the short name of its own struct.
++	g.find_struct_decl(base_id) or { return true }
++	return false
++}
++
+ // concrete_generic_struct_init_ct finds the C type of the materialized struct
+ // instance a generic application spelling names. It scans the whole struct
+ // registry, which cgen no longer changes, so the answer is memoized per spelling.
+ fn (g &FlatGen) concrete_generic_struct_init_ct(type_name_id u32) ?string {
++	if g.is_generic_interface_application(type_name_id) {
++		return none
++	}
+ 	if !isnil(g.generic_init_ct_cache) {
+ 		mut cache := g.generic_init_ct_cache
+ 		if cached := cache.get_id(type_name_id) {
+@@ -5899,6 +5920,11 @@ fn (g &FlatGen) find_struct_decl_fallback(type_name_id u32) ?StructDeclInfo {
+ 		return none
+ 	}
+ 	if info := g.struct_decl_short_infos[type_name_id] {
++		// An interface of `main` has a bare name, too. A struct that an imported
++		// module declares with the same name is not its declaration.
++		if type_name_id in g.tc.interface_names {
++			return none
++		}
+ 		return info
+ 	}
+ 	return none
+diff --git a/vlib/v/tests/same_name_interface_and_struct/main_interface_struct_homonym_test.v b/vlib/v/tests/same_name_interface_and_struct/main_interface_struct_homonym_test.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..dad1b0960e0f4b8746bb165f51ec9a3960de12fe
+--- /dev/null
++++ b/vlib/v/tests/same_name_interface_and_struct/main_interface_struct_homonym_test.v
+@@ -0,0 +1,77 @@
++module main
++
++import rowreader
++import valuecell
++
++// `rowreader.Reader` is a struct. The value of a `Reader` of this file must not
++// get the type or the fields of that struct in the C code.
++interface Reader {
++	label() string
++}
++
++struct Tag {
++	n int
++}
++
++fn (t Tag) label() string {
++	return 'tag ${t.n}'
++}
++
++struct Item {
++	reader Reader
++}
++
++fn (a Item) == (b Item) bool {
++	return a.reader.label() == b.reader.label()
++}
++
++fn label_of(reader Reader) string {
++	return reader.label()
++}
++
++fn test_main_interface_does_not_get_the_type_of_an_imported_struct() {
++	mut rows := rowreader.new_reader(['a,b'])
++	assert rows.read()! == ['a', 'b']
++	items := [Item{Tag{1}}, Item{Tag{2}}]
++	found := Item{Tag{2}} in items
++	missing := Item{Tag{3}} in items
++	assert found
++	assert !missing
++	item := Item{Tag{4}}
++	assert item.reader.label() == 'tag 4'
++	assert label_of(Tag{5}) == 'tag 5'
++	reader := Reader(Tag{6})
++	assert reader is Tag
++	assert reader.label() == 'tag 6'
++}
++
++// `valuecell.Cell[T]` is a struct.
++interface Cell[T] {
++	get() T
++}
++
++fn (t Tag) get() int {
++	return t.n
++}
++
++struct Holder {
++	cell Cell[int]
++}
++
++fn (a Holder) == (b Holder) bool {
++	return a.cell.get() == b.cell.get()
++}
++
++fn test_main_generic_interface_does_not_get_the_type_of_an_imported_struct() {
++	assert valuecell.first([7, 8]) == 7
++	assert valuecell.Cell[int]{
++		value: 3
++	}.value == 3
++	holders := [Holder{Tag{1}}, Holder{Tag{2}}]
++	found := Holder{Tag{2}} in holders
++	missing := Holder{Tag{3}} in holders
++	assert found
++	assert !missing
++	holder := Holder{Tag{4}}
++	assert holder.cell.get() == 4
++}
+diff --git a/vlib/v/tests/same_name_interface_and_struct/valuecell/valuecell.v b/vlib/v/tests/same_name_interface_and_struct/valuecell/valuecell.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..9eda0dd8e0685885d14af4f6f43d54e230fbf32e
+--- /dev/null
++++ b/vlib/v/tests/same_name_interface_and_struct/valuecell/valuecell.v
+@@ -0,0 +1,16 @@
++module valuecell
++
++// Cell is a generic struct. Programs that import this module can have a generic
++// interface with the same name.
++pub struct Cell[T] {
++pub:
++	value T
++}
++
++// first returns the value of a `Cell` that this module builds itself.
++pub fn first[T](values []T) T {
++	cell := Cell[T]{
++		value: values[0]
++	}
++	return cell.value
++}

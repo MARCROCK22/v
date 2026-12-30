@@ -1,0 +1,4 @@
+string,bool
+int,bool
+['int,u8']
+['int,u16']
