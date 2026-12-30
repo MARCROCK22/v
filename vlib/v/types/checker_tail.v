@@ -1440,6 +1440,10 @@ fn (mut tc TypeChecker) check_lvalue_mutability(id flat.NodeId) {
 		tc.record_value_error(.assignment_mismatch, '`${root.value}` is `shared` and needs explicit lock for `v.ast.SelectorExpr`', root_id)
 		return
 	}
+	if const_id := tc.lvalue_module_constant(id, root_id) {
+		tc.record_error_at(.assignment_mismatch, 'cannot modify constant `${tc.source_text_for_node(const_id)}`', const_id, tc.a.node(const_id).pos)
+		return
+	}
 	if tc.ident_is_mutable_lvalue(root.value) {
 		return
 	}
@@ -1579,6 +1583,25 @@ fn (tc &TypeChecker) lvalue_root_ident(id flat.NodeId) ?flat.NodeId {
 		return none
 	}
 	return root
+}
+
+// lvalue_module_constant returns the selector `mod.name` at the root of an lvalue, such as
+// `mod.name.field[0]`, when it names a constant of the module `mod`. The ident `mod` is `root_id`.
+fn (tc &TypeChecker) lvalue_module_constant(id flat.NodeId, root_id flat.NodeId) ?flat.NodeId {
+	root_name := tc.a.node(root_id).value
+	if tc.resolve_import_alias(root_name) == none || tc.ident_resolves_to_value(root_name) {
+		return none
+	}
+	mut current := id
+	for {
+		node := tc.checked_node(current)?
+		base_id := tc.first_child_id(node)?
+		if base_id == root_id {
+			return if tc.const_type_for_selector(*node) != none { current } else { none }
+		}
+		current = base_id
+	}
+	return none
 }
 
 // compound_assignment_lvalue_type is the type a compound assignment (`x += 1`)
@@ -11949,6 +11972,10 @@ fn (tc &TypeChecker) expr_root_constant_name(id flat.NodeId) ?string {
 	return none
 }
 
+fn (tc &TypeChecker) expr_root_module_constant(id flat.NodeId) ?flat.NodeId {
+	return tc.lvalue_module_constant(id, tc.lvalue_root_ident(id)?)
+}
+
 fn (tc &TypeChecker) ident_is_mutable_lvalue(name string) bool {
 	if name == '' {
 		return false
@@ -15480,6 +15507,8 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 			&& !tc.mut_receiver_expr_is_mutable_lvalue(recv_id) && tc.should_diagnose(id) {
 			if const_name := tc.expr_root_constant_name(recv_id) {
 				tc.record_error(.call_arg_mismatch, 'cannot modify constant `${const_name}`', id)
+			} else if const_id := tc.expr_root_module_constant(recv_id) {
+				tc.record_error(.call_arg_mismatch, 'cannot modify constant `${tc.source_text_for_node(const_id)}`', id)
 			} else {
 				receiver := tc.a.node(recv_id)
 				if receiver.kind == .ident {
