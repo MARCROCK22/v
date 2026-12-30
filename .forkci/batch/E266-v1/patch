@@ -1,0 +1,131 @@
+diff --git a/vlib/v/markused/markused.v b/vlib/v/markused/markused.v
+index 02ce19ac082781f74fba6256b43a1047165c4e09..0e24fa1c7daa0f9d3b3f2c1c5e5ce7d2ba4759bf 100644
+--- a/vlib/v/markused/markused.v
++++ b/vlib/v/markused/markused.v
+@@ -4120,7 +4120,11 @@ fn (mut scan RuntimeHelpersScan) enqueue_nodes(a &flat.FlatAst, tc &types.TypeCh
+ 				}
+ 			}
+ 			.struct_init {
+-				if flat.source_type_shape(node.source_value_id()).has(.channel_type) {
++				mut init_type_id := node.source_value_id()
++				if flat.source_type_shape(init_type_id).has(.option_type) {
++					init_type_id = flat.source_type_syntax(init_type_id).raw_base()
++				}
++				if flat.source_type_shape(init_type_id).has(.channel_type) {
+ 					scan.needs_channel_helpers = true
+ 				}
+ 			}
+diff --git a/vlib/v/tests/concurrency/channel_option_literal_test.v b/vlib/v/tests/concurrency/channel_option_literal_test.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..dbef41f81c57cd89245b54546a5127dff5000837
+--- /dev/null
++++ b/vlib/v/tests/concurrency/channel_option_literal_test.v
+@@ -0,0 +1,53 @@
++type Jobs = chan int
++
++struct Worker {
++	queue ?chan int
++}
++
++fn capacity(ch chan int) int {
++	return ch.cap
++}
++
++fn new_queue(size int) ?chan int {
++	return ?chan int{cap: size}
++}
++
++fn new_channel[T](size int) ?chan T {
++	return ?chan T{cap: size}
++}
++
++fn test_option_literal_of_a_channel() {
++	queue := ?chan int{cap: 2}
++	ch := queue or { panic('missing channel') }
++	assert capacity(ch) == 2
++	ch <- 5
++	first := <-ch
++	assert first == 5
++}
++
++fn test_option_literal_of_a_channel_without_fields() {
++	absent := ?chan int{}
++	assert absent == none
++	unbuffered := ?chan int{cap: 0}
++	assert unbuffered != none
++}
++
++fn test_option_literal_of_a_channel_alias() {
++	jobs := ?Jobs{cap: 3}
++	ch := jobs or { panic('missing channel') }
++	assert capacity(ch) == 3
++}
++
++fn test_option_literal_of_a_channel_in_other_places() {
++	returned := new_queue(4) or { panic('missing channel') }
++	assert capacity(returned) == 4
++	worker := Worker{
++		queue: ?chan int{cap: 6}
++	}
++	ch := worker.queue or { panic('missing channel') }
++	assert capacity(ch) == 6
++	words := new_channel[string](1) or { panic('missing channel') }
++	words <- 'hello'
++	word := <-words
++	assert word == 'hello'
++}
+diff --git a/vlib/v/transform/transform.v b/vlib/v/transform/transform.v
+index f2536fff8d4d71e8fe44d39617ccbd64452ee718..93190ab794aef4d6540e26e603863205b48f724e 100644
+--- a/vlib/v/transform/transform.v
++++ b/vlib/v/transform/transform.v
+@@ -25544,6 +25544,16 @@ fn (mut t Transformer) transform_struct_init(id NodeId, node Node) NodeId {
+ 				payload := t.lower_array_init_to_runtime(id, payload_node)
+ 				return t.make_optional_some(payload, optional_target_id)
+ 			}
++			if has_shape(array_type, .channel_type) {
++				if node.children_count == 0 {
++					return t.make_optional_none(optional_target_id)
++				}
++				mut payload_node := node
++				payload_node.set_source_value_id(array_type)
++				payload_node.typ = array_type
++				payload := t.transform_struct_fields(t.a.add_node(payload_node), payload_node)
++				return t.make_optional_some(payload, optional_target_id)
++			}
+ 			if t.is_fixed_array_type(payload_type) {
+ 				if node.children_count == 0 {
+ 					return t.make_optional_none(optional_target_id)
+diff --git a/vlib/v/types/checker_tail_stmt.v b/vlib/v/types/checker_tail_stmt.v
+index 6dd8416c15be7ae6814c208821d0bb46750b5f99..65db864b59c12f8dddc20191d96d3ae1c2ab37e3 100644
+--- a/vlib/v/types/checker_tail_stmt.v
++++ b/vlib/v/types/checker_tail_stmt.v
+@@ -4744,8 +4744,14 @@ fn (mut tc TypeChecker) check_struct_init(id flat.NodeId, node flat.Node) {
+ 		tc.record_error(.unknown_type, 'cannot use type `any` here', id)
+ 		return
+ 	}
+-	if flat.source_type_shape(node.source_value_id()).has(.channel_type) {
+-		elem_id := trimmed_source_type_id(flat.source_type_syntax(node.source_value_id()).raw_base())
++	is_optional_init := flat.source_type_shape(node.source_value_id()).has(.option_type)
++	init_type_id := if is_optional_init {
++		flat.source_type_syntax(node.source_value_id()).raw_base()
++	} else {
++		node.source_value_id()
++	}
++	if flat.source_type_shape(init_type_id).has(.channel_type) {
++		elem_id := trimmed_source_type_id(flat.source_type_syntax(init_type_id).raw_base())
+ 		if flat.source_type_syntax(elem_id).named_type() && !tc.type_name_known(elem_id) {
+ 			tc.record_unknown_decl_type_id(elem_id, id)
+ 		}
+@@ -4753,12 +4759,6 @@ fn (mut tc TypeChecker) check_struct_init(id flat.NodeId, node flat.Node) {
+ 		tc.remember_expr_type(id, tc.parse_type(node.source_value_id()))
+ 		return
+ 	}
+-	is_optional_init := flat.source_type_shape(node.source_value_id()).has(.option_type)
+-	init_type_id := if is_optional_init {
+-		flat.source_type_syntax(node.source_value_id()).raw_base()
+-	} else {
+-		node.source_value_id()
+-	}
+ 	init_type_text := flat.source_type_name(init_type_id)
+ 	is_synthetic_embed := tc.struct_init_is_synthetic_embed(id)
+ 	// A materialized value carries its canonical type, not a constructor written

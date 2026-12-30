@@ -1,0 +1,2 @@
+vlib/v/gen/c/struct.v
+vlib/v/tests/concurrency/channel_reference_literal_test.v

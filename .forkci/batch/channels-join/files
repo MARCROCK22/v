@@ -1,0 +1,13 @@
+vlib/v/gen/c/cleanc.v
+vlib/v/gen/c/fn.v
+vlib/v/gen/c/struct.v
+vlib/v/markused/markused.v
+vlib/v/tests/concurrency/channel_alias_methods_test.v
+vlib/v/tests/concurrency/channel_option_literal_test.v
+vlib/v/tests/concurrency/channel_reference_literal_test.v
+vlib/v/tests/concurrency/channels_test.v
+vlib/v/transform/fn.v
+vlib/v/transform/transform.v
+vlib/v/types/channel_init_test.v
+vlib/v/types/checker_tail.v
+vlib/v/types/checker_tail_stmt.v

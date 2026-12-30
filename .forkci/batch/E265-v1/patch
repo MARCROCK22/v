@@ -1,0 +1,235 @@
+diff --git a/vlib/v/gen/c/cleanc.v b/vlib/v/gen/c/cleanc.v
+index 02c48e4a7c2121367326be3ad7f8f8d8c37526de..add14b317f3772b5372efdb5ded96b488fcde50a 100644
+--- a/vlib/v/gen/c/cleanc.v
++++ b/vlib/v/gen/c/cleanc.v
+@@ -19858,7 +19858,7 @@ fn (mut g FlatGen) gen_access_expr(id flat.NodeId, node &flat.Node) {
+ 				}
+ 			}
+ 			base_type_clean := types.unwrap_pointer(base_type0)
+-			if base_type0 is types.Channel && node.value in ['closed', 'len', 'cap'] {
++			if node.value in ['closed', 'len', 'cap'] && unalias_type(base_type0) is types.Channel {
+ 				if node.value == 'closed' {
+ 					g.write('(atomic_load_u16(&')
+ 					g.gen_expr(base_id)
+diff --git a/vlib/v/gen/c/fn.v b/vlib/v/gen/c/fn.v
+index 8dd34187e40f12e157b486d2630626cc87982c02..1f52f8e38b6dedae8be6ff399e516d7ce40ce7df 100644
+--- a/vlib/v/gen/c/fn.v
++++ b/vlib/v/gen/c/fn.v
+@@ -3033,7 +3033,7 @@ fn (mut g FlatGen) gen_channel_try_call(node flat.Node, fn_node flat.Node) bool
+ 		return false
+ 	}
+ 	base_id := g.a.child(&fn_node, 0)
+-	base_type := concrete_receiver_type(g.usable_expr_type(base_id))
++	base_type := *unalias_type(concrete_receiver_type(g.usable_expr_type(base_id)))
+ 	if base_type !is types.Channel {
+ 		return false
+ 	}
+@@ -11610,7 +11610,7 @@ fn concrete_receiver_type(base_type types.Type) types.Type {
+ }
+ 
+ fn cgen_is_channel_close_receiver_type(base_type &types.Type) bool {
+-	clean_type := concrete_receiver_type(base_type)
++	clean_type := unalias_type(concrete_receiver_type(base_type))
+ 	if clean_type is types.Channel {
+ 		return true
+ 	}
+diff --git a/vlib/v/tests/concurrency/channel_alias_methods_test.v b/vlib/v/tests/concurrency/channel_alias_methods_test.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..dd0cb8840e326ef1ac3840a715bbfee04d9bb3e9
+--- /dev/null
++++ b/vlib/v/tests/concurrency/channel_alias_methods_test.v
+@@ -0,0 +1,89 @@
++type Jobs = chan int
++type SharedJobs = Jobs
++
++struct Worker {
++	jobs Jobs
++}
++
++fn new_jobs(size int) Jobs {
++	return Jobs(chan int{cap: size})
++}
++
++fn close_reference(jobs &Jobs) {
++	jobs.close()
++}
++
++fn test_properties_of_a_channel_alias() {
++	jobs := new_jobs(2)
++	jobs <- 1
++	assert jobs.cap == 2
++	assert jobs.len == 1
++	assert !jobs.closed
++	shared_jobs := SharedJobs(new_jobs(3))
++	assert shared_jobs.cap == 3
++	assert shared_jobs.len == 0
++}
++
++fn test_close_a_channel_alias() {
++	jobs := new_jobs(1)
++	jobs.close()
++	assert jobs.closed
++	shared_jobs := SharedJobs(new_jobs(1))
++	shared_jobs.close()
++	assert shared_jobs.closed
++	worker := Worker{
++		jobs: new_jobs(1)
++	}
++	worker.jobs.close()
++	assert worker.jobs.closed
++	other := new_jobs(1)
++	close_reference(&other)
++	assert other.closed
++}
++
++fn test_close_a_channel_alias_with_an_error() {
++	jobs := new_jobs(1)
++	jobs.close(error('no more jobs'))
++	mut message := ''
++	job := <-jobs or {
++		message = err.msg()
++		-1
++	}
++	assert job == -1
++	assert message == 'no more jobs'
++}
++
++fn test_try_methods_of_a_channel_alias() {
++	jobs := new_jobs(1)
++	assert jobs.try_push(7) == .success
++	assert jobs.try_push(8) == .not_ready
++	mut job := 0
++	assert jobs.try_pop(mut job) == .success
++	assert job == 7
++	assert jobs.try_pop(mut job) == .not_ready
++	shared_jobs := SharedJobs(new_jobs(1))
++	assert shared_jobs.try_push(9) == .success
++	assert shared_jobs.try_pop(mut job) == .success
++	assert job == 9
++}
++
++type Queue = chan int
++type SharedQueue = Queue
++
++fn (q Queue) close() string {
++	return 'own close'
++}
++
++fn (q Queue) try_push(value int) string {
++	return 'own try_push ${value}'
++}
++
++fn test_methods_declared_on_the_alias_come_first() {
++	queue := Queue(chan int{cap: 1})
++	assert queue.close() == 'own close'
++	assert queue.try_push(1) == 'own try_push 1'
++	assert !queue.closed
++	shared_queue := SharedQueue(queue)
++	assert shared_queue.close() == 'own close'
++	assert !queue.closed
++}
+diff --git a/vlib/v/transform/fn.v b/vlib/v/transform/fn.v
+index 7c728e6cccb5b4268a9e8d88ec749cfc7de8adde..51b9cbe2413d836a3f3d55f0f0ac48aab585d471 100644
+--- a/vlib/v/transform/fn.v
++++ b/vlib/v/transform/fn.v
+@@ -12444,6 +12444,7 @@ fn (mut t Transformer) try_lower_channel_method_call(call_id NodeId, node Node)
+ 	}
+ 	base_id := t.first_child(fn_node)
+ 	mut base_type := t.node_or_lvalue_type(base_id)
++	mut is_channel_method := false
+ 	if !isnil(t.tc) {
+ 		if resolved_method := t.tc.resolved_call_name(call_id) {
+ 			channel_method := 'chan.${fn_node.value}'
+@@ -12464,6 +12465,7 @@ fn (mut t Transformer) try_lower_channel_method_call(call_id NodeId, node Node)
+ 				}
+ 				return none
+ 			}
++			is_channel_method = true
+ 		}
+ 	}
+ 	mut clean_type := base_type
+@@ -12472,6 +12474,10 @@ fn (mut t Transformer) try_lower_channel_method_call(call_id NodeId, node Node)
+ 		ptr_depth++
+ 		clean_type = transform_trimmed_type_id(raw_base(clean_type))
+ 	}
++	if is_channel_method {
++		// The receiver can be an alias of a channel that does not declare the method.
++		clean_type = t.normalize_type_alias(clean_type)
++	}
+ 	if clean_type != transform_source_type_chan && !has_shape(clean_type, .channel_type) {
+ 		return t.lower_checker_selected_receiver_method(call_id, node, base_id, 'chan.close')
+ 	}
+diff --git a/vlib/v/types/checker_tail.v b/vlib/v/types/checker_tail.v
+index fafbec7a3b4e733df8ceae9f0895e8ab8700207e..4f0a80a80fa65b8d64d85b0d6685d94f6b39477a 100644
+--- a/vlib/v/types/checker_tail.v
++++ b/vlib/v/types/checker_tail.v
+@@ -9951,22 +9951,8 @@ fn (mut tc TypeChecker) resolve_call_info_uncached(id flat.NodeId, node flat.Nod
+ 			return info
+ 		}
+ 		if clean is Channel {
+-			match fn_node.value {
+-				'close' {
+-					return CallInfo{
+-						name:         'chan.close'
+-						params:       tarr2(base_type, tc.parse_type(ierror_source_interface_name))
+-						return_type:  builtin_void_type
+-						has_receiver: true
+-						is_variadic:  true
+-						params_known: true
+-					}
+-				}
+-				'try_push', 'try_pop' {
+-					params := tarr2(base_type, make_pointer_type(clean.elem_type))
+-					return known_method_call('${base_type.name()}.${fn_node.value}', params, tc.parse_type(checker_source_chan_state))
+-				}
+-				else {}
++			if info := tc.channel_method_call_info(base_type, base_type.name(), clean.elem_type, fn_node.value) {
++				return info
+ 			}
+ 		}
+ 		if clean is String && fn_node.value == 'hex' && tc.is_builtin_hex_receiver(base_type) {
+@@ -10322,6 +10308,14 @@ fn (mut tc TypeChecker) resolve_call_info_uncached(id flat.NodeId, node flat.Nod
+ 				}
+ 			}
+ 		}
++		// An alias of a channel has the methods of the channel. The ones declared on the
++		// alias were looked up above and come first.
++		channel := unalias_type(clean)
++		if channel is Channel {
++			if info := tc.channel_method_call_info(base_type, unalias_type(clean).name(), channel.elem_type, fn_node.value) {
++				return info
++			}
++		}
+ 		if clean is SumType {
+ 			if info := tc.resolve_generic_sum_method(clean.source_type_id(), fn_node.value) {
+ 				return info
+@@ -10553,6 +10547,29 @@ fn (tc &TypeChecker) is_builtin_hex_receiver(typ &Type) bool {
+ 	return clean is Rune || clean is Char
+ }
+ 
++// channel_method_call_info returns the builtin method of a channel. `channel_name` is the
++// spelling of the channel type, also if `receiver` is an alias of it.
++fn (tc &TypeChecker) channel_method_call_info(receiver Type, channel_name string, elem_type &Type, method string) ?CallInfo {
++	match method {
++		'close' {
++			return CallInfo{
++				name:         'chan.close'
++				params:       tarr2(receiver, tc.parse_type(ierror_source_interface_name))
++				return_type:  builtin_void_type
++				has_receiver: true
++				is_variadic:  true
++				params_known: true
++			}
++		}
++		'try_push', 'try_pop' {
++			params := tarr2(receiver, make_pointer_type(elem_type))
++			return known_method_call('${channel_name}.${method}', params, tc.parse_type(checker_source_chan_state))
++		}
++		else {}
++	}
++	return none
++}
++
+ fn (tc &TypeChecker) builtin_receiver_method_call_info(base_type Type, method string) ?CallInfo {
+ 	if method in ['hex', 'bin', 'str_base'] && is_custom_integer(base_type) {
+ 		params := if method == 'str_base' {

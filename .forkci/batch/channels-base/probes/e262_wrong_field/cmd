@@ -1,0 +1,1 @@
+"$V" $F run . > out.txt 2>&1; if grep -q "wrong field" out.txt; then echo refused; else echo accepted; fi

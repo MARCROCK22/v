@@ -1,0 +1,99 @@
+diff --git a/vlib/v/gen/c/struct.v b/vlib/v/gen/c/struct.v
+index 8fb5e8d193c2ccea40dd536fe0f4f21734e08add..097baae754668f2bf500dd6d3b6b4dcfb42775b4 100644
+--- a/vlib/v/gen/c/struct.v
++++ b/vlib/v/gen/c/struct.v
+@@ -845,7 +845,7 @@ fn (mut g FlatGen) gen_struct_init(id flat.NodeId) {
+ 		raw_init_value
+ 	}
+ 	if flat.source_type_shape(init_value).has(.channel_type) {
+-		g.gen_channel_init(node)
++		g.gen_channel_init(node, g.tc.parse_type(flat.source_type_id(node.value_text()[5..])))
+ 		return
+ 	}
+ 	// A generic `T{}` can specialize to `&Struct`. The literal must then escape
+@@ -1976,8 +1976,7 @@ fn (g &FlatGen) lowered_sum_c_field_name(sum_name_id u32, field &flat.Node) stri
+ }
+ 
+ // gen_channel_init emits channel init output for c.
+-fn (mut g FlatGen) gen_channel_init(node flat.Node) {
+-	elem_type := g.tc.parse_type(flat.source_type_id(node.value_text()[5..]))
++fn (mut g FlatGen) gen_channel_init(node flat.Node, elem_type &types.Type) {
+ 	elem_ct := g.value_sizeof_target(elem_type)
+ 	g.write('sync__new_channel_st((u32)(')
+ 	if cap_id := channel_init_field(node, g.a, 'cap') {
+@@ -2054,6 +2053,14 @@ fn (mut g FlatGen) gen_heap_struct_init(node flat.Node) {
+ 		return
+ 	}
+ 	clean_init_type := unalias_type(types.unwrap_all_pointers(parsed_init_type))
++	if clean_init_type is types.Channel {
++		// `&chan int{cap: 1}` points to a copy of the channel value.
++		ct := g.value_c_type(clean_init_type)
++		g.write('(${ct}*)${g.heap_copy_fn(clean_init_type)}(&(${ct}){')
++		g.gen_channel_init(node, clean_init_type.elem_type)
++		g.write('}, sizeof(${ct}))')
++		return
++	}
+ 	// A heap sum literal (a generic `T{}` with `T = &Sum` lowers to the sum's tag and
+ 	// variant fields) is written with the sum's own C type. Looked up by name as a
+ 	// struct, it took another module's struct of that name, v.reflection's `SumType`
+diff --git a/vlib/v/tests/concurrency/channel_reference_literal_test.v b/vlib/v/tests/concurrency/channel_reference_literal_test.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..7b8ace7617a7dc76cbf780462b84c441e517a65b
+--- /dev/null
++++ b/vlib/v/tests/concurrency/channel_reference_literal_test.v
+@@ -0,0 +1,55 @@
++type Jobs = chan int
++
++struct Item {
++	n int
++}
++
++struct Worker {
++	queue &chan int
++}
++
++fn capacity(ch chan int) int {
++	return ch.cap
++}
++
++fn new_queue(size int) &chan int {
++	return &chan int{cap: size}
++}
++
++fn test_reference_to_a_channel_literal() {
++	queue := &chan int{cap: 2}
++	ch := *queue
++	assert capacity(ch) == 2
++	ch <- 5
++	first := <-ch
++	assert first == 5
++}
++
++fn test_reference_to_an_empty_channel_literal() {
++	queue := &chan int{}
++	ch := *queue
++	assert capacity(ch) == 0
++	ch.close()
++	assert ch.closed
++}
++
++fn test_reference_to_a_literal_of_a_channel_alias() {
++	jobs := &Jobs{cap: 4}
++	assert capacity(*jobs) == 4
++}
++
++fn test_references_to_different_channels() {
++	first := new_queue(1)
++	second := new_queue(3)
++	assert capacity(*first) == 1
++	assert capacity(*second) == 3
++	worker := Worker{
++		queue: &chan int{cap: 6}
++	}
++	assert capacity(*worker.queue) == 6
++	items := &chan Item{cap: 1}
++	ch := *items
++	ch <- Item{7}
++	item := <-ch
++	assert item.n == 7
++}

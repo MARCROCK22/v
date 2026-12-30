@@ -1,0 +1,4 @@
+vlib/v/markused/markused.v
+vlib/v/tests/concurrency/channel_option_literal_test.v
+vlib/v/transform/transform.v
+vlib/v/types/checker_tail_stmt.v
