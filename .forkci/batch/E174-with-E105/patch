@@ -1,0 +1,364 @@
+diff --git a/vlib/v/tests/conditions/ifs/if_smartcast_multi_conds_test.v b/vlib/v/tests/conditions/ifs/if_smartcast_multi_conds_test.v
+index a68ce7398c9a0558b214709b3b18a7753b6c34e9..6c09ae4c32150e58e0a0dbad26264bee6bc80e50 100644
+--- a/vlib/v/tests/conditions/ifs/if_smartcast_multi_conds_test.v
++++ b/vlib/v/tests/conditions/ifs/if_smartcast_multi_conds_test.v
+@@ -45,3 +45,40 @@ fn test_if_smartcast_multi_conds() {
+ 	println(ret)
+ 	assert ret
+ }
++
++type ConstCondValue = int | string
++
++const const_cond_text = ConstCondValue('abc')
++const const_cond_number = ConstCondValue(5)
++const const_cond_option = const_cond_get(5)
++
++fn const_cond_get(n int) ?int {
++	return n
++}
++
++fn test_smartcast_of_a_constant_in_the_same_condition() {
++	mut size := 0
++	if const_cond_text is string && const_cond_text.len == 3 {
++		size = const_cond_text.len
++	}
++	assert size == 3
++	if const_cond_text !is string || const_cond_text.len != 3 {
++		assert false
++	}
++	mut found := ''
++	if const_cond_number is int && const_cond_number > 3 {
++		found = 'number'
++	}
++	assert found == 'number'
++	if const_cond_text is string && const_cond_text.len == 3 && const_cond_text[0] == `a` {
++		found = 'text'
++	}
++	assert found == 'text'
++	if const_cond_number !is int || const_cond_number < 3 {
++		assert false
++	}
++	if const_cond_option != none && const_cond_option > 3 {
++		found = 'option'
++	}
++	assert found == 'option'
++}
+diff --git a/vlib/v/tests/conditions/matches/match_smartcast_test.v b/vlib/v/tests/conditions/matches/match_smartcast_test.v
+index 2b2e9725224dedf765441f74f0286ef9f4aa3812..32a2c45beb718b915be73d73aa9b10d887fd2ab1 100644
+--- a/vlib/v/tests/conditions/matches/match_smartcast_test.v
++++ b/vlib/v/tests/conditions/matches/match_smartcast_test.v
+@@ -161,3 +161,33 @@ fn test_nested_sumtype_leaf_match_and_argument() {
+ 	assert describe_nested_match(c) == 'C:3'
+ 	assert describe_nested_match(pass_nested_match(a)) == 'A:1'
+ }
++
++type ConstMatchValue = bool | int | string
++
++const const_match_number = ConstMatchValue(41)
++const const_match_text = ConstMatchValue('abc')
++
++fn describe_const_match() string {
++	return match const_match_text {
++		bool { 'bool' }
++		int { 'int ${const_match_text + 1}' }
++		string { 'string ${const_match_text.len}' }
++	}
++}
++
++fn test_match_on_a_constant_narrows_it_in_each_branch() {
++	number := match const_match_number {
++		string { const_match_number.len }
++		bool { 0 }
++		int { const_match_number + 1 }
++	}
++	assert number == 42
++	mut text := ''
++	match const_match_text {
++		int { text = const_match_text.str() }
++		string { text = const_match_text + '!' }
++		else {}
++	}
++	assert text == 'abc!'
++	assert describe_const_match() == 'string 3'
++}
+diff --git a/vlib/v/tests/interfaces/interface_smartcast_field_access_test.v b/vlib/v/tests/interfaces/interface_smartcast_field_access_test.v
+index abaf9a56d3931456cab70a9c45bc9467467c214a..2c34762a16610f6db48941d54ce63b8f818d45a6 100644
+--- a/vlib/v/tests/interfaces/interface_smartcast_field_access_test.v
++++ b/vlib/v/tests/interfaces/interface_smartcast_field_access_test.v
+@@ -114,3 +114,52 @@ fn test_voidptr_mut_receiver_in_generic_method() {
+ 	bus.publish('hit', unsafe { nil }, unsafe { nil })
+ 	assert c.hits == 2
+ }
++
++// ── (4) smart-cast of a constant of an interface type ─────────────────────
++
++interface ConstShape {
++	area() int
++}
++
++struct ConstSquare {
++	side int
++}
++
++fn (s ConstSquare) area() int {
++	return s.side * s.side
++}
++
++struct ConstCircle {
++	radius int
++}
++
++fn (c ConstCircle) area() int {
++	return 3 * c.radius * c.radius
++}
++
++const const_shape = ConstShape(ConstSquare{4})
++
++fn const_shape_side() int {
++	if const_shape !is ConstSquare {
++		return -1
++	}
++	return const_shape.side
++}
++
++fn test_smartcast_of_a_constant_interface() {
++	mut side := 0
++	if const_shape is ConstSquare {
++		side = const_shape.side
++		assert const_shape.area() == 16
++	}
++	assert side == 4
++	if const_shape is ConstCircle {
++		assert const_shape.radius == 0
++	}
++	assert const_shape_side() == 4
++	match const_shape {
++		ConstSquare { assert const_shape.side == 4 }
++		else { assert false }
++	}
++	assert const_shape.area() == 16
++}
+diff --git a/vlib/v/tests/options/option_none_narrowed_values_test.v b/vlib/v/tests/options/option_none_narrowed_values_test.v
+index 289a9fd1c4a9bf5ff8b9e738981b8d969e037e18..0f5cb02918ba00a2ffa9176f25f7fe2de9da9039 100644
+--- a/vlib/v/tests/options/option_none_narrowed_values_test.v
++++ b/vlib/v/tests/options/option_none_narrowed_values_test.v
+@@ -124,3 +124,32 @@ fn test_nonmutating_else() {
+ 	assert narrowed_with_intermediate(2) == 2
+ 	assert narrowed_with_intermediate(none) == 0
+ }
++
++fn constant_option(n int) ?int {
++	if n == 0 {
++		return none
++	}
++	return n
++}
++
++const narrowed_present = constant_option(5)
++const narrowed_absent = constant_option(0)
++
++fn narrowed_constant_after_return() int {
++	if narrowed_present == none {
++		return -1
++	}
++	return narrowed_present + 1
++}
++
++fn test_none_checks_unwrap_a_constant() {
++	mut seen := 0
++	if narrowed_present != none {
++		seen = narrowed_present + 1
++		assert '${narrowed_present}' == '5'
++	}
++	assert seen == 6
++	assert if narrowed_present == none { 0 } else { narrowed_present * 2 } == 10
++	assert if narrowed_absent == none { 0 } else { narrowed_absent * 2 } == 0
++	assert narrowed_constant_after_return() == 6
++}
+diff --git a/vlib/v/transform/if.v b/vlib/v/transform/if.v
+index 6c3ca371d7f5041240daf3ef9bb5da653ce7c94e..abaf1775b00a6177b28b5841b40390d4ede07ed2 100644
+--- a/vlib/v/transform/if.v
++++ b/vlib/v/transform/if.v
+@@ -2325,12 +2325,14 @@ fn (mut t Transformer) transform_and_chain_smartcasts(cond_id NodeId) NodeId {
+ 	if cond.children_count < 2 { return cond_id }
+ 	lhs_id, rhs_id := t.operands(cond)
+ 	lhs := t.node_value(lhs_id)
++	// Read the names before the transform, which gives a constant its full name: the right operand
++	// has `value`, and not `main.value`.
++	mut lhs_smartcasts := t.left_operand_smartcasts(cond.op, lhs_id, rhs_id)
+ 	new_lhs := t.transform_and_chain_smartcasts(lhs_id)
+ 	lhs_pending := t.take_pending()
+-	lhs_smartcasts := if cond.op == .logical_and {
+-		t.extract_all_is_exprs(lhs_id)
+-	} else {
+-		t.or_chain_smartcasts(lhs_id, rhs_id)
++	// The type of a constant option is known only after the transform.
++	for info in t.left_operand_smartcasts(cond.op, lhs_id, rhs_id) {
++		if !lhs_smartcasts.any(it.expr_name == info.expr_name) { lhs_smartcasts << info }
+ 	}
+ 	for info in lhs_smartcasts {
+ 		t.push_smartcast(info.expr_name, info.variant_name, info.sum_type_name)
+@@ -2356,6 +2358,13 @@ fn (mut t Transformer) transform_and_chain_smartcasts(cond_id NodeId) NodeId {
+ 	return t.make_infix(cond.op, new_lhs, new_rhs)
+ }
+ 
++// left_operand_smartcasts returns the narrowing that the left operand of `&&` or `||` gives the
++// right one.
++fn (t &Transformer) left_operand_smartcasts(op flat.Op, lhs_id NodeId, rhs_id NodeId) []IsExprInfo {
++	if op == .logical_and { return t.extract_all_is_exprs(lhs_id) }
++	return t.or_chain_smartcasts(lhs_id, rhs_id)
++}
++
+ // transform_if_guard_condition transforms transform if guard condition data for transform.
+ fn (mut t Transformer) transform_if_guard_condition(node Node) NodeId {
+ 	if node.kind != .decl_assign || node.children_count < 2 { return flat.empty_node }
+@@ -2801,7 +2810,7 @@ fn (t &Transformer) option_none_cmp_info(cond Node) ?IsExprInfo {
+ 	if opt_id < 0 { return none }
+ 	ek := t.expr_key(opt_id)
+ 	if ek.len == 0 { return none }
+-	mut expr_type := t.original_expr_type(opt_id)
++	mut expr_type := t.narrowing_subject_type(opt_id)
+ 	if !t.is_optional_type_name(expr_type) {
+ 		if sc := t.find_smartcast(ek) {
+ 			expr_type = t.smartcast_target_type(sc)
+@@ -3010,7 +3019,7 @@ fn (t &Transformer) is_expr_subject_type(expr_id NodeId, pattern_id u32) u32 {
+ 			return narrowed
+ 		}
+ 	}
+-	return t.original_expr_type(expr_id)
++	return t.narrowing_subject_type(expr_id)
+ }
+ 
+ // chained_is_expr_subject_type returns the `is` subject type for a later `&&` operand.
+@@ -3035,11 +3044,33 @@ fn (t &Transformer) chained_is_expr_subject_type(expr_id NodeId, key string, pat
+ 				return narrowed
+ 			}
+ 		}
+-		return t.original_expr_type(expr_id)
++		return t.narrowing_subject_type(expr_id)
+ 	}
+ 	return t.is_expr_subject_type(expr_id, pattern_id)
+ }
+ 
++// narrowing_subject_type returns the declared type of an expression that a condition tests.
++// The name of a constant gets its type only in its transform, which comes after the condition
++// is read.
++fn (t &Transformer) narrowing_subject_type(id NodeId) u32 {
++	typ := t.original_expr_type(id)
++	if typ != 0 || !t.valid_node_id(id) { return typ }
++	node := t.a.node(id)
++	return if node.kind == .ident { t.constant_ident_type(node.value) } else { u32(0) }
++}
++
++// constant_ident_type returns the type of the constant that `name` stands for, or 0.
++fn (t &Transformer) constant_ident_type(name string) u32 {
++	if t.var_type_index(name) >= 0 { return 0 }
++	if _ := t.current_module_global_type(name) { return 0 }
++	if !t.current_module_declares_const(name) {
++		if _ := t.imported_global_name(name) { return 0 }
++	}
++	key := t.const_type_key_in_context(name, t.cur_module, t.cur_file) or { return 0 }
++	typ := t.const_type_name(key) or { return 0 }
++	return t.normalize_type_alias(typ)
++}
++
+ // sum_type_for_is_expr supports sum type for is expr handling for Transformer.
+ fn (t &Transformer) sum_type_for_is_expr(expr_type_id u32, variant_id u32) u32 {
+ 	clean_expr_type := t.trim_all_pointer_type(expr_type_id)
+diff --git a/vlib/v/transform/return.v b/vlib/v/transform/return.v
+index ef3558ae460731ea5b64ff352ed5220a1b5cae54..14fc18fbf5a2a50f158a278f4e17869cf9adab85 100644
+--- a/vlib/v/transform/return.v
++++ b/vlib/v/transform/return.v
+@@ -1280,6 +1280,7 @@ fn (mut t Transformer) try_expand_return_match(source_return_id NodeId, node Nod
+ 	if val.kind != .match_stmt || val.children_count < 2 { return none }
+ 	match_expr_id := t.first_child(val)
+ 	match_expr := t.checked_node(match_expr_id) or { return none }
++	subject_key := t.expr_key(match_expr_id)
+ 	needs_temp := match_expr.kind !in [.ident, .int_literal, .bool_literal, .string_literal,
+ 		.char_literal]
+ 	subject_drop := if needs_temp { t.match_subject_drop_type(match_expr_id) } else { u32(0) }
+@@ -1320,6 +1321,7 @@ fn (mut t Transformer) try_expand_return_match(source_return_id NodeId, node Nod
+ 	})
+ 	result << t.build_match_chain(actual_expr_id, match_expr_id, branches, 0, MatchTarget{
+ 		use_kind:          .return_value
++		subject_key:       subject_key
+ 		typ:               ret_typ
+ 		source_return:     source_return_id
+ 		subject_drop:      subject_drop
+diff --git a/vlib/v/transform/transform.v b/vlib/v/transform/transform.v
+index f2536fff8d4d71e8fe44d39617ccbd64452ee718..e41f7ca76a6ddaa02714cd1f6aa0318c63e7761f 100644
+--- a/vlib/v/transform/transform.v
++++ b/vlib/v/transform/transform.v
+@@ -29558,7 +29558,11 @@ fn (mut t Transformer) smartcast_ident_value(name string) ?NodeId {
+ 		if contexts.len == 1 { return payload }
+ 		return t.apply_smartcast_contexts(payload, view_param.payload, contexts[1..])
+ 	}
+-	return t.apply_smartcast_contexts(t.make_ident(name), t.var_type(name), contexts)
++	mut typ := t.var_type(name)
++	if typ == 0 && t.is_interface_type_name(contexts[0].sum_type_name) {
++		typ = t.constant_ident_type(name)
++	}
++	return t.apply_smartcast_contexts(t.make_ident(name), typ, contexts)
+ }
+ 
+ // mut_optional_view_unwrapped_payload returns `*a.value`, the caller's payload, when `name`
+@@ -31928,6 +31932,7 @@ fn (mut t Transformer) lower_remaining_match_subtree(id NodeId, mut visited []u3
+ fn (mut t Transformer) lower_one_match(node Node) NodeId {
+ 	match_expr_id := t.first_child(node)
+ 	match_expr := t.node_value(match_expr_id)
++	subject_key := t.expr_key(match_expr_id)
+ 	result_type := t.match_expr_type(node)
+ 
+ 	needs_temp := match_expr.kind !in [.ident, .int_literal, .bool_literal, .string_literal,
+@@ -31967,6 +31972,7 @@ fn (mut t Transformer) lower_one_match(node Node) NodeId {
+ 		branches << t.child(node, i)
+ 	}
+ 	if_id := t.build_match_chain(actual_expr_id, match_expr_id, branches, 0, MatchTarget{
++		subject_key:  subject_key
+ 		subject_drop: subject_drop
+ 	})
+ 
+@@ -32002,6 +32008,9 @@ enum MatchUse {
+ struct MatchTarget {
+ 	use_kind          MatchUse
+ 	name              string
++	// The key of the subject as the branches write it, read before the subject is transformed.
++	// That gives a constant its full name: the node of `value` becomes `main.value`.
++	subject_key       string
+ 	typ               u32
+ 	source_return     NodeId
+ 	// The type of a subject temporary that each branch frees before its body, or 0.
+@@ -32020,7 +32029,7 @@ fn (mut t Transformer) build_match_chain(subject NodeId, original NodeId, branch
+ 	mut pushed := 0
+ 	if count == 1 {
+ 		if sc := t.match_type_smartcast_context(subject, t.first_child(branch)) {
+-			pushed = t.push_match_smartcasts(t.expr_key(subject), t.expr_key(original), sc, 0)
++			pushed = t.push_match_smartcasts(t.expr_key(subject), target.subject_key, sc, 0)
+ 		}
+ 	}
+ 	mut ids := t.named_variant_binding_decls(subject, branch)
+@@ -32116,7 +32125,7 @@ fn (mut t Transformer) build_variant_chain(subject NodeId, original NodeId, bran
+ 	cond := t.transform_is_expr(test, t.a.nodes[test])
+ 	sc := t.match_type_smartcast_context(subject, pattern) or { SmartcastContext{} }
+ 	key := t.expr_key(subject)
+-	orig_key := t.expr_key(original)
++	orig_key := target.subject_key
+ 	pushed := if sc.sum_type_name != 0 {
+ 		t.push_match_smartcasts(key, orig_key, sc, source_type_id(display))
+ 	} else {
+@@ -32154,6 +32163,7 @@ fn (mut t Transformer) build_variant_chain(subject NodeId, original NodeId, bran
+ fn (mut t Transformer) build_match_value_stmts(node Node, target_name string, target_type_id u32) []NodeId {
+ 	match_expr_id := t.first_child(node)
+ 	match_expr := t.node_value(match_expr_id)
++	subject_key := t.expr_key(match_expr_id)
+ 	needs_temp := match_expr.kind !in [.ident, .int_literal, .bool_literal, .string_literal,
+ 		.char_literal]
+ 	subject_drop := if needs_temp { t.match_subject_drop_type(match_expr_id) } else { u32(0) }
+@@ -32188,6 +32198,7 @@ fn (mut t Transformer) build_match_value_stmts(node Node, target_name string, ta
+ 	result << t.build_match_chain(actual_expr_id, match_expr_id, branches, 0, MatchTarget{
+ 		use_kind:     .value
+ 		name:         target_name
++		subject_key:  subject_key
+ 		typ:          target_type_id
+ 		subject_drop: subject_drop
+ 	})
