@@ -1,0 +1,1 @@
+main.v:5:7: error: cannot have mutable reference to const `app_config.active`

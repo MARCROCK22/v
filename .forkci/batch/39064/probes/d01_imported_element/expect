@@ -1,0 +1,1 @@
+main.v:4:18: error: cannot modify constant `config.items`

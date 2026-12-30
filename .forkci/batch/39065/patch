@@ -1,0 +1,126 @@
+diff --git a/vlib/v/compiler_tests/check_generic_instances_test.v b/vlib/v/compiler_tests/check_generic_instances_test.v
+index 8a0fe5dd68bf1f12bd035bdc8cca6d25c2c859f8..674d0fb281b323b52e7ae1cbc6306a2f4fabb871 100644
+--- a/vlib/v/compiler_tests/check_generic_instances_test.v
++++ b/vlib/v/compiler_tests/check_generic_instances_test.v
+@@ -408,6 +408,102 @@ fn test_a_generic_struct_method_assigning_through_an_immutable_receiver_is_repor
+ 	assert_generic_method_error('method_immutable_receiver.v', '16:2: `b` is immutable, declare it with `mut` to make it mutable')
+ }
+ 
++// Whether a name is a constant does not depend on the type parameters: an
++// instance cannot change one, or make a reference to it, either.
++fn test_a_constant_changed_in_a_generic_function_is_reported() {
++	res := check_program('constant_change', 'struct Limits {
++mut:
++	size  int
++	sides []int
++}
++
++fn (mut l Limits) grow() {
++	l.size++
++}
++
++const limits = Limits{
++	sides: [1, 2]
++}
++const sides = [1, 2]
++
++fn change[T](x T) {
++	limits.size = 3
++	sides << 3
++	limits.grow()
++	mut l := &limits
++	l.size = 3
++	println(x)
++}
++
++struct Box[T] {
++	v T
++}
++
++fn (b Box[T]) change() {
++	limits.sides[0]++
++	println(b.v)
++}
++
++fn main() {
++	change(1)
++	Box[int]{}.change()
++}
++')
++	assert res.exit_code == 1, res.output
++	assert error_lines(res.output).map('${it.all_before(':')}: ${it.all_after(': ')}') == [
++		'26: cannot modify constant `limits`',
++		'27: cannot modify constant `sides`',
++		'28: cannot modify constant `limits`',
++		'29: cannot have mutable reference to const `limits`',
++		'39: cannot modify constant `limits`',
++	], res.output
++}
++
++// A parameter or a local with the name of a constant can be changed, and so can
++// a copy of the constant.
++fn test_other_values_changed_in_a_generic_function_stay_valid() {
++	res := check_program('constant_names', 'struct Limits {
++mut:
++	size  int
++	sides []int
++}
++
++const limits = Limits{
++	sides: [1, 2]
++}
++const sides = [1, 2]
++
++fn change[T](mut limits T) {
++	limits.size = 3
++	mut sides := []int{}
++	sides << 3
++	for mut side in sides {
++		side++
++	}
++	println(sides)
++}
++
++fn copy[T](x T) {
++	mut l := limits
++	l.size = 3
++	mut s := sides.clone()
++	s << 3
++	r := unsafe { &limits }
++	println(r.size + s.len + l.size)
++	println(x)
++}
++
++fn main() {
++	mut l := Limits{}
++	change(mut l)
++	copy(1)
++	println(l)
++}
++')
++	assert res.exit_code == 0, res.output
++	assert error_lines(res.output) == [], res.output
++}
++
+ // Calling a method of a generic struct with fewer arguments than it takes is
+ // reported where the generic caller does so: the missing arguments are not
+ // zeroes.
+diff --git a/vlib/v/types/checker_parallel.v b/vlib/v/types/checker_parallel.v
+index d9a69527dc05f18d44950c2b233be4170b187664..d0703df1a58439bb6558935a5f6b9ccbe8bba358 100644
+--- a/vlib/v/types/checker_parallel.v
++++ b/vlib/v/types/checker_parallel.v
+@@ -4152,10 +4152,12 @@ fn (tc &TypeChecker) capturing_closure_value(node flat.Node) bool {
+ }
+ 
+ // is_concrete_immutability_error reports whether `msg` says that a value is
+-// immutable. The `mut` markers that decide it are declared, not inferred, so
+-// a clone judges them as its open body does.
++// immutable. The `mut` markers and the constants that decide it are declared,
++// not inferred, so a clone judges them as its open body does.
+ fn is_concrete_immutability_error(msg string) bool {
+ 	return msg.contains('is immutable, declare it with `mut`')
++		|| msg.starts_with('cannot modify constant `')
++		|| msg.starts_with('cannot have mutable reference to const `')
+ }
+ 
+ // is_concrete_call_count_error reports whether `msg` says that a call passes

@@ -1,0 +1,2 @@
+main.v:10:2: error: cannot modify constant `limits`
+main.v:11:2: error: cannot modify constant `sides`

@@ -1,0 +1,596 @@
+diff --git a/vlib/v/checker/tests/const_mut_arg_err.out b/vlib/v/checker/tests/const_mut_arg_err.out
+new file mode 100644
+index 0000000000000000000000000000000000000000..492a53931d1d42e15f8b73b22c7cebccdf7d33fd
+--- /dev/null
++++ b/vlib/v/checker/tests/const_mut_arg_err.out
+@@ -0,0 +1,28 @@
++vlib/v/checker/tests/const_mut_arg_err.vv:30:11: error: cannot modify constant `items`
++   28 | 
++   29 | fn main() {
++   30 |     grow(mut items[0])
++      |              ~~~~~
++   31 |     grow(mut limits.item)
++   32 |     fill(mut limits.sides)
++vlib/v/checker/tests/const_mut_arg_err.vv:31:11: error: cannot modify constant `limits`
++   29 | fn main() {
++   30 |     grow(mut items[0])
++   31 |     grow(mut limits.item)
++      |              ~~~~~~
++   32 |     fill(mut limits.sides)
++   33 |     items[0].add_to(mut items[0])
++vlib/v/checker/tests/const_mut_arg_err.vv:32:11: error: cannot modify constant `limits`
++   30 |     grow(mut items[0])
++   31 |     grow(mut limits.item)
++   32 |     fill(mut limits.sides)
++      |              ~~~~~~
++   33 |     items[0].add_to(mut items[0])
++   34 |     unsafe { grow(mut items[0]) }
++vlib/v/checker/tests/const_mut_arg_err.vv:33:22: error: cannot modify constant `items`
++   31 |     grow(mut limits.item)
++   32 |     fill(mut limits.sides)
++   33 |     items[0].add_to(mut items[0])
++      |                         ~~~~~
++   34 |     unsafe { grow(mut items[0]) }
++   35 |     println(items)
+diff --git a/vlib/v/checker/tests/const_mut_arg_err.vv b/vlib/v/checker/tests/const_mut_arg_err.vv
+new file mode 100644
+index 0000000000000000000000000000000000000000..a24ef3f9ceef83ff3ace18af762a86f5111d1e3c
+--- /dev/null
++++ b/vlib/v/checker/tests/const_mut_arg_err.vv
+@@ -0,0 +1,37 @@
++struct Item {
++mut:
++	n int
++}
++
++struct Limits {
++mut:
++	item  Item
++	sides []int
++}
++
++const items = [Item{}]
++const limits = Limits{
++	sides: [1, 2]
++}
++
++fn grow(mut item Item) {
++	item.n++
++}
++
++fn fill(mut sides []int) {
++	sides[0] = 3
++}
++
++fn (i Item) add_to(mut item Item) {
++	item.n += i.n
++}
++
++fn main() {
++	grow(mut items[0])
++	grow(mut limits.item)
++	fill(mut limits.sides)
++	items[0].add_to(mut items[0])
++	unsafe { grow(mut items[0]) }
++	println(items)
++	println(limits)
++}
+diff --git a/vlib/v/checker/tests/modules/assign_to_const_of_imported_module_err.out b/vlib/v/checker/tests/modules/assign_to_const_of_imported_module_err.out
+new file mode 100644
+index 0000000000000000000000000000000000000000..ed83623c87fdc9e112e4dd5652e7d93ea9ba433a
+--- /dev/null
++++ b/vlib/v/checker/tests/modules/assign_to_const_of_imported_module_err.out
+@@ -0,0 +1,49 @@
++vlib/v/checker/tests/modules/assign_to_const_of_imported_module_err/main.v:10:2: error: cannot modify constant `config.size`
++    8 | 
++    9 | fn main() {
++   10 |     config.size = 3
++      |     ~~~~~~~~~~~
++   11 |     config.sides[0]++
++   12 |     config.sides << 3
++vlib/v/checker/tests/modules/assign_to_const_of_imported_module_err/main.v:11:2: error: cannot modify constant `config.sides`
++    9 | fn main() {
++   10 |     config.size = 3
++   11 |     config.sides[0]++
++      |     ~~~~~~~~~~~~
++   12 |     config.sides << 3
++   13 |     config.limits.size += 3
++vlib/v/checker/tests/modules/assign_to_const_of_imported_module_err/main.v:12:2: error: cannot modify constant `config.sides`
++   10 |     config.size = 3
++   11 |     config.sides[0]++
++   12 |     config.sides << 3
++      |     ~~~~~~~~~~~~
++   13 |     config.limits.size += 3
++   14 |     mut n := 0
++vlib/v/checker/tests/modules/assign_to_const_of_imported_module_err/main.v:13:2: error: cannot modify constant `config.limits`
++   11 |     config.sides[0]++
++   12 |     config.sides << 3
++   13 |     config.limits.size += 3
++      |     ~~~~~~~~~~~~~
++   14 |     mut n := 0
++   15 |     n, config.limits.size = 1, 2
++vlib/v/checker/tests/modules/assign_to_const_of_imported_module_err/main.v:15:5: error: cannot modify constant `config.limits`
++   13 |     config.limits.size += 3
++   14 |     mut n := 0
++   15 |     n, config.limits.size = 1, 2
++      |        ~~~~~~~~~~~~~
++   16 |     unsafe {
++   17 |         config.limits.sides[0] = 3
++vlib/v/checker/tests/modules/assign_to_const_of_imported_module_err/main.v:17:3: error: cannot modify constant `config.limits`
++   15 |     n, config.limits.size = 1, 2
++   16 |     unsafe {
++   17 |         config.limits.sides[0] = 3
++      |         ~~~~~~~~~~~~~
++   18 |     }
++   19 |     grow(mut config.limits)
++vlib/v/checker/tests/modules/assign_to_const_of_imported_module_err/main.v:19:11: error: `config.limits` is immutable, declare it with `mut` to make it mutable
++   17 |         config.limits.sides[0] = 3
++   18 |     }
++   19 |     grow(mut config.limits)
++      |              ~~~~~~~~~~~~~
++   20 |     println(n)
++   21 | }
+diff --git a/vlib/v/checker/tests/modules/assign_to_const_of_imported_module_err/config/config.v b/vlib/v/checker/tests/modules/assign_to_const_of_imported_module_err/config/config.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..58c63a08c7da669990f77b247bdd712a612311a2
+--- /dev/null
++++ b/vlib/v/checker/tests/modules/assign_to_const_of_imported_module_err/config/config.v
+@@ -0,0 +1,14 @@
++module config
++
++pub struct Limits {
++pub mut:
++	size  int
++	sides []int
++}
++
++pub const size = 1
++pub const sides = [1, 2]
++pub const limits = Limits{
++	size:  1
++	sides: [1, 2]
++}
+diff --git a/vlib/v/checker/tests/modules/assign_to_const_of_imported_module_err/main.v b/vlib/v/checker/tests/modules/assign_to_const_of_imported_module_err/main.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..2680e27d703908aa343cc88f05a711ff0aaf076f
+--- /dev/null
++++ b/vlib/v/checker/tests/modules/assign_to_const_of_imported_module_err/main.v
+@@ -0,0 +1,21 @@
++module main
++
++import config
++
++fn grow(mut limits config.Limits) {
++	limits.size++
++}
++
++fn main() {
++	config.size = 3
++	config.sides[0]++
++	config.sides << 3
++	config.limits.size += 3
++	mut n := 0
++	n, config.limits.size = 1, 2
++	unsafe {
++		config.limits.sides[0] = 3
++	}
++	grow(mut config.limits)
++	println(n)
++}
+diff --git a/vlib/v/compiler_tests/imported_constant_mutation_test.v b/vlib/v/compiler_tests/imported_constant_mutation_test.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..725a0a75d29633b838a4545312c24d78304fdab3
+--- /dev/null
++++ b/vlib/v/compiler_tests/imported_constant_mutation_test.v
+@@ -0,0 +1,305 @@
++import os
++import v.tempname
++
++const config_module = '@[has_globals]
++module config
++
++pub struct Limits {
++pub mut:
++	size  int
++	sides []int
++}
++
++pub fn (mut l Limits) grow() {
++	l.size++
++}
++
++pub struct State {
++pub mut:
++	n int
++}
++
++pub fn (mut s State) bump() {
++	s.n++
++}
++
++pub const limits = Limits{
++	size:  1
++	sides: [1, 2]
++}
++pub const sides = [1, 2]
++pub const names = {
++	"a": 1
++}
++pub const state = &State{}
++
++pub __global counter = 1
++'
++
++// translate_program writes a program with a module `config` and translates it to C.
++fn translate_program(main_source string, module_source string) os.Result {
++	return translate_project({
++		'main.v':          main_source
++		'config/config.v': module_source
++	})
++}
++
++// translate_project writes the files of a program, `path: source`, and translates it to C.
++fn translate_project(files map[string]string) os.Result {
++	dir := os.join_path(os.vtmp_dir(), 'v_imported_constant_${tempname.unique_token()}')
++	os.mkdir_all(dir) or { panic(err) }
++	defer {
++		os.rmdir_all(dir) or {}
++	}
++	for name, source in files {
++		path := os.join_path(dir, ...name.split('/'))
++		os.mkdir_all(os.dir(path)) or { panic(err) }
++		os.write_file(path, source) or { panic(err) }
++	}
++	return os.exec([@VEXE, '-b', 'c', '-nocolor', '-o', os.join_path(dir, 'program.c'), dir])
++}
++
++// errors_of returns the errors of a compiler output as `file.v:line: message`.
++fn errors_of(output string) []string {
++	mut errors := []string{}
++	for line in output.split_into_lines() {
++		location, message := line.split_once(': error: ') or { continue }
++		errors << '${os.file_name(location.all_before_last(':'))}: ${message}'
++	}
++	return errors
++}
++
++fn test_mutating_methods_of_an_imported_constant_are_errors() {
++	result := translate_program('module main
++
++import config
++
++fn main() {
++	config.limits.grow()
++	config.names.delete("a")
++	config.names.clear()
++}
++', config_module)
++	assert result.exit_code != 0, result.output
++	assert errors_of(result.output) == [
++		'main.v:6: cannot modify constant `config.limits`',
++		'main.v:7: cannot modify constant `config.names`',
++		'main.v:8: cannot modify constant `config.names`',
++	], result.output
++}
++
++fn test_constant_of_an_import_alias_is_not_modified() {
++	result := translate_program('module main
++
++import config as cfg
++
++fn main() {
++	cfg.limits.size = 3
++	cfg.state.n = 3
++}
++', config_module)
++	assert result.exit_code != 0, result.output
++	assert errors_of(result.output) == [
++		'main.v:6: cannot modify constant `cfg.limits`',
++		'main.v:7: cannot modify constant `cfg.state`',
++	], result.output
++}
++
++fn test_constant_with_the_name_of_its_own_module_is_not_modified() {
++	result := translate_program('module main
++
++import config
++
++fn main() {
++	config.change()
++}
++', config_module + '
++pub fn change() {
++	config.limits.size = 3
++}
++')
++	assert result.exit_code != 0, result.output
++	errors := errors_of(result.output)
++	assert errors.len == 1, result.output
++	assert errors[0].ends_with(': cannot modify constant `config.limits`'), result.output
++}
++
++fn test_other_values_of_an_imported_module_can_be_modified() {
++	result := translate_program('module main
++
++import config
++
++struct Box {
++mut:
++	size int
++}
++
++fn new_box() ?Box {
++	return Box{}
++}
++
++fn main() {
++	mut state := unsafe { config.state }
++	state.n = 3
++	config.state.bump()
++	mut limits := config.limits
++	limits.size = 3
++	mut sides := config.sides.clone()
++	sides << 3
++	config.counter = 3
++	config.counter++
++	unsafe { config.limits.grow() }
++	mut boxes := [Box{}]
++	for mut config in boxes {
++		config.size = 3
++	}
++	if mut config := new_box() {
++		config.size = 3
++		println(config.size)
++	}
++	println(state.n + limits.size + sides.len + boxes.len)
++}
++', config_module)
++	assert result.exit_code == 0, result.output
++	assert errors_of(result.output) == []string{}, result.output
++}
++
++fn test_global_is_not_a_constant_of_a_module_with_the_same_short_name() {
++	result := translate_project({
++		'v.mod':               "Module {\n\tname: 'same_short_name'\n}\n"
++		'config/config.v':     '@[has_globals]
++module config
++
++pub __global counter = 1
++pub __global sides = [1]
++
++pub fn count() {
++	config.counter++
++}
++'
++		'app/config/config.v': 'module config
++
++pub const counter = 7
++pub const sides = [7]
++'
++		'main.v':              'module main
++
++import config
++import app.config as app_config
++
++fn main() {
++	config.counter = 3
++	config.sides << 2
++	config.count()
++	println(config.counter + app_config.counter)
++	println(config.sides.len + app_config.sides.len)
++}
++'
++	})
++	assert result.exit_code == 0, result.output
++	assert errors_of(result.output) == []string{}, result.output
++}
++
++fn test_constant_is_not_a_global_of_a_module_with_the_same_short_name() {
++	result := translate_project({
++		'v.mod':               "Module {\n\tname: 'same_short_name'\n}\n"
++		'config/config.v':     '@[has_globals]
++module config
++
++pub __global counter = 1
++'
++		'app/config/config.v': 'module config
++
++pub const counter = 7
++'
++		'main.v':              'module main
++
++import config
++import app.config as app_config
++
++fn main() {
++	app_config.counter = 3
++	println(config.counter + app_config.counter)
++}
++'
++	})
++	assert result.exit_code != 0, result.output
++	assert errors_of(result.output) == ['main.v:7: cannot modify constant `app_config.counter`'], result.output
++}
++
++fn test_mut_argument_that_is_a_part_of_an_imported_constant_is_an_error() {
++	result := translate_program('module main
++
++import config
++import config as cfg
++
++fn fill(mut sides []int) {
++	sides[0] = 3
++}
++
++fn main() {
++	fill(mut config.limits.sides)
++	fill(mut cfg.rows[0])
++}
++', config_module + '
++pub const rows = [[1, 2], [3, 4]]
++')
++	assert result.exit_code != 0, result.output
++	assert errors_of(result.output) == [
++		'main.v:11: cannot modify constant `config.limits`',
++		'main.v:12: cannot modify constant `cfg.rows`',
++	], result.output
++}
++
++fn test_mut_argument_that_is_not_a_part_of_a_constant_is_accepted() {
++	result := translate_program('module main
++
++import config
++
++struct Item {
++mut:
++	n     int
++	sides []int
++}
++
++const items = [Item{
++	sides: [1, 2]
++}]
++
++fn grow(mut item Item) {
++	item.n++
++}
++
++fn fill(mut sides []int) {
++	sides[0] = 3
++}
++
++fn change_local() {
++	mut items := [Item{}]
++	grow(mut items[0])
++	println(items)
++}
++
++fn main() {
++	change_local()
++	mut copy := items.clone()
++	grow(mut copy[0])
++	mut limits := config.limits
++	fill(mut limits.sides)
++	fill(mut config.lists[0])
++	for mut config in copy {
++		fill(mut config.sides)
++	}
++	unsafe {
++		grow(mut items[0])
++		fill(mut config.limits.sides)
++	}
++	println(copy)
++	println(limits)
++}
++', config_module + '
++pub __global lists = [[1, 2], [3, 4]]
++')
++	assert result.exit_code == 0, result.output
++	assert errors_of(result.output) == []string{}, result.output
++}
+diff --git a/vlib/v/types/checker_tail.v b/vlib/v/types/checker_tail.v
+index fafbec7a3b4e733df8ceae9f0895e8ab8700207e..2d957845e87586143211805fd17483dd2cafe8f0 100644
+--- a/vlib/v/types/checker_tail.v
++++ b/vlib/v/types/checker_tail.v
+@@ -1440,6 +1440,10 @@ fn (mut tc TypeChecker) check_lvalue_mutability(id flat.NodeId) {
+ 		tc.record_value_error(.assignment_mismatch, '`${root.value}` is `shared` and needs explicit lock for `v.ast.SelectorExpr`', root_id)
+ 		return
+ 	}
++	if const_id := tc.lvalue_module_constant(id, root_id) {
++		tc.record_error_at(.assignment_mismatch, 'cannot modify constant `${tc.source_text_for_node(const_id)}`', const_id, tc.a.node(const_id).pos)
++		return
++	}
+ 	if tc.ident_is_mutable_lvalue(root.value) {
+ 		return
+ 	}
+@@ -1581,6 +1585,32 @@ fn (tc &TypeChecker) lvalue_root_ident(id flat.NodeId) ?flat.NodeId {
+ 	return root
+ }
+ 
++// lvalue_module_constant returns the selector `mod.name` at the root of an lvalue, such as
++// `mod.name.field[0]`, when it names a constant of the module `mod`. The ident `mod` is `root_id`.
++fn (tc &TypeChecker) lvalue_module_constant(id flat.NodeId, root_id flat.NodeId) ?flat.NodeId {
++	root_name := tc.a.node(root_id).value
++	if (tc.resolve_import_alias(root_name) == none && root_name != short_name_view(tc.cur_module))
++		|| tc.ident_resolves_to_value(root_name) {
++		return none
++	}
++	mut current := id
++	for {
++		node := tc.checked_node(current)?
++		base_id := tc.first_child_id(node)?
++		if base_id == root_id {
++			// A constant of another module with the same short name can match a global.
++			return if tc.global_type_for_selector(*node) == none
++				&& tc.const_type_for_selector(*node) != none {
++				current
++			} else {
++				none
++			}
++		}
++		current = base_id
++	}
++	return none
++}
++
+ // compound_assignment_lvalue_type is the type a compound assignment (`x += 1`)
+ // operates on. A sum type value narrowed by `is` or `match` reads and writes its
+ // variant there, as `x++` and `x = x + 1` do, so the operator is checked on the
+@@ -11949,6 +11979,27 @@ fn (tc &TypeChecker) expr_root_constant_name(id flat.NodeId) ?string {
+ 	return none
+ }
+ 
++// expr_root_module_constant returns the selector `mod.name` at the root of an expression, when it
++// names a constant of the module `mod`.
++fn (tc &TypeChecker) expr_root_module_constant(id flat.NodeId) ?flat.NodeId {
++	return tc.lvalue_module_constant(id, tc.lvalue_root_ident(id)?)
++}
++
++// mut_arg_constant returns the constant that the `mut` argument `id` is a part of: `items` for
++// `mut items[0]`. The value of a pointer stored in a constant is not a part of the constant.
++fn (tc &TypeChecker) mut_arg_constant(id flat.NodeId) ?flat.NodeId {
++	root_id := tc.lvalue_root_ident(id)?
++	const_id := tc.lvalue_module_constant(id, root_id) or {
++		name := tc.a.node(root_id).value
++		if tc.const_key_for_name(name) == none || tc.non_file_scope_type(name) != none
++			|| tc.resolve_import_alias(name) != none {
++			return none
++		}
++		root_id
++	}
++	return if tc.mut_receiver_expr_is_mutable_lvalue(id) { none } else { const_id }
++}
++
+ fn (tc &TypeChecker) ident_is_mutable_lvalue(name string) bool {
+ 	if name == '' {
+ 		return false
+@@ -15480,6 +15531,8 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
+ 			&& !tc.mut_receiver_expr_is_mutable_lvalue(recv_id) && tc.should_diagnose(id) {
+ 			if const_name := tc.expr_root_constant_name(recv_id) {
+ 				tc.record_error(.call_arg_mismatch, 'cannot modify constant `${const_name}`', id)
++			} else if const_id := tc.expr_root_module_constant(recv_id) {
++				tc.record_error(.call_arg_mismatch, 'cannot modify constant `${tc.source_text_for_node(const_id)}`', id)
+ 			} else {
+ 				receiver := tc.a.node(recv_id)
+ 				if receiver.kind == .ident {
+@@ -16017,6 +16070,20 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
+ 			tc.record_value_error(.call_arg_mismatch, '`${mut_arg_node.value}` is immutable, declare it with `mut` to make it mutable', arg_id)
+ 			continue
+ 		}
++		if mut_arg_node.is_mut && mut_arg_node.kind == .selector && param_is_mut
++			&& (tc.expr_root_module_constant(arg_id) or { flat.empty_node }) == arg_id {
++			tc.pop_array_dsl_scope(has_dsl_scope)
++			tc.record_argument_error(.call_arg_mismatch, '`${tc.source_text_for_node(arg_id)}` is immutable, declare it with `mut` to make it mutable', arg_id)
++			continue
++		}
++		if mut_arg_node.is_mut && mut_arg_node.kind in [.selector, .index, .paren] && param_is_mut
++			&& tc.unsafe_depth == 0 && !tc.expr_is_inside_unsafe_block(id) {
++			if const_id := tc.mut_arg_constant(arg_id) {
++				tc.pop_array_dsl_scope(has_dsl_scope)
++				tc.record_error_at(.call_arg_mismatch, 'cannot modify constant `${tc.source_text_for_node(const_id)}`', const_id, tc.a.node(const_id).pos)
++				continue
++			}
++		}
+ 		if mut_arg_node.is_mut && mut_arg_node.kind == .struct_init
+ 			&& (tc.call_param_is_mut_hinted(info, param_idx, mut param_hint)
+ 				|| tc.call_literal_param_is_mut(node, param_idx))

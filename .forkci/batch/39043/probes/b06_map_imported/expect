@@ -1,0 +1,2 @@
+main.v:4:11: error: cannot have mutable reference to const `config.names`
+main.v:4:11: error: `config.names` is immutable, cannot have a mutable reference to it

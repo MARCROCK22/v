@@ -1,0 +1,1 @@
+main.v:4:7: error: cannot have mutable reference to const `config.size`

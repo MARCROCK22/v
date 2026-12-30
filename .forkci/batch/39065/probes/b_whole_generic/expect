@@ -1,0 +1,1 @@
+main.v:25:2: error: cannot modify constant `size`

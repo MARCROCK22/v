@@ -1,0 +1,1834 @@
+diff --git a/vlib/v/checker/tests/comptime_for_source_without_name_err.out b/vlib/v/checker/tests/comptime_for_source_without_name_err.out
+new file mode 100644
+index 0000000000000000000000000000000000000000..f29567c05d5e43afdcd7f36616c3b8b0acd7a8d2
+--- /dev/null
++++ b/vlib/v/checker/tests/comptime_for_source_without_name_err.out
+@@ -0,0 +1,35 @@
++vlib/v/checker/tests/comptime_for_source_without_name_err.vv:8:15: error: `$for` string source must use `split`, `split_any` or `fields` on a compile-time-known string
++    6 | 
++    7 | fn main() {
++    8 |     $for name in ['a', 'b'] {
++      |                  ~~~~~~~~~~
++    9 |         println(name)
++   10 |     }
++vlib/v/checker/tests/comptime_for_source_without_name_err.vv:11:15: error: `$for` string source must use `split`, `split_any` or `fields` on a compile-time-known string
++    9 |         println(name)
++   10 |     }
++   11 |     $for name in 'a b' {
++      |                  ~~~~~
++   12 |         println(name)
++   13 |     }
++vlib/v/checker/tests/comptime_for_source_without_name_err.vv:15:18: error: `$for` string source must use `split`, `split_any` or `fields` on a compile-time-known string
++   13 |     }
++   14 |     $for field in Point.fields {
++   15 |         $for number in [1, 2] {
++      |                        ~~~~~~
++   16 |             println('${field.name} ${number}')
++   17 |         }
++vlib/v/checker/tests/comptime_for_source_without_name_err.vv:19:15: error: $for expects a type name or variable name to be used here, but names is not a type or variable name
++   17 |         }
++   18 |     }
++   19 |     $for name in names {
++      |                  ~~~~~
++   20 |         println(name)
++   21 |     }
++vlib/v/checker/tests/comptime_for_source_without_name_err.vv:22:17: error: `$for` string source must use `split`, `split_any` or `fields` on a compile-time-known string
++   20 |         println(name)
++   21 |     }
++   22 |     $for number in 0 .. 3 {
++      |                    ~~~~~~
++   23 |         println(number)
++   24 |     }
+diff --git a/vlib/v/checker/tests/comptime_for_source_without_name_err.vv b/vlib/v/checker/tests/comptime_for_source_without_name_err.vv
+new file mode 100644
+index 0000000000000000000000000000000000000000..640941e01f2c8ead9c7f4bc9b2651422d4fc95f0
+--- /dev/null
++++ b/vlib/v/checker/tests/comptime_for_source_without_name_err.vv
+@@ -0,0 +1,29 @@
++const names = ['a', 'b']
++
++struct Point {
++	x int
++}
++
++fn main() {
++	$for name in ['a', 'b'] {
++		println(name)
++	}
++	$for name in 'a b' {
++		println(name)
++	}
++	$for field in Point.fields {
++		$for number in [1, 2] {
++			println('${field.name} ${number}')
++		}
++	}
++	$for name in names {
++		println(name)
++	}
++	$for number in 0 .. 3 {
++		println(number)
++	}
++	$for name in 'a b'.split(' ') {
++		println(name)
++	}
++	println(names)
++}
+diff --git a/vlib/v/checker/tests/const_mut_arg_err.out b/vlib/v/checker/tests/const_mut_arg_err.out
+new file mode 100644
+index 0000000000000000000000000000000000000000..492a53931d1d42e15f8b73b22c7cebccdf7d33fd
+--- /dev/null
++++ b/vlib/v/checker/tests/const_mut_arg_err.out
+@@ -0,0 +1,28 @@
++vlib/v/checker/tests/const_mut_arg_err.vv:30:11: error: cannot modify constant `items`
++   28 | 
++   29 | fn main() {
++   30 |     grow(mut items[0])
++      |              ~~~~~
++   31 |     grow(mut limits.item)
++   32 |     fill(mut limits.sides)
++vlib/v/checker/tests/const_mut_arg_err.vv:31:11: error: cannot modify constant `limits`
++   29 | fn main() {
++   30 |     grow(mut items[0])
++   31 |     grow(mut limits.item)
++      |              ~~~~~~
++   32 |     fill(mut limits.sides)
++   33 |     items[0].add_to(mut items[0])
++vlib/v/checker/tests/const_mut_arg_err.vv:32:11: error: cannot modify constant `limits`
++   30 |     grow(mut items[0])
++   31 |     grow(mut limits.item)
++   32 |     fill(mut limits.sides)
++      |              ~~~~~~
++   33 |     items[0].add_to(mut items[0])
++   34 |     unsafe { grow(mut items[0]) }
++vlib/v/checker/tests/const_mut_arg_err.vv:33:22: error: cannot modify constant `items`
++   31 |     grow(mut limits.item)
++   32 |     fill(mut limits.sides)
++   33 |     items[0].add_to(mut items[0])
++      |                         ~~~~~
++   34 |     unsafe { grow(mut items[0]) }
++   35 |     println(items)
+diff --git a/vlib/v/checker/tests/const_mut_arg_err.vv b/vlib/v/checker/tests/const_mut_arg_err.vv
+new file mode 100644
+index 0000000000000000000000000000000000000000..a24ef3f9ceef83ff3ace18af762a86f5111d1e3c
+--- /dev/null
++++ b/vlib/v/checker/tests/const_mut_arg_err.vv
+@@ -0,0 +1,37 @@
++struct Item {
++mut:
++	n int
++}
++
++struct Limits {
++mut:
++	item  Item
++	sides []int
++}
++
++const items = [Item{}]
++const limits = Limits{
++	sides: [1, 2]
++}
++
++fn grow(mut item Item) {
++	item.n++
++}
++
++fn fill(mut sides []int) {
++	sides[0] = 3
++}
++
++fn (i Item) add_to(mut item Item) {
++	item.n += i.n
++}
++
++fn main() {
++	grow(mut items[0])
++	grow(mut limits.item)
++	fill(mut limits.sides)
++	items[0].add_to(mut items[0])
++	unsafe { grow(mut items[0]) }
++	println(items)
++	println(limits)
++}
+diff --git a/vlib/v/checker/tests/modules/assign_to_const_of_imported_module_err.out b/vlib/v/checker/tests/modules/assign_to_const_of_imported_module_err.out
+new file mode 100644
+index 0000000000000000000000000000000000000000..ed83623c87fdc9e112e4dd5652e7d93ea9ba433a
+--- /dev/null
++++ b/vlib/v/checker/tests/modules/assign_to_const_of_imported_module_err.out
+@@ -0,0 +1,49 @@
++vlib/v/checker/tests/modules/assign_to_const_of_imported_module_err/main.v:10:2: error: cannot modify constant `config.size`
++    8 | 
++    9 | fn main() {
++   10 |     config.size = 3
++      |     ~~~~~~~~~~~
++   11 |     config.sides[0]++
++   12 |     config.sides << 3
++vlib/v/checker/tests/modules/assign_to_const_of_imported_module_err/main.v:11:2: error: cannot modify constant `config.sides`
++    9 | fn main() {
++   10 |     config.size = 3
++   11 |     config.sides[0]++
++      |     ~~~~~~~~~~~~
++   12 |     config.sides << 3
++   13 |     config.limits.size += 3
++vlib/v/checker/tests/modules/assign_to_const_of_imported_module_err/main.v:12:2: error: cannot modify constant `config.sides`
++   10 |     config.size = 3
++   11 |     config.sides[0]++
++   12 |     config.sides << 3
++      |     ~~~~~~~~~~~~
++   13 |     config.limits.size += 3
++   14 |     mut n := 0
++vlib/v/checker/tests/modules/assign_to_const_of_imported_module_err/main.v:13:2: error: cannot modify constant `config.limits`
++   11 |     config.sides[0]++
++   12 |     config.sides << 3
++   13 |     config.limits.size += 3
++      |     ~~~~~~~~~~~~~
++   14 |     mut n := 0
++   15 |     n, config.limits.size = 1, 2
++vlib/v/checker/tests/modules/assign_to_const_of_imported_module_err/main.v:15:5: error: cannot modify constant `config.limits`
++   13 |     config.limits.size += 3
++   14 |     mut n := 0
++   15 |     n, config.limits.size = 1, 2
++      |        ~~~~~~~~~~~~~
++   16 |     unsafe {
++   17 |         config.limits.sides[0] = 3
++vlib/v/checker/tests/modules/assign_to_const_of_imported_module_err/main.v:17:3: error: cannot modify constant `config.limits`
++   15 |     n, config.limits.size = 1, 2
++   16 |     unsafe {
++   17 |         config.limits.sides[0] = 3
++      |         ~~~~~~~~~~~~~
++   18 |     }
++   19 |     grow(mut config.limits)
++vlib/v/checker/tests/modules/assign_to_const_of_imported_module_err/main.v:19:11: error: `config.limits` is immutable, declare it with `mut` to make it mutable
++   17 |         config.limits.sides[0] = 3
++   18 |     }
++   19 |     grow(mut config.limits)
++      |              ~~~~~~~~~~~~~
++   20 |     println(n)
++   21 | }
+diff --git a/vlib/v/checker/tests/modules/assign_to_const_of_imported_module_err/config/config.v b/vlib/v/checker/tests/modules/assign_to_const_of_imported_module_err/config/config.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..58c63a08c7da669990f77b247bdd712a612311a2
+--- /dev/null
++++ b/vlib/v/checker/tests/modules/assign_to_const_of_imported_module_err/config/config.v
+@@ -0,0 +1,14 @@
++module config
++
++pub struct Limits {
++pub mut:
++	size  int
++	sides []int
++}
++
++pub const size = 1
++pub const sides = [1, 2]
++pub const limits = Limits{
++	size:  1
++	sides: [1, 2]
++}
+diff --git a/vlib/v/checker/tests/modules/assign_to_const_of_imported_module_err/main.v b/vlib/v/checker/tests/modules/assign_to_const_of_imported_module_err/main.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..2680e27d703908aa343cc88f05a711ff0aaf076f
+--- /dev/null
++++ b/vlib/v/checker/tests/modules/assign_to_const_of_imported_module_err/main.v
+@@ -0,0 +1,21 @@
++module main
++
++import config
++
++fn grow(mut limits config.Limits) {
++	limits.size++
++}
++
++fn main() {
++	config.size = 3
++	config.sides[0]++
++	config.sides << 3
++	config.limits.size += 3
++	mut n := 0
++	n, config.limits.size = 1, 2
++	unsafe {
++		config.limits.sides[0] = 3
++	}
++	grow(mut config.limits)
++	println(n)
++}
+diff --git a/vlib/v/checker/tests/modules/reference_to_const_of_imported_module_err.out b/vlib/v/checker/tests/modules/reference_to_const_of_imported_module_err.out
+new file mode 100644
+index 0000000000000000000000000000000000000000..4346c9766bee19bc08d3da871b669145f599b687
+--- /dev/null
++++ b/vlib/v/checker/tests/modules/reference_to_const_of_imported_module_err.out
+@@ -0,0 +1,49 @@
++vlib/v/checker/tests/modules/reference_to_const_of_imported_module_err/main.v:11:11: error: cannot have mutable reference to const `config.limits`
++    9 | 
++   10 | fn main() {
++   11 |     mut l := &config.limits
++      |              ^
++   12 |     l.size = 3
++   13 |     l = &config.limits
++vlib/v/checker/tests/modules/reference_to_const_of_imported_module_err/main.v:11:11: error: `config.limits` is immutable, cannot have a mutable reference to it
++    9 | 
++   10 | fn main() {
++   11 |     mut l := &config.limits
++      |              ^
++   12 |     l.size = 3
++   13 |     l = &config.limits
++vlib/v/checker/tests/modules/reference_to_const_of_imported_module_err/main.v:13:6: error: cannot have mutable reference to const `config.limits`
++   11 |     mut l := &config.limits
++   12 |     l.size = 3
++   13 |     l = &config.limits
++      |         ^
++   14 |     r := &config.limits
++   15 |     mut refs := []&config.Limits{}
++vlib/v/checker/tests/modules/reference_to_const_of_imported_module_err/main.v:13:6: error: `config.limits` is immutable, cannot have a mutable reference to it
++   11 |     mut l := &config.limits
++   12 |     l.size = 3
++   13 |     l = &config.limits
++      |         ^
++   14 |     r := &config.limits
++   15 |     mut refs := []&config.Limits{}
++vlib/v/checker/tests/modules/reference_to_const_of_imported_module_err/main.v:14:7: error: cannot have mutable reference to const `config.limits`
++   12 |     l.size = 3
++   13 |     l = &config.limits
++   14 |     r := &config.limits
++      |          ^
++   15 |     mut refs := []&config.Limits{}
++   16 |     refs << &config.limits
++vlib/v/checker/tests/modules/reference_to_const_of_imported_module_err/main.v:16:11: error: cannot have mutable reference to const `config.limits`
++   14 |     r := &config.limits
++   15 |     mut refs := []&config.Limits{}
++   16 |     refs << &config.limits
++      |              ~~~~~~~~~~~~~
++   17 |     mut holder := Holder{
++   18 |         limits: &config.limits
++vlib/v/checker/tests/modules/reference_to_const_of_imported_module_err/main.v:18:12: error: `config.limits` is immutable, cannot have a mutable reference to an immutable object
++   16 |     refs << &config.limits
++   17 |     mut holder := Holder{
++   18 |         limits: &config.limits
++      |                  ~~~~~~~~~~~~~
++   19 |     }
++   20 |     println(r.size + refs.len + holder.limits.size)
+diff --git a/vlib/v/checker/tests/modules/reference_to_const_of_imported_module_err/config/config.v b/vlib/v/checker/tests/modules/reference_to_const_of_imported_module_err/config/config.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..4709f1f0afbe20cd58c30c487fa600ba57ff2d99
+--- /dev/null
++++ b/vlib/v/checker/tests/modules/reference_to_const_of_imported_module_err/config/config.v
+@@ -0,0 +1,10 @@
++module config
++
++pub struct Limits {
++pub mut:
++	size int
++}
++
++pub const limits = Limits{
++	size: 1
++}
+diff --git a/vlib/v/checker/tests/modules/reference_to_const_of_imported_module_err/main.v b/vlib/v/checker/tests/modules/reference_to_const_of_imported_module_err/main.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..8aac284d9f23c9b06ca25aba63220c40073af129
+--- /dev/null
++++ b/vlib/v/checker/tests/modules/reference_to_const_of_imported_module_err/main.v
+@@ -0,0 +1,21 @@
++module main
++
++import config
++
++struct Holder {
++mut:
++	limits &config.Limits
++}
++
++fn main() {
++	mut l := &config.limits
++	l.size = 3
++	l = &config.limits
++	r := &config.limits
++	mut refs := []&config.Limits{}
++	refs << &config.limits
++	mut holder := Holder{
++		limits: &config.limits
++	}
++	println(r.size + refs.len + holder.limits.size)
++}
+diff --git a/vlib/v/compiler_tests/check_generic_instances_test.v b/vlib/v/compiler_tests/check_generic_instances_test.v
+index 8a0fe5dd68bf1f12bd035bdc8cca6d25c2c859f8..674d0fb281b323b52e7ae1cbc6306a2f4fabb871 100644
+--- a/vlib/v/compiler_tests/check_generic_instances_test.v
++++ b/vlib/v/compiler_tests/check_generic_instances_test.v
+@@ -408,6 +408,102 @@ fn test_a_generic_struct_method_assigning_through_an_immutable_receiver_is_repor
+ 	assert_generic_method_error('method_immutable_receiver.v', '16:2: `b` is immutable, declare it with `mut` to make it mutable')
+ }
+ 
++// Whether a name is a constant does not depend on the type parameters: an
++// instance cannot change one, or make a reference to it, either.
++fn test_a_constant_changed_in_a_generic_function_is_reported() {
++	res := check_program('constant_change', 'struct Limits {
++mut:
++	size  int
++	sides []int
++}
++
++fn (mut l Limits) grow() {
++	l.size++
++}
++
++const limits = Limits{
++	sides: [1, 2]
++}
++const sides = [1, 2]
++
++fn change[T](x T) {
++	limits.size = 3
++	sides << 3
++	limits.grow()
++	mut l := &limits
++	l.size = 3
++	println(x)
++}
++
++struct Box[T] {
++	v T
++}
++
++fn (b Box[T]) change() {
++	limits.sides[0]++
++	println(b.v)
++}
++
++fn main() {
++	change(1)
++	Box[int]{}.change()
++}
++')
++	assert res.exit_code == 1, res.output
++	assert error_lines(res.output).map('${it.all_before(':')}: ${it.all_after(': ')}') == [
++		'26: cannot modify constant `limits`',
++		'27: cannot modify constant `sides`',
++		'28: cannot modify constant `limits`',
++		'29: cannot have mutable reference to const `limits`',
++		'39: cannot modify constant `limits`',
++	], res.output
++}
++
++// A parameter or a local with the name of a constant can be changed, and so can
++// a copy of the constant.
++fn test_other_values_changed_in_a_generic_function_stay_valid() {
++	res := check_program('constant_names', 'struct Limits {
++mut:
++	size  int
++	sides []int
++}
++
++const limits = Limits{
++	sides: [1, 2]
++}
++const sides = [1, 2]
++
++fn change[T](mut limits T) {
++	limits.size = 3
++	mut sides := []int{}
++	sides << 3
++	for mut side in sides {
++		side++
++	}
++	println(sides)
++}
++
++fn copy[T](x T) {
++	mut l := limits
++	l.size = 3
++	mut s := sides.clone()
++	s << 3
++	r := unsafe { &limits }
++	println(r.size + s.len + l.size)
++	println(x)
++}
++
++fn main() {
++	mut l := Limits{}
++	change(mut l)
++	copy(1)
++	println(l)
++}
++')
++	assert res.exit_code == 0, res.output
++	assert error_lines(res.output) == [], res.output
++}
++
+ // Calling a method of a generic struct with fewer arguments than it takes is
+ // reported where the generic caller does so: the missing arguments are not
+ // zeroes.
+diff --git a/vlib/v/compiler_tests/comptime_for_unsupported_source_test.v b/vlib/v/compiler_tests/comptime_for_unsupported_source_test.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..25e103555d42d65cb3cad08b97ded7c43a370e27
+--- /dev/null
++++ b/vlib/v/compiler_tests/comptime_for_unsupported_source_test.v
+@@ -0,0 +1,404 @@
++import os
++import v.tempname
++
++const unsupported_source_error = '`\$for` string source must use `split`, `split_any` or `fields` on a compile-time-known string'
++
++// translate_program writes a program and translates it to C.
++fn translate_program(source string) os.Result {
++	return translate_project({
++		'main.v': source
++	})
++}
++
++// translate_project writes the files of a program, `path: source`, and translates it to C.
++fn translate_project(files map[string]string) os.Result {
++	dir := os.join_path(os.vtmp_dir(), 'v_comptime_for_source_${tempname.unique_token()}')
++	os.mkdir(dir) or { panic(err) }
++	defer {
++		os.rmdir_all(dir) or {}
++	}
++	for name, source in files {
++		path := os.join_path(dir, ...name.split('/'))
++		os.mkdir_all(os.dir(path)) or { panic(err) }
++		os.write_file(path, source) or { panic(err) }
++	}
++	return os.exec([@VEXE, '-b', 'c', '-nocolor', '-o', os.join_path(dir, 'program.c'), dir])
++}
++
++// error_at returns the message of the error on a line of `main.v`.
++fn error_at(output string, line_number int) string {
++	for line in output.split_into_lines() {
++		location, message := line.split_once(': error: ') or { continue }
++		if location.all_before_last(':').ends_with('main.v:${line_number}') {
++			return message
++		}
++	}
++	return ''
++}
++
++fn test_unsupported_sources_are_errors() {
++	sources := [
++		"['a', 'b']",
++		'[1, 2]!',
++		"{'a': 1}",
++		'0 .. 3',
++		"'abc'",
++		'12',
++		'true',
++		'1 + 2',
++		"(['a', 'b'])",
++		'(names)',
++		'names[0]',
++		'names[..1]',
++		'names + names',
++		'names[0].fields',
++		'new_point().fields',
++	]
++	mut lines := "struct Point {
++	x int
++}
++
++fn new_point() Point {
++	return Point{}
++}
++
++fn main() {
++	names := ['a', 'b']
++".split_into_lines()
++	mut line_numbers := []int{cap: sources.len}
++	for source in sources {
++		lines << '\t\$for item in ${source} {'
++		line_numbers << lines.len
++		lines << '\t\tprintln(item)'
++		lines << '\t}'
++	}
++	lines << '\tprintln(names)'
++	lines << '}'
++	result := translate_program(lines.join('\n') + '\n')
++	assert result.exit_code != 0, result.output
++	for i, source in sources {
++		assert error_at(result.output, line_numbers[i]) == unsupported_source_error, '${source}:\n${result.output}'
++	}
++}
++
++fn test_values_of_a_type_without_fields_are_errors() {
++	result := translate_program('fn main() {
++	\$for item in []string{} {
++		println(item)
++	}
++	\$for item in map[string]int{} {
++		println(item)
++	}
++}
++')
++	assert result.exit_code != 0, result.output
++	for line_number, name in {
++		2: '[]string'
++		5: 'map[string]int'
++	} {
++		assert error_at(result.output, line_number) == 'iterating over .fields is supported only for structs and interfaces, and ${name} is neither', result.output
++	}
++}
++
++fn test_unsupported_source_in_a_generic_function_is_an_error() {
++	result := translate_program("fn show[T](value T) {
++	\$for name in ['a', 'b'] {
++		println('\${name} \${value}')
++	}
++}
++
++fn main() {
++	show(1)
++}
++")
++	assert result.exit_code != 0, result.output
++	assert error_at(result.output, 2) == unsupported_source_error, result.output
++}
++
++fn test_constant_sources_are_errors() {
++	result := translate_program("struct Point {
++	x int
++}
++
++const names = ['a', 'b']
++const point = Point{}
++
++fn main() {
++	\$for name in names {
++		println(name)
++	}
++	\$for field in point.fields {
++		println(field.name)
++	}
++	println(names)
++	println(point)
++}
++")
++	assert result.exit_code != 0, result.output
++	for line_number, name in {
++		9:  'names'
++		12: 'point'
++	} {
++		assert error_at(result.output, line_number) == '\$for expects a type name or variable name to be used here, but ${name} is not a type or variable name', result.output
++	}
++}
++
++fn test_constants_of_imported_modules_are_errors() {
++	declarations := 'pub struct Range {
++pub:
++	low int
++}
++
++pub struct Limits {
++pub:
++	inner Range
++}
++
++pub const limits = Limits{}
++'
++	result := translate_project({
++		'v.mod':                      "Module {\n\tname: 'constant_sources'\n}\n"
++		'config/config.v':            'module config\n\n' + declarations
++		'defaults/defaults.v':        'module defaults\n\n' + declarations
++		'server/settings/settings.v': 'module settings\n\n' + declarations
++		'main.v':                     'module main
++
++import config
++import defaults as other
++import server.settings
++
++fn main() {
++	\$for field in config.limits.fields {
++		println(field.name)
++	}
++	\$for field in other.limits.fields {
++		println(field.name)
++	}
++	\$for field in settings.limits.fields {
++		println(field.name)
++	}
++	\$for field in other.limits.inner.fields {
++		println(field.name)
++	}
++	\$for field in settings.Limits.fields {
++		println(field.name)
++	}
++}
++'
++	})
++	assert result.exit_code != 0, result.output
++	for line_number, name in {
++		8:  'config.limits'
++		11: 'other.limits'
++		14: 'settings.limits'
++		17: 'other.limits.inner'
++	} {
++		assert error_at(result.output, line_number) == '\$for expects a type name or variable name to be used here, but ${name} is not a type or variable name', result.output
++	}
++	assert error_at(result.output, 20) == '', result.output
++}
++
++fn test_sources_that_are_neither_a_type_nor_a_variable_are_errors() {
++	sources := [
++		'settings.fields',
++		'settings.methods',
++		'settings.values',
++		'settings.variants',
++		'settings.params',
++		'settings.attributes',
++		'settings.inner.fields',
++		'point.missing.fields',
++		'line.start.missing.fields',
++		'new_point.fields',
++		'new_point.methods',
++		'os.missing.fields',
++		'os.missing.params',
++		'os.getwd.fields',
++	]
++	mut lines := "import os
++
++struct Point {
++	x int
++}
++
++struct Line {
++	start Point
++}
++
++fn new_point() Point {
++	return Point{}
++}
++
++fn main() {
++	point := new_point()
++	line := Line{}
++".split_into_lines()
++	mut line_numbers := []int{cap: sources.len}
++	for source in sources {
++		lines << '\t\$for item in ${source} {'
++		line_numbers << lines.len
++		lines << '\t\tprintln(item.name)'
++		lines << '\t}'
++	}
++	lines << '\tprintln(point)'
++	lines << '\tprintln(line)'
++	lines << '\tprintln(os.args)'
++	lines << '}'
++	result := translate_program(lines.join('\n') + '\n')
++	assert result.exit_code != 0, result.output
++	for i, source in sources {
++		name := source.all_before_last('.')
++		assert error_at(result.output, line_numbers[i]) == '\$for expects a type name or variable name to be used here, but ${name} is not a type or variable name', '${source}:\n${result.output}'
++	}
++}
++
++fn test_unknown_source_in_a_generic_function_is_an_error() {
++	result := translate_program('fn show[T](value T) {
++	\$for field in settings.fields {
++		println(field.name)
++	}
++	println(value)
++}
++
++fn main() {
++	show(1)
++}
++')
++	assert result.exit_code != 0, result.output
++	assert error_at(result.output, 2) == '\$for expects a type name or variable name to be used here, but settings is not a type or variable name', result.output
++}
++
++fn test_sources_that_name_a_variable_or_a_function_are_accepted() {
++	result := translate_project({
++		'v.mod':           "Module {\n\tname: 'variable_sources'\n}\n"
++		'config/config.v': '@[has_globals]
++module config
++
++pub struct Limits {
++pub:
++	low int
++}
++
++pub __global active = Limits{}
++
++pub fn describe(name string) string {
++	return name
++}
++'
++		'main.v':          'module main
++
++import config
++import config { describe }
++
++struct Inner {
++	n int
++}
++
++struct Base {
++	inner Inner
++}
++
++struct Outer {
++	Base
++	limits config.Limits
++}
++
++type Shape = Inner | Outer
++
++@[inline]
++fn consume(count int, name string) {
++	println(count.str() + name)
++}
++
++fn walk[T](value T) {
++	\$for field in T.fields {
++		\$for attr in field.attributes {
++			println(attr.name)
++		}
++		println(field.name)
++	}
++	\$for field in value.fields {
++		println(field.name)
++	}
++}
++
++fn main() {
++	outer := Outer{}
++	shape := Shape(outer)
++	handler := consume
++	\$for field in outer.limits.fields {
++		println(field.name)
++	}
++	\$for field in outer.inner.fields {
++		println(field.name)
++	}
++	\$for field in config.active.fields {
++		println(field.name)
++	}
++	\$for variant in shape.variants {
++		println(typeof(variant.typ).name)
++	}
++	\$for method in Outer.methods {
++		\$for param in method.params {
++			println(param.name)
++		}
++	}
++	\$for attr in consume.attributes {
++		println(attr.name)
++	}
++	\$for param in handler.params {
++		println(param.name)
++	}
++	\$for param in config.describe.params {
++		println(param.name)
++	}
++	\$for param in describe.params {
++		println(param.name)
++	}
++	handler(1, "a")
++	walk(outer)
++	println(shape)
++}
++'
++	})
++	assert result.exit_code == 0, result.output
++}
++
++fn test_supported_sources_are_accepted() {
++	result := translate_program("struct Inner {
++	n int
++}
++
++struct Outer {
++	inner Inner
++}
++
++enum Color {
++	red
++	green
++}
++
++const words = 'a b'
++
++fn main() {
++	outer := Outer{}
++	\$for field in Outer.fields {
++		println(field.name)
++	}
++	\$for field in outer.inner.fields {
++		println(field.name)
++	}
++	\$for value in Color.values {
++		println(value.name)
++	}
++	\$for word in 'a b'.fields() {
++		println(word)
++	}
++	\$for word in words.split(' ') {
++		println(word)
++	}
++	println(outer)
++}
++")
++	assert result.exit_code == 0, result.output
++}
+diff --git a/vlib/v/compiler_tests/imported_constant_mutation_test.v b/vlib/v/compiler_tests/imported_constant_mutation_test.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..a1a50381c4fa1a25e69e821b734c4aee86426f57
+--- /dev/null
++++ b/vlib/v/compiler_tests/imported_constant_mutation_test.v
+@@ -0,0 +1,368 @@
++import os
++import v.tempname
++
++const config_module = '@[has_globals]
++module config
++
++pub struct Limits {
++pub mut:
++	size  int
++	sides []int
++}
++
++pub fn (mut l Limits) grow() {
++	l.size++
++}
++
++pub struct State {
++pub mut:
++	n int
++}
++
++pub fn (mut s State) bump() {
++	s.n++
++}
++
++pub const limits = Limits{
++	size:  1
++	sides: [1, 2]
++}
++pub const sides = [1, 2]
++pub const names = {
++	"a": 1
++}
++pub const state = &State{}
++
++pub __global counter = 1
++'
++
++// translate_program writes a program with a module `config` and translates it to C.
++fn translate_program(main_source string, module_source string) os.Result {
++	return translate_project({
++		'main.v':          main_source
++		'config/config.v': module_source
++	})
++}
++
++// translate_project writes the files of a program, `path: source`, and translates it to C.
++fn translate_project(files map[string]string) os.Result {
++	dir := os.join_path(os.vtmp_dir(), 'v_imported_constant_${tempname.unique_token()}')
++	os.mkdir_all(dir) or { panic(err) }
++	defer {
++		os.rmdir_all(dir) or {}
++	}
++	for name, source in files {
++		path := os.join_path(dir, ...name.split('/'))
++		os.mkdir_all(os.dir(path)) or { panic(err) }
++		os.write_file(path, source) or { panic(err) }
++	}
++	return os.exec([@VEXE, '-b', 'c', '-nocolor', '-o', os.join_path(dir, 'program.c'), dir])
++}
++
++// errors_of returns the errors of a compiler output as `file.v:line: message`.
++fn errors_of(output string) []string {
++	mut errors := []string{}
++	for line in output.split_into_lines() {
++		location, message := line.split_once(': error: ') or { continue }
++		errors << '${os.file_name(location.all_before_last(':'))}: ${message}'
++	}
++	return errors
++}
++
++fn test_mutating_methods_of_an_imported_constant_are_errors() {
++	result := translate_program('module main
++
++import config
++
++fn main() {
++	config.limits.grow()
++	config.names.delete("a")
++	config.names.clear()
++}
++', config_module)
++	assert result.exit_code != 0, result.output
++	assert errors_of(result.output) == [
++		'main.v:6: cannot modify constant `config.limits`',
++		'main.v:7: cannot modify constant `config.names`',
++		'main.v:8: cannot modify constant `config.names`',
++	], result.output
++}
++
++fn test_constant_of_an_import_alias_is_not_modified() {
++	result := translate_program('module main
++
++import config as cfg
++
++fn main() {
++	cfg.limits.size = 3
++	cfg.state.n = 3
++}
++', config_module)
++	assert result.exit_code != 0, result.output
++	assert errors_of(result.output) == [
++		'main.v:6: cannot modify constant `cfg.limits`',
++		'main.v:7: cannot modify constant `cfg.state`',
++	], result.output
++}
++
++fn test_constant_with_the_name_of_its_own_module_is_not_modified() {
++	result := translate_program('module main
++
++import config
++
++fn main() {
++	config.change()
++}
++', config_module + '
++pub fn change() {
++	config.limits.size = 3
++}
++')
++	assert result.exit_code != 0, result.output
++	errors := errors_of(result.output)
++	assert errors.len == 1, result.output
++	assert errors[0].ends_with(': cannot modify constant `config.limits`'), result.output
++}
++
++fn test_other_values_of_an_imported_module_can_be_modified() {
++	result := translate_program('module main
++
++import config
++
++struct Box {
++mut:
++	size int
++}
++
++fn new_box() ?Box {
++	return Box{}
++}
++
++fn main() {
++	mut state := unsafe { config.state }
++	state.n = 3
++	config.state.bump()
++	mut limits := config.limits
++	limits.size = 3
++	mut sides := config.sides.clone()
++	sides << 3
++	config.counter = 3
++	config.counter++
++	unsafe { config.limits.grow() }
++	mut boxes := [Box{}]
++	for mut config in boxes {
++		config.size = 3
++	}
++	if mut config := new_box() {
++		config.size = 3
++		println(config.size)
++	}
++	println(state.n + limits.size + sides.len + boxes.len)
++}
++', config_module)
++	assert result.exit_code == 0, result.output
++	assert errors_of(result.output) == []string{}, result.output
++}
++
++fn test_references_of_an_import_alias_are_errors() {
++	result := translate_program('module main
++
++import config as cfg
++
++fn main() {
++	mut l := &cfg.limits
++	r := &(cfg.names)
++	unsafe {
++		l.size = 3
++	}
++	println(r.len)
++}
++', config_module)
++	assert result.exit_code != 0, result.output
++	assert errors_of(result.output) == [
++		'main.v:6: cannot have mutable reference to const `cfg.limits`',
++		'main.v:6: `cfg.limits` is immutable, cannot have a mutable reference to it',
++		'main.v:7: cannot have mutable reference to const `cfg.names`',
++	], result.output
++}
++
++fn test_other_references_with_an_imported_module_are_accepted() {
++	result := translate_program('module main
++
++import config
++
++struct Box {
++mut:
++	limits config.Limits
++}
++
++struct View {
++	limits &config.Limits
++}
++
++fn read(limits &config.Limits) int {
++	return limits.size
++}
++
++fn main() {
++	view := View{
++		limits: &config.limits
++	}
++	mut l := unsafe { &config.limits }
++	mut counter := &config.counter
++	unsafe {
++		*counter = 3
++	}
++	mut counters := []&int{}
++	counters << &config.counter
++	mut boxes := [Box{}]
++	for mut config in boxes {
++		mut limits := &config.limits
++		limits.size = 3
++	}
++	println(read(&config.limits) + view.limits.size + l.size + counters.len + boxes.len)
++}
++', config_module)
++	assert result.exit_code == 0, result.output
++	assert errors_of(result.output) == []string{}, result.output
++}
++
++fn test_global_is_not_a_constant_of_a_module_with_the_same_short_name() {
++	result := translate_project({
++		'v.mod':               "Module {\n\tname: 'same_short_name'\n}\n"
++		'config/config.v':     '@[has_globals]
++module config
++
++pub __global counter = 1
++pub __global sides = [1]
++
++pub fn count() {
++	config.counter++
++}
++'
++		'app/config/config.v': 'module config
++
++pub const counter = 7
++pub const sides = [7]
++'
++		'main.v':              'module main
++
++import config
++import app.config as app_config
++
++fn main() {
++	config.counter = 3
++	config.sides << 2
++	config.count()
++	println(config.counter + app_config.counter)
++	println(config.sides.len + app_config.sides.len)
++}
++'
++	})
++	assert result.exit_code == 0, result.output
++	assert errors_of(result.output) == []string{}, result.output
++}
++
++fn test_constant_is_not_a_global_of_a_module_with_the_same_short_name() {
++	result := translate_project({
++		'v.mod':               "Module {\n\tname: 'same_short_name'\n}\n"
++		'config/config.v':     '@[has_globals]
++module config
++
++pub __global counter = 1
++'
++		'app/config/config.v': 'module config
++
++pub const counter = 7
++'
++		'main.v':              'module main
++
++import config
++import app.config as app_config
++
++fn main() {
++	app_config.counter = 3
++	println(config.counter + app_config.counter)
++}
++'
++	})
++	assert result.exit_code != 0, result.output
++	assert errors_of(result.output) == ['main.v:7: cannot modify constant `app_config.counter`'], result.output
++}
++
++fn test_mut_argument_that_is_a_part_of_an_imported_constant_is_an_error() {
++	result := translate_program('module main
++
++import config
++import config as cfg
++
++fn fill(mut sides []int) {
++	sides[0] = 3
++}
++
++fn main() {
++	fill(mut config.limits.sides)
++	fill(mut cfg.rows[0])
++}
++', config_module + '
++pub const rows = [[1, 2], [3, 4]]
++')
++	assert result.exit_code != 0, result.output
++	assert errors_of(result.output) == [
++		'main.v:11: cannot modify constant `config.limits`',
++		'main.v:12: cannot modify constant `cfg.rows`',
++	], result.output
++}
++
++fn test_mut_argument_that_is_not_a_part_of_a_constant_is_accepted() {
++	result := translate_program('module main
++
++import config
++
++struct Item {
++mut:
++	n     int
++	sides []int
++}
++
++const items = [Item{
++	sides: [1, 2]
++}]
++
++fn grow(mut item Item) {
++	item.n++
++}
++
++fn fill(mut sides []int) {
++	sides[0] = 3
++}
++
++fn change_local() {
++	mut items := [Item{}]
++	grow(mut items[0])
++	println(items)
++}
++
++fn main() {
++	change_local()
++	mut copy := items.clone()
++	grow(mut copy[0])
++	mut limits := config.limits
++	fill(mut limits.sides)
++	fill(mut config.lists[0])
++	for mut config in copy {
++		fill(mut config.sides)
++	}
++	unsafe {
++		grow(mut items[0])
++		fill(mut config.limits.sides)
++	}
++	println(copy)
++	println(limits)
++}
++', config_module + '
++pub __global lists = [[1, 2], [3, 4]]
++')
++	assert result.exit_code == 0, result.output
++	assert errors_of(result.output) == []string{}, result.output
++}
+diff --git a/vlib/v/gen/v/gen_test.v b/vlib/v/gen/v/gen_test.v
+index a9aaa950c855bde78c8733d40420148bf232b3c0..2168ebe8aa637f90b105f718678491461792715d 100644
+--- a/vlib/v/gen/v/gen_test.v
++++ b/vlib/v/gen/v/gen_test.v
+@@ -3203,6 +3203,17 @@ fn test_formatter_keeps_comptime_string_expression_sources() {
+ 	assert vfmt('comptime_string_sources_twice', out) == out
+ }
+ 
++fn test_formatter_keeps_comptime_for_sources() {
++	source := "fn main() {\n \$for a in ['a', 'b'] { println(a) }\n \$for b in (Point).fields { println(b) }\n \$for c in Box[map[string]int].fields { println(c) }\n \$for d in Box[[3]int].fields { println(d) }\n \$for e in Pair[[]int, map[string][]int].methods { println(e) }\n}\n"
++	out := vfmt('comptime_for_sources', source)
++	assert out.contains("\$for a in ['a', 'b'] {"), out
++	assert out.contains('\$for b in Point.fields {'), out
++	assert out.contains('\$for c in Box[map[string]int].fields {'), out
++	assert out.contains('\$for d in Box[[3]int].fields {'), out
++	assert out.contains('\$for e in Pair[[]int, map[string][]int].methods {'), out
++	assert vfmt('comptime_for_sources_twice', out) == out
++}
++
+ // format_text must produce byte-identical output to the file path, or a
+ // filesystem-less caller (like the Emscripten build) silently diverges from
+ // `v fmt`.
+diff --git a/vlib/v/parser/parser.v b/vlib/v/parser/parser.v
+index 5e80618ce75b3006bfdf8b1af1a8a1458fe18f35..3517dcfa24ffdf36218d1f0032cd7ed7dab4a4be 100644
+--- a/vlib/v/parser/parser.v
++++ b/vlib/v/parser/parser.v
+@@ -5822,13 +5822,9 @@ fn (mut p Parser) parse_comptime_for(dollar_start int) flat.NodeId {
+ 	}
+ 	source_id := p.control_header_expr(.lowest)
+ 	source := p.a.nodes[int(source_id)]
+-	is_string_source := source.kind == .call
+ 	mut kind := 'fields'
+ 	mut base_id := p.type_expr_name(source_id)
+-	if is_string_source {
+-		kind = 'strings'
+-		base_id = 0
+-	} else if source.kind == .selector && source.children_count == 1 {
++	if source.kind == .selector && source.children_count == 1 {
+ 		kind = source.value
+ 		base_id = p.type_expr_name(p.a.child(&source, 0))
+ 		if kind !in ['methods', 'fields', 'values', 'variants', 'attributes', 'params']
+@@ -5837,7 +5833,15 @@ fn (mut p Parser) parse_comptime_for(dollar_start int) flat.NodeId {
+ 				source.pos.end - kind.len, source.pos.end)
+ 		}
+ 	}
+-	if !is_string_source {
++	// A source without a name is a call on a string or an expression that `$for` cannot iterate,
++	// such as an array literal. The checker reads its nodes to tell them apart.
++	is_string_source := !p.comptime_for_source_has_name(source_id)
++	if is_string_source {
++		kind = 'strings'
++		base_id = 0
++	} else {
++		// The array types in the name of the source, as in `Box[[]int].fields`, are not values.
++		p.discard_generic_type_array_init_warnings(source.pos)
+ 		// Metadata headers are stored as spelling IDs; orphan selectors can otherwise
+ 		// look like unresolved method values to whole-AST runtime helper scans.
+ 		p.discard_comptime_branch(source_id)
+@@ -5872,6 +5876,19 @@ fn (mut p Parser) parse_comptime_for(dollar_start int) flat.NodeId {
+ 	})
+ }
+ 
++// comptime_for_source_has_name reports whether a `$for` source starts with the name of a type or
++// a value, as `T.fields`, `field.typ.variants` and `[]int` do.
++fn (p &Parser) comptime_for_source_has_name(id flat.NodeId) bool {
++	mut root_id := id
++	mut root := p.a.node(root_id)
++	for root.kind == .selector && root.children_count == 1 {
++		root_id = p.a.child(root, 0)
++		root = p.a.node(root_id)
++	}
++	// Only the dynamic `value.$(name)` is still a selector here.
++	return root.kind != .selector && p.type_expr_name(root_id) != 0
++}
++
+ fn (mut p Parser) parse_top_level_comptime_if() flat.NodeId {
+ 	dollar_start := p.span_start() // start offset of the leading `$`
+ 	p.next() // skip $
+@@ -21029,7 +21046,13 @@ fn (p &Parser) type_expr_name_bytes(id flat.NodeId) string {
+ 			if node.value_text().len == 0 {
+ 				return ''
+ 			}
+-			return '[]${p.resolve_local_type_name(node.value_text())}'
++			name := p.resolve_local_type_name(node.value_text())
++			// A fixed array stores its whole type, a dynamic array only the type of its elements.
++			return if node.typ == node.source_value_id() { name } else { '[]${name}' }
++		}
++		.map_init {
++			// A literal without a type, as `{'a': 1}`, has no name.
++			return p.resolve_local_type_name(node.value_text())
+ 		}
+ 		.prefix {
+ 			if node.children_count == 0 {
+diff --git a/vlib/v/tests/comptime/comptime_for_generic_type_source_test.v b/vlib/v/tests/comptime/comptime_for_generic_type_source_test.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..a5e5eb8f49099d62073426e043388d558921dd78
+--- /dev/null
++++ b/vlib/v/tests/comptime/comptime_for_generic_type_source_test.v
+@@ -0,0 +1,138 @@
++import attrscomposition
++
++struct Box[T] {
++	value T
++	n     int
++}
++
++fn (b Box[T]) count() int {
++	return b.n
++}
++
++struct Pair[A, B] {
++	first  A
++	second B
++}
++
++struct Item {
++	x int
++}
++
++fn test_map_type_argument() {
++	mut fields := []string{}
++	mut maps := 0
++	$for f in Box[map[string]int].fields {
++		fields << '${f.name} ${typeof(f.typ).name}'
++		$if f.typ is map[string]int {
++			maps++
++		}
++	}
++	assert fields == ['value map[string]int', 'n int']
++	assert maps == 1
++}
++
++fn test_map_type_argument_after_another_one() {
++	mut fields := []string{}
++	$for f in Pair[int, map[string][]int].fields {
++		fields << '${f.name} ${typeof(f.typ).name}'
++	}
++	assert fields == ['first int', 'second map[string][]int']
++}
++
++fn test_map_type_argument_with_a_struct() {
++	mut structs := 0
++	$for f in Box[map[string]Item].fields {
++		$if f.typ is map[string]Item {
++			structs++
++		}
++	}
++	assert structs == 1
++}
++
++fn test_map_type_argument_of_a_nested_generic_type() {
++	mut names := []string{}
++	$for f in Box[Box[map[string]int]].fields {
++		names << f.name
++	}
++	assert names == ['value', 'n']
++}
++
++fn test_map_type_argument_of_an_imported_type() {
++	mut fields := []string{}
++	$for f in attrscomposition.Box[map[string]int].fields {
++		fields << '${f.name} ${typeof(f.typ).name}'
++	}
++	assert fields == ['value map[string]int']
++}
++
++fn test_methods_with_a_map_type_argument() {
++	mut names := []string{}
++	$for m in Box[map[string]int].methods {
++		names << m.name
++	}
++	assert names == ['count']
++}
++
++fn map_fields_of[T]() []string {
++	mut fields := []string{}
++	$for f in Box[map[string]T].fields {
++		fields << '${f.name} ${typeof(f.typ).name}'
++	}
++	return fields
++}
++
++fn test_map_type_argument_with_a_type_parameter() {
++	assert map_fields_of[int]() == ['value map[string]int', 'n int']
++	assert map_fields_of[string]() == ['value map[string]string', 'n int']
++}
++
++fn test_array_type_arguments() {
++	mut fields := []string{}
++	mut fixed_arrays := 0
++	$for f in Box[[3]int].fields {
++		fields << '${f.name} ${typeof(f.typ).name}'
++		$if f.typ is [3]int {
++			fixed_arrays++
++		}
++	}
++	assert fields == ['value [3]int', 'n int']
++	assert fixed_arrays == 1
++	fields.clear()
++	$for f in Box[[]int].fields {
++		fields << '${f.name} ${typeof(f.typ).name}'
++	}
++	assert fields == ['value []int', 'n int']
++	fields.clear()
++	$for f in Box[[]map[string]int].fields {
++		fields << '${f.name} ${typeof(f.typ).name}'
++	}
++	assert fields == ['value []map[string]int', 'n int']
++}
++
++fn test_option_and_pointer_type_arguments() {
++	mut options := 0
++	$for f in Box[?int].fields {
++		$if f.typ is ?int {
++			options++
++		}
++	}
++	assert options == 1
++	mut pointers := 0
++	$for f in Box[&Item].fields {
++		$if f.typ is &Item {
++			pointers++
++		}
++	}
++	assert pointers == 1
++}
++
++fn test_function_and_channel_type_arguments() {
++	mut names := []string{}
++	$for f in Box[fn (int) int].fields {
++		names << 'fn ${f.name}'
++	}
++	$for f in Box[chan int].fields {
++		names << 'chan ${f.name}'
++	}
++	assert names == ['fn value', 'fn n', 'chan value', 'chan n']
++}
+diff --git a/vlib/v/types/checker.v b/vlib/v/types/checker.v
+index c2f90368a2aa491c8c6a672b4494d0acbeabe767..0628a9b1f5722611de06a10ed5578803a1838ec3 100644
+--- a/vlib/v/types/checker.v
++++ b/vlib/v/types/checker.v
+@@ -23053,7 +23053,8 @@ fn (mut tc TypeChecker) check_comptime_for_members(_id flat.NodeId, node flat.No
+ 		}
+ 		if callee.kind != .selector || callee.value !in ['split', 'split_any', 'fields']
+ 			|| !tc.comptime_initializer_is_static(source_id) {
+-			tc.record_error_at(.condition_mismatch, '`\$for` string source must use `split`, `split_any` or `fields` on a compile-time-known string', source_id, source.pos)
++			pos := if source.kind == .range { tc.range_expr_pos(*source) } else { source.pos }
++			tc.record_error_at(.condition_mismatch, '`\$for` string source must use `split`, `split_any` or `fields` on a compile-time-known string', source_id, pos)
+ 			return
+ 		}
+ 		tc.push_scope()
+@@ -23084,10 +23085,17 @@ fn (mut tc TypeChecker) check_comptime_for_members(_id flat.NodeId, node flat.No
+ 		return
+ 	}
+ 	if !source_is_type && !source_is_value && !source_is_fn && node.typ != 0
+-		&& flat.source_type_syntax(node.typ).first_capital() {
++		&& (flat.source_type_syntax(node.typ).first_capital()
++			|| tc.comptime_for_source_is_constant(node.typ_text())) {
+ 		tc.record_error_at(.unknown_type, '\$for expects a type name or variable name to be used here, but ${node.typ_text()} is not a type or variable name', _id, tc.comptime_for_source_pos(node))
+ 		return
+ 	}
++	if !source_is_type && !source_is_value && node.typ != 0
++		&& tc.comptime_for_source_is_unknown(node.typ_text(), parts[1], source_is_fn) {
++		// As an unknown name, it is also reported in a generic function.
++		tc.record_error_at(.unknown_ident, '\$for expects a type name or variable name to be used here, but ${node.typ_text()} is not a type or variable name', _id, tc.comptime_for_source_pos(node))
++		return
++	}
+ 	current_fn_id := flat.NodeId(tc.fn_context.node_id)
+ 	defer {
+ 		if tc.valid_node_id(current_fn_id) {
+@@ -23436,6 +23444,70 @@ fn (tc &TypeChecker) source_part_pos(pos token.Pos, prefix string, part string)
+ 	return token.new_span(pos.id, offset, offset + part.len)
+ }
+ 
++// comptime_for_source_is_constant reports whether a `$for` source is a constant or a field of one,
++// from this module or an imported one. Neither a type nor a variable, its loop is never unrolled.
++fn (tc &TypeChecker) comptime_for_source_is_constant(source string) bool {
++	parts := source.split_nth('.', 3)
++	if tc.ident_resolves_to_value(parts[0]) {
++		return false
++	}
++	module_name := if parts.len > 1 { tc.resolve_import_alias(parts[0]) or { '' } } else { '' }
++	if module_name == '' {
++		return tc.const_key_for_name(parts[0]) != none
++	}
++	name := '${module_name}.${parts[1]}'
++	return name in tc.const_types
++		|| (name !in tc.global_names && tc.const_key_for_suffix(name) != none)
++}
++
++// comptime_for_source_is_unknown reports whether the source of a `$for` loop over `kind` is a name,
++// `name` or `name.field`, that is neither a type nor a variable: an unknown name, an unknown field
++// of a variable, or a function, which has only parameters and attributes.
++fn (tc &TypeChecker) comptime_for_source_is_unknown(source string, kind string, source_is_fn bool) bool {
++	reads_function := kind in ['params', 'attributes']
++	if source_is_fn {
++		return !reads_function
++	}
++	parts := source.split('.')
++	name := parts[0]
++	if name in ['C', 'JS'] || parts.any(!library_fn_name_is_identifier(it)) {
++		return false
++	}
++	if tc.ident_resolves_to_value(name) {
++		return !reads_function && tc.variable_has_no_field(name, parts[1..])
++	}
++	if tc.global_names[name] || tc.global_names[tc.qualify_name(name)]
++		|| tc.type_name_known(flat.source_type_id(name)) {
++		return false
++	}
++	if parts.len == 1 {
++		return !reads_function || tc.resolve_selective_import_symbol(name) == none
++	}
++	if name == short_name_view(tc.cur_module) {
++		return false
++	}
++	module_name := tc.resolve_import_alias(name) or { return true }
++	if tc.global_names['${module_name}.${parts[1]}']
++		|| tc.type_name_known(flat.source_type_id('${name}.${parts[1]}')) {
++		return false
++	}
++	return !reads_function || tc.imported_fn_key(module_name, parts[1]) == none
++}
++
++// variable_has_no_field reports whether one of the nested `fields` of the variable `name` is not a
++// field of its struct.
++fn (tc &TypeChecker) variable_has_no_field(name string, fields []string) bool {
++	mut typ := tc.cur_scope.lookup_id(flat.source_type_id(name)) or { return false }
++	for field in fields {
++		owner := unalias_and_unwrap_pointer_type(typ)
++		if owner !is Struct || !tc.comptime_static_type_name_is_struct(owner.source_type_id()) {
++			return false
++		}
++		typ = tc.struct_field_type(owner.source_type_id(), field) or { return true }
++	}
++	return false
++}
++
+ fn (tc &TypeChecker) comptime_for_source_pos(node flat.Node) token.Pos {
+ 	return tc.source_part_pos(node.pos, ' in ', node.typ_text())
+ }
+diff --git a/vlib/v/types/checker_comptime.v b/vlib/v/types/checker_comptime.v
+index f8c084071bb3a230ee16ffdb986935de48bfb5ff..4a71d3b831e71af3454652d36188ff574ec52c6c 100644
+--- a/vlib/v/types/checker_comptime.v
++++ b/vlib/v/types/checker_comptime.v
+@@ -9403,6 +9403,8 @@ fn (mut tc TypeChecker) check_infix(id flat.NodeId, node flat.Node) {
+ 			if const_id := tc.addressed_const_ident(rhs_id) {
+ 				const_node := tc.a.node(const_id)
+ 				tc.record_value_error(.assignment_mismatch, 'cannot have mutable reference to const `${const_node.value}`', const_id)
++			} else if const_id := tc.addressed_module_constant(rhs_id) {
++				tc.record_error_at(.assignment_mismatch, 'cannot have mutable reference to const `${tc.source_text_for_node(const_id)}`', const_id, tc.a.node(const_id).pos)
+ 			}
+ 			append_rhs_type := if rhs_node.kind == .enum_val
+ 				&& unalias_type(lhs_array.elem_type) is Enum {
+@@ -18041,16 +18043,35 @@ fn (mut tc TypeChecker) check_const_reference_assignment(lhs_id flat.NodeId, rhs
+ 			tc.record_error_at(.assignment_mismatch, 'cannot have mutable reference to const `${const_node.value}`', rhs_id, tc.address_operator_pos(rhs_id))
+ 		}
+ 	}
++	if const_id := tc.addressed_module_constant(rhs_id) {
++		const_type := tc.const_type_for_selector(*tc.a.node(const_id)) or { return }
++		if unalias_type(const_type) is Array {
++			return
++		}
++		const_name := tc.source_text_for_node(const_id)
++		if lhs.kind == .ident && lhs.value != '_' {
++			tc.record_error_at(.assignment_mismatch, 'cannot have mutable reference to const `${const_name}`', rhs_id, tc.address_operator_pos(rhs_id))
++		}
++		tc.check_mutable_reference_to_immutable(lhs_id, rhs_id, const_name, is_decl, decl_is_mut)
++		return
++	}
+ 	addressed_id := tc.addressed_ident(rhs_id) or { return }
+ 	addressed := tc.a.node(addressed_id)
++	if !tc.ident_is_mutable_lvalue(addressed.value) {
++		tc.check_mutable_reference_to_immutable(lhs_id, rhs_id, addressed.value, is_decl, decl_is_mut)
++	}
++}
++
++// check_mutable_reference_to_immutable reports `rhs_id`, a reference to the immutable value `name`,
++// when it is assigned to a mutable variable.
++fn (mut tc TypeChecker) check_mutable_reference_to_immutable(lhs_id flat.NodeId, rhs_id flat.NodeId, name string, is_decl bool, decl_is_mut bool) {
+ 	requests_mutable_reference := if is_decl {
+ 		decl_is_mut
+ 	} else {
+ 		tc.assignment_target_requests_mutable_reference(lhs_id, false)
+ 	}
+-	if requests_mutable_reference && tc.unsafe_depth == 0 && !tc.expr_is_inside_unsafe_block(rhs_id)
+-		&& !tc.ident_is_mutable_lvalue(addressed.value) {
+-		tc.record_error_at(.assignment_mismatch, '`${addressed.value}` is immutable, cannot have a mutable reference to it', rhs_id, tc.address_operator_pos(rhs_id))
++	if requests_mutable_reference && tc.unsafe_depth == 0 && !tc.expr_is_inside_unsafe_block(rhs_id) {
++		tc.record_error_at(.assignment_mismatch, '`${name}` is immutable, cannot have a mutable reference to it', rhs_id, tc.address_operator_pos(rhs_id))
+ 	}
+ }
+ 
+@@ -18069,7 +18090,24 @@ fn (tc &TypeChecker) addressed_const_ident(id flat.NodeId) ?flat.NodeId {
+ 	return none
+ }
+ 
++// addressed_module_constant returns the selector `mod.name` of `&mod.name`, when it names a constant
++// of the module `mod`.
++fn (tc &TypeChecker) addressed_module_constant(id flat.NodeId) ?flat.NodeId {
++	target_id := tc.addressed_expr(id)?
++	if tc.a.node(target_id).kind != .selector {
++		return none
++	}
++	const_id := tc.expr_root_module_constant(target_id)?
++	return if const_id == target_id { const_id } else { none }
++}
++
+ fn (tc &TypeChecker) addressed_ident(id flat.NodeId) ?flat.NodeId {
++	target_id := tc.addressed_expr(id)?
++	return if tc.a.node(target_id).kind == .ident { target_id } else { none }
++}
++
++// addressed_expr returns the operand of `&operand`, without its parentheses.
++fn (tc &TypeChecker) addressed_expr(id flat.NodeId) ?flat.NodeId {
+ 	node := tc.checked_node(id)?
+ 	if node.kind != .prefix || node.op != .amp || node.children_count == 0 {
+ 		return none
+@@ -18080,9 +18118,6 @@ fn (tc &TypeChecker) addressed_ident(id flat.NodeId) ?flat.NodeId {
+ 		child_id = tc.a.child(child, 0)
+ 		child = tc.a.node(child_id)
+ 	}
+-	if child.kind != .ident {
+-		return none
+-	}
+ 	return child_id
+ }
+ 
+diff --git a/vlib/v/types/checker_parallel.v b/vlib/v/types/checker_parallel.v
+index d9a69527dc05f18d44950c2b233be4170b187664..305dd15d8b55470156dfaf3ac18717f4964350af 100644
+--- a/vlib/v/types/checker_parallel.v
++++ b/vlib/v/types/checker_parallel.v
+@@ -3793,6 +3793,12 @@ pub fn (mut tc TypeChecker) check_concrete_instance_members(fn_idx int, file str
+ 	tc.checking_concrete_members = false
+ 	mut kept := []TypeError{}
+ 	for err in tc.errors[errors_start..] {
++		if err.msg.contains('cannot have a mutable reference to')
++			|| err.msg.starts_with('cannot assign to function')
++			|| err.msg.contains('needs explicit lock') || err.msg.contains('needs a `lock`')
++			|| (err.msg.starts_with('field `') && err.msg.ends_with('is immutable')) {
++			tc.count_accepted('GENERIC ${err.msg}', err.pos)
++		}
+ 		if err.kind == .thread_safety
+ 			|| (is_concrete_member_error(err.msg) && !tc.member_of_an_alias_argument(err.msg, args))
+ 			|| (is_concrete_operator_error(err.msg) && tc.operator_operands_are_plain(err.node))
+@@ -4152,10 +4158,12 @@ fn (tc &TypeChecker) capturing_closure_value(node flat.Node) bool {
+ }
+ 
+ // is_concrete_immutability_error reports whether `msg` says that a value is
+-// immutable. The `mut` markers that decide it are declared, not inferred, so
+-// a clone judges them as its open body does.
++// immutable. The `mut` markers and the constants that decide it are declared,
++// not inferred, so a clone judges them as its open body does.
+ fn is_concrete_immutability_error(msg string) bool {
+ 	return msg.contains('is immutable, declare it with `mut`')
++		|| msg.starts_with('cannot modify constant `')
++		|| msg.starts_with('cannot have mutable reference to const `')
+ }
+ 
+ // is_concrete_call_count_error reports whether `msg` says that a call passes
+diff --git a/vlib/v/types/checker_tail.v b/vlib/v/types/checker_tail.v
+index fafbec7a3b4e733df8ceae9f0895e8ab8700207e..c242102abd7958c8ed5eb58f5e9c002899388052 100644
+--- a/vlib/v/types/checker_tail.v
++++ b/vlib/v/types/checker_tail.v
+@@ -1440,6 +1440,10 @@ fn (mut tc TypeChecker) check_lvalue_mutability(id flat.NodeId) {
+ 		tc.record_value_error(.assignment_mismatch, '`${root.value}` is `shared` and needs explicit lock for `v.ast.SelectorExpr`', root_id)
+ 		return
+ 	}
++	if const_id := tc.lvalue_module_constant(id, root_id) {
++		tc.record_error_at(.assignment_mismatch, 'cannot modify constant `${tc.source_text_for_node(const_id)}`', const_id, tc.a.node(const_id).pos)
++		return
++	}
+ 	if tc.ident_is_mutable_lvalue(root.value) {
+ 		return
+ 	}
+@@ -1581,6 +1585,32 @@ fn (tc &TypeChecker) lvalue_root_ident(id flat.NodeId) ?flat.NodeId {
+ 	return root
+ }
+ 
++// lvalue_module_constant returns the selector `mod.name` at the root of an lvalue, such as
++// `mod.name.field[0]`, when it names a constant of the module `mod`. The ident `mod` is `root_id`.
++fn (tc &TypeChecker) lvalue_module_constant(id flat.NodeId, root_id flat.NodeId) ?flat.NodeId {
++	root_name := tc.a.node(root_id).value
++	if (tc.resolve_import_alias(root_name) == none && root_name != short_name_view(tc.cur_module))
++		|| tc.ident_resolves_to_value(root_name) {
++		return none
++	}
++	mut current := id
++	for {
++		node := tc.checked_node(current)?
++		base_id := tc.first_child_id(node)?
++		if base_id == root_id {
++			// A constant of another module with the same short name can match a global.
++			return if tc.global_type_for_selector(*node) == none
++				&& tc.const_type_for_selector(*node) != none {
++				current
++			} else {
++				none
++			}
++		}
++		current = base_id
++	}
++	return none
++}
++
+ // compound_assignment_lvalue_type is the type a compound assignment (`x += 1`)
+ // operates on. A sum type value narrowed by `is` or `match` reads and writes its
+ // variant there, as `x++` and `x = x + 1` do, so the operator is checked on the
+@@ -11949,6 +11979,32 @@ fn (tc &TypeChecker) expr_root_constant_name(id flat.NodeId) ?string {
+ 	return none
+ }
+ 
++// expr_root_module_constant returns the selector `mod.name` at the root of an expression, when it
++// names a constant of the module `mod`.
++fn (tc &TypeChecker) expr_root_module_constant(id flat.NodeId) ?flat.NodeId {
++	return tc.lvalue_module_constant(id, tc.lvalue_root_ident(id)?)
++}
++
++// mut_arg_constant returns the constant that the `mut` argument `id` is a part of: `items` for
++// `mut items[0]`. The value of a pointer stored in a constant is not a part of the constant.
++fn (tc &TypeChecker) mut_arg_constant(id flat.NodeId) ?flat.NodeId {
++	root_id := tc.lvalue_root_ident(id)?
++	const_id := tc.lvalue_module_constant(id, root_id) or {
++		name := tc.a.node(root_id).value
++		if tc.const_key_for_name(name) == none || tc.non_file_scope_type(name) != none
++			|| tc.resolve_import_alias(name) != none {
++			return none
++		}
++		root_id
++	}
++	return if tc.mut_receiver_expr_is_mutable_lvalue(id) { none } else { const_id }
++}
++
++fn (tc &TypeChecker) count_accepted(text string, pos token.Pos) {
++	file := tc.a.source_files[pos.id] or { return }
++	eprintln('COUNT ${file.name}:${file.find_line(pos.offset)}: ${text}')
++}
++
+ fn (tc &TypeChecker) ident_is_mutable_lvalue(name string) bool {
+ 	if name == '' {
+ 		return false
+@@ -15480,6 +15536,8 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
+ 			&& !tc.mut_receiver_expr_is_mutable_lvalue(recv_id) && tc.should_diagnose(id) {
+ 			if const_name := tc.expr_root_constant_name(recv_id) {
+ 				tc.record_error(.call_arg_mismatch, 'cannot modify constant `${const_name}`', id)
++			} else if const_id := tc.expr_root_module_constant(recv_id) {
++				tc.record_error(.call_arg_mismatch, 'cannot modify constant `${tc.source_text_for_node(const_id)}`', id)
+ 			} else {
+ 				receiver := tc.a.node(recv_id)
+ 				if receiver.kind == .ident {
+@@ -16017,6 +16075,26 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
+ 			tc.record_value_error(.call_arg_mismatch, '`${mut_arg_node.value}` is immutable, declare it with `mut` to make it mutable', arg_id)
+ 			continue
+ 		}
++		if mut_arg_node.is_mut && mut_arg_node.kind == .selector && param_is_mut
++			&& (tc.expr_root_module_constant(arg_id) or { flat.empty_node }) == arg_id {
++			tc.pop_array_dsl_scope(has_dsl_scope)
++			tc.record_argument_error(.call_arg_mismatch, '`${tc.source_text_for_node(arg_id)}` is immutable, declare it with `mut` to make it mutable', arg_id)
++			continue
++		}
++		if mut_arg_node.is_mut && mut_arg_node.kind in [.selector, .index, .paren] && param_is_mut
++			&& tc.unsafe_depth == 0 && !tc.expr_is_inside_unsafe_block(id) {
++			if const_id := tc.mut_arg_constant(arg_id) {
++				tc.pop_array_dsl_scope(has_dsl_scope)
++				tc.record_error_at(.call_arg_mismatch, 'cannot modify constant `${tc.source_text_for_node(const_id)}`', const_id, tc.a.node(const_id).pos)
++				continue
++			}
++			if root_id := tc.lvalue_root_ident(arg_id) {
++				if tc.non_file_scope_type(tc.a.node(root_id).value) != none
++					&& !tc.mut_receiver_expr_is_mutable_lvalue(arg_id) {
++					tc.count_accepted('LOCAL ${tc.source_text_for_node(arg_id)}', tc.a.node(arg_id).pos)
++				}
++			}
++		}
+ 		if mut_arg_node.is_mut && mut_arg_node.kind == .struct_init
+ 			&& (tc.call_param_is_mut_hinted(info, param_idx, mut param_hint)
+ 				|| tc.call_literal_param_is_mut(node, param_idx))
+diff --git a/vlib/v/types/checker_tail_stmt.v b/vlib/v/types/checker_tail_stmt.v
+index 6dd8416c15be7ae6814c208821d0bb46750b5f99..a3e1e4e6120735bdbbdfff5c904c1ebdd5edfd7b 100644
+--- a/vlib/v/types/checker_tail_stmt.v
++++ b/vlib/v/types/checker_tail_stmt.v
+@@ -5224,6 +5224,8 @@ fn (mut tc TypeChecker) check_struct_init(id flat.NodeId, node flat.Node) {
+ 						&& unalias_type(addressed_type) !is Pointer {
+ 						tc.record_error_at(.assignment_mismatch, '`${addressed.value}` is immutable, cannot have a mutable reference to an immutable object', addressed_id, addressed.pos)
+ 					}
++				} else if const_id := tc.addressed_module_constant(value_id) {
++					tc.record_error_at(.assignment_mismatch, '`${tc.source_text_for_node(const_id)}` is immutable, cannot have a mutable reference to an immutable object', const_id, tc.a.node(const_id).pos)
+ 				}
+ 			}
+ 			if expected !is Void {
