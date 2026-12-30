@@ -1,0 +1,10 @@
+BASE_SHA=8b5595c7eeecc1e94fedbda81ae32bc64e9a4a28
+BASE_RUN_CFG=52624607664
+OSES='ubuntu-24.04'
+NEW_PROD=0
+PROBE_JOBS=6
+FLAGS='default'
+SELF=0
+NEAR='vlib/v/tests/sumtypes vlib/v/tests/aliases vlib/v/tests/interfaces vlib/v/tests/consts vlib/v/tests/generic_calls vlib/v/tests/generic_array_alias_main_type vlib/v/tests/generic_fn_field_main_type_short_name_collision vlib/v/tests/comptime_field_generic_arg_main_type vlib/v/tests/generic_box_of_main_type_named_like_lib_type vlib/v/tests/main_type_named_like_module_type_in_generics vlib/v/tests/module_type_named_like_main_type vlib/v/tests/same_name_interface_and_struct vlib/v/tests/same_name_interface_and_sumtype vlib/v/tests/same_name_struct_and_private_interface vlib/v/tests/same_name_types_str_methods vlib/v/tests/same_module_type_name_fn vlib/v/tests/interface_cast_sum_homonym vlib/v/tests/selective_import_generic_global_28881 vlib/v/tests/selective_import_attribute_struct vlib/v/tests/orm_selective_import_entities vlib/v/tests/module_cache_reuse_test.v vlib/v/tests/module_cache_reflection vlib/v/compiler_tests/generic_short_struct_alias_method_codegen_test.v vlib/v/compiler_tests/generic_const_global_type_codegen_test.v vlib/v/compiler_tests/check_generic_instances_test.v vlib/v/compiler_tests/same_named_nested_imports_test.v vlib/v/compiler_tests/review_transform_regressions_test.v vlib/v/compiler_tests/module_cache_test.v vlib/v/compiler_tests/module_cache_units_test.v'
+CDIFF=''
+

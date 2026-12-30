@@ -1,0 +1,7 @@
+vlib/v/gen/c/struct.v
+vlib/v/tests/generics/generic_struct_of_main_and_module/fields_test.v
+vlib/v/tests/generics/generic_struct_of_main_and_module/literal_test.v
+vlib/v/tests/generics/generic_struct_of_main_and_module/literal_with_import_test.v
+vlib/v/tests/generics/generic_struct_of_main_and_module/maker/maker.v
+vlib/v/tests/generics/generic_struct_of_main_and_module/v.mod
+vlib/v/tests/generics/generic_struct_of_main_and_module/value/value.v
