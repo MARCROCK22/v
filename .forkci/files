@@ -1,0 +1,4 @@
+vlib/v/gen/c/struct.v
+vlib/v/tests/structs/imported_defaults_dep/imported_defaults_dep.v
+vlib/v/tests/structs/imported_defaults_mod/imported_defaults_mod.v
+vlib/v/tests/structs/imported_struct_none_defaults_test.v
