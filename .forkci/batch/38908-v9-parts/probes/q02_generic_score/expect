@@ -1,0 +1,32 @@
+guard Score,Score
+mapm Score,Score
+mapn Score
+closure Score,Score
+var Score,Score
+mutvar Score
+arrvar []Score
+pair Score
+refvar Score
+iff Score,Score
+ifor Score
+take Score,Score
+typed Score,Score
+two Score,[]Score
+mapit Score
+first Score
+slice Score
+dictidx Score
+held Score
+heldnew Score
+heldinit Score
+assoc Score,Score
+decl Score,Score
+assign Score,Score
+append Score,Score
+derefcall Score
+mkif Score,Score
+many Score 2Score 1
+manyif Score 2
+anym true
+filterm 1
+orm Score,Score

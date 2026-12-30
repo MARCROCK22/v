@@ -1,0 +1,35 @@
+for Id,Id
+formap Id
+guard Id,Id
+mapm Id,Id
+mapn Id
+closure Id,Id
+var Id,Id
+mutvar Id
+arrvar []Id
+clonevar Id
+pair Id
+refvar Id
+iff Id,Id
+ifor Id
+take Id,Id
+typed Id,Id
+two Id,[]Id
+mapit Id
+first Id
+slice Id
+dictidx Id
+held Id
+heldnew Id
+heldinit Id
+assoc Id,Id
+decl Id,Id
+assign Id,Id
+append Id,Id
+derefcall Id
+mkif Id,Id
+many Id 2Id 1
+manyif Id 2
+anym true
+filterm 1
+orm Id,Id

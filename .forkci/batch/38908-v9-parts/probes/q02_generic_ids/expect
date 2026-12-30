@@ -1,0 +1,32 @@
+guard Ids,Ids
+mapm Ids,Ids
+mapn Ids
+closure Ids,Ids
+var Ids,Ids
+mutvar Ids
+arrvar []Ids
+pair Ids
+refvar Ids
+iff Ids,Ids
+ifor Ids
+take Ids,Ids
+typed Ids,Ids
+two Ids,[]Ids
+mapit Ids
+first Ids
+slice Ids
+dictidx Ids
+held Ids
+heldnew Ids
+heldinit Ids
+assoc Ids,Ids
+decl Ids,Ids
+assign Ids,Ids
+append Ids,Ids
+derefcall Ids
+mkif Ids,Ids
+many Ids 2Ids 1
+manyif Ids 2
+anym true
+filterm 1
+orm Ids,Ids

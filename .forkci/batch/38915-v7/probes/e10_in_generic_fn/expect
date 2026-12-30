@@ -1,0 +1,9 @@
+string,int string,bool string,string string
+f64,int f64,bool f64,f64 f64
+string,int string,bool
+int,int int,bool
+string,int string,bool
+string,int string,int
+bool,string bool,string
+string,int string,int
+int,string int,string

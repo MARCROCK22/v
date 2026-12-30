@@ -1,0 +1,5 @@
+import m
+
+fn main() {
+	println(m.make())
+}

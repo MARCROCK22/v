@@ -1,0 +1,5 @@
+string,f64,bool
+1.5
+string,string,bool
+s
+string,int,bool

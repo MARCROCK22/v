@@ -1,0 +1,12 @@
+vlib/v/tests/builtin_arrays/array_lambda_generic_method_test.v
+vlib/v/tests/generics/generic_function_lambda_body_test.v
+vlib/v/tests/generics/generic_receiver_method_alias_argument_test.v
+vlib/v/tests/generics/generics_method_on_receiver_aliases_types_test.v
+vlib/v/transform/array.v
+vlib/v/transform/fn.v
+vlib/v/transform/monomorphize.v
+vlib/v/transform/monomorphize_test.v
+vlib/v/transform/transform.v
+vlib/v/types/checker.v
+vlib/v/types/checker_comptime.v
+vlib/v/types/checker_tail.v

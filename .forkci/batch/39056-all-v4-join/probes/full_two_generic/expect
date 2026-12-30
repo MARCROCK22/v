@@ -1,0 +1,10 @@
+int/string/bool
+int/string/string/int
+int/string/string/int
+int/string/bool
+int/string
+u8/f64/bool
+u8/f64/f64/u8
+u8/f64/f64/u8
+u8/f64/bool
+u8/f64
