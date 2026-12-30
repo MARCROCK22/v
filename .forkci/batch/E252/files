@@ -1,0 +1,4 @@
+vlib/v/tests/structs/main_struct_defaults_in_generics/main_struct_defaults_in_generics_test.v
+vlib/v/tests/structs/main_struct_defaults_in_generics/maker/maker.v
+vlib/v/transform/array.v
+vlib/v/transform/struct.v

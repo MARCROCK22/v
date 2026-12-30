@@ -1,0 +1,449 @@
+diff --git a/vlib/v/modulecache/modulecache.v b/vlib/v/modulecache/modulecache.v
+index 962d8e58acea738937d15ea22cd1931fad796f62..82a31e18a0aa8eabb6495cb8eb72a3b4ded9b249 100644
+--- a/vlib/v/modulecache/modulecache.v
++++ b/vlib/v/modulecache/modulecache.v
+@@ -9398,10 +9398,14 @@ fn expr_can_serialize(a &flat.FlatAst, id flat.NodeId) bool {
+ 	}
+ 	node := a.nodes[int(id)]
+ 	return match node.kind {
+-		.int_literal, .float_literal, .bool_literal, .ident, .char_literal, .string_literal,
+-		.nil_literal, .none_expr, .enum_val, .sizeof_expr {
++		.int_literal, .float_literal, .bool_literal, .ident, .char_literal, .nil_literal,
++		.none_expr, .enum_val, .sizeof_expr {
+ 			true
+ 		}
++		.string_literal {
++			// `$zero(T)` and `$new(T)` are string literals with the type as their child.
++			node.children_count == 0
++		}
+ 		.paren, .prefix, .postfix, .typeof_expr {
+ 			node.children_count == 1 && expr_can_serialize(a, a.child(&node, 0))
+ 		}
+diff --git a/vlib/v/modulecache/modulecache_test.v b/vlib/v/modulecache/modulecache_test.v
+index 2313bad05eb8a7577eff089bda16191223ff93da..37e1f7217c33bb96ac5766916ee9b64b45698976 100644
+--- a/vlib/v/modulecache/modulecache_test.v
++++ b/vlib/v/modulecache/modulecache_test.v
+@@ -1445,6 +1445,30 @@ pub const cast_width = i64(3)
+ 	assert 'tables.cast_width' in tc.const_exprs
+ }
+ 
++// `$zero(T)` is a string literal with the type as its child. Its value is no text, so the header
++// has the source of the declaration.
++fn test_cached_zero_values_keep_their_source() ! {
++	root := os.join_path(os.vtmp_dir(), 'v_cached_zero_values_${os.getpid()}')
++	os.mkdir_all(root)!
++	defer { os.rmdir_all(root) or {} }
++	header := header_of_source(root, 'zeros', "module zeros
++pub struct Box {
++pub:
++	number int    = \$zero(int)
++	text   string = \$zero(string)
++}
++pub const number = \$zero(int)
++pub const boxes = [\$zero(Box)]
++pub const text = 'zero'
++")
++	assert !header.contains('__v_comptime'), header
++	assert header.contains('number int    = \$zero(int)'), header
++	assert header.contains('text   string = \$zero(string)'), header
++	assert header.contains('pub const number = \$zero(int)'), header
++	assert header.contains('pub const boxes = [\$zero(Box)]'), header
++	assert header.contains("pub const text = 'zero'"), header
++}
++
+ // A header declares the functions of a module and leaves out their code. A
+ // program that reaches a `recover()` in that code cannot tell from the header,
+ // and the object of the module was compiled before the program did, so the header
+diff --git a/vlib/v/parser/parser.v b/vlib/v/parser/parser.v
+index 5e80618ce75b3006bfdf8b1af1a8a1458fe18f35..6b33fd2ef285760289837c4db5c23f3b8a10ea5c 100644
+--- a/vlib/v/parser/parser.v
++++ b/vlib/v/parser/parser.v
+@@ -9221,7 +9221,7 @@ fn (mut p Parser) parse_comptime_expr() flat.NodeId {
+ 		return p.a.add_node(flat.Node{
+ 			kind:           .string_literal
+ 			value:          '__v_comptime_${name}'
+-			typ:            flat.source_type_string
++			typ:            p.comptime_marker_type(type_expr)
+ 			children_start: p.add_child(type_expr)
+ 			children_count: 1
+ 		})
+@@ -9459,6 +9459,9 @@ fn (mut p Parser) parse_comptime_type_arg() flat.NodeId {
+ 				source_value: typ
+ 			})
+ 		}
++		if p.comptime_type_arg_is_qualified() {
++			return p.parse_qualified_comptime_type_arg()
++		}
+ 		id := p.expr(.lowest)
+ 		node := p.a.node(id)
+ 		if node.kind == .ident && is_builtin_type(node.value_text())
+@@ -9495,6 +9498,56 @@ fn (mut p Parser) parse_comptime_type_arg() flat.NodeId {
+ 	})
+ }
+ 
++// comptime_marker_type returns the type that the parser gives a `$zero` or `$new` marker. The
++// marker has the type of its operand, so it gets none here: a clone of a generic function would
++// take that as the type of `item := $zero(Item)`. Only an operand like `v.typ` in
++// `$for v in T.variants` names no type before the loop is unrolled. That marker is a `string`
++// until then, or the checker would read `v` as the name of a type.
++fn (p &Parser) comptime_marker_type(operand flat.NodeId) u32 {
++	if p.comptime_for_vars.len == 0 { return 0 }
++	mut node := p.a.node(operand)
++	for node.children_count == 1 && node.kind in [.selector, .array_init, .typeof_expr] {
++		node = p.a.child_node(node, 0)
++	}
++	// A type name leaves out `.typ`: `[]v.typ` holds the name `v`, and `map[string]v.typ` is the
++	// name `map[string]v`.
++	if node.kind == .ident && p.comptime_cond_needs_loop_var(node.value_text()) {
++		return flat.source_type_string
++	}
++	return 0
++}
++
++// comptime_type_arg_is_qualified reports whether the operand of `$zero` or `$new` starts with
++// the name of an imported module or `C`, as in `shapes.Value`, and not with a value.
++fn (mut p Parser) comptime_type_arg_is_qualified() bool {
++	if p.tok != .name || (p.lit != 'C' && !p.imported_module_names[p.lit])
++		|| p.is_local_binding(p.lit) || p.peek() != .dot {
++		return false
++	}
++	mut lookahead := p.s
++	return lookahead.scan() == .name
++}
++
++// parse_qualified_comptime_type_arg keeps `shapes.Value` as one type name. As an expression it
++// would be a selector, whose base `shapes` is no type. The type can have accessors after it, as
++// in `shapes.Value.unaliased_typ`.
++fn (mut p Parser) parse_qualified_comptime_type_arg() flat.NodeId {
++	mut name := p.lit
++	p.next()
++	p.next() // skip `.`
++	name += '.' + p.lit
++	p.next()
++	name += p.parse_type_generic_suffix()
++	mut id := p.add_node(flat.Node{
++		kind:         .ident
++		source_value: flat.source_type_id(name)
++	})
++	for p.tok == .dot {
++		id = p.selector_or_method(id)
++	}
++	return id
++}
++
+ fn (mut p Parser) comptime_type_arg_has_empty_literal_suffix() bool {
+ 	mut look := scanner.new_scanner(p.prefs, .normal)
+ 	look.init(p.s.current_file(), p.s.src)
+@@ -13001,7 +13054,7 @@ fn (mut p Parser) expr_with_lhs_context(first flat.NodeId, min_bp token.BindingP
+ 				lhs = p.add_node_from(flat.Node{
+ 					kind:           .string_literal
+ 					value:          '__v_comptime_zero'
+-					typ:            flat.source_type_string
++					typ:            p.comptime_marker_type(lhs)
+ 					children_start: p.add_child(lhs)
+ 					children_count: 1
+ 				}, lhs)
+diff --git a/vlib/v/parser/source_value_test.v b/vlib/v/parser/source_value_test.v
+index d36402af464aa7362f8b068f980c94fc9acace71..49b0efee32021330fc488253e46159a08090c3cf 100644
+--- a/vlib/v/parser/source_value_test.v
++++ b/vlib/v/parser/source_value_test.v
+@@ -58,6 +58,62 @@ fn test_parser_type_only_generic_arguments_keep_their_original_ids() {
+ 	}
+ }
+ 
++fn test_parser_qualified_comptime_type_argument_is_one_type() {
++	name := 'argument.v'
++	mut p := Parser.new(pref.new_preferences())
++	mut files := token.FileSet.new()
++	for spelling in ['shapes.Value', 'shapes.Box[int]', 'C.tm'] {
++		file := files.add_file(name, spelling.len)
++		p.reset_file_state(name)
++		p.imported_module_names['shapes'] = true
++		p.s.init(file, spelling)
++		p.next()
++		node := p.a.node(p.parse_comptime_type_arg())
++		assert node.kind == .ident
++		assert node.source_value_id() == flat.source_type_id(spelling)
++		assert p.diagnostics.len == 0, p.diagnostics.str()
++	}
++	// The accessors after a type and the fields of a value with the name of a module.
++	for spelling in ['shapes.Value.unaliased_typ', 'field.typ'] {
++		file := files.add_file(name, spelling.len)
++		p.reset_file_state(name)
++		p.imported_module_names['shapes'] = true
++		p.imported_module_names['field'] = true
++		p.begin_local_binding_scope()
++		p.declare_local_binding('field')
++		p.s.init(file, spelling)
++		p.next()
++		node := p.a.node(p.parse_comptime_type_arg())
++		p.end_local_binding_scope()
++		assert node.kind == .selector
++		assert node.value_text() == spelling.all_after_last('.')
++		assert p.a.child_node(node, 0).value_text() == spelling.all_before_last('.')
++		assert p.diagnostics.len == 0, p.diagnostics.str()
++	}
++}
++
++fn test_parser_comptime_marker_of_a_loop_variable_is_a_string() {
++	mut p := Parser.new(pref.new_preferences())
++	a := p.parse_text('marker.v', 'module main
++fn f[T](x ?int) {
++	\$for v in T.variants {
++		_ := \$zero(v.typ)
++		_ := \$new(v.typ.payload_type)
++		_ := \$zero([]v.typ)
++		_ := \$zero(?v.typ)
++		_ := \$zero(map[string]v.typ)
++		_ := \$zero(T)
++	}
++	_ := \$zero(v.typ)
++	_ := typeof(x).payload_type{}
++}
++')
++	assert p.diagnostics.len == 0, p.diagnostics.str()
++	markers := a.nodes.filter(it.kind == .string_literal && it.children_count == 1)
++	text := flat.source_type_string
++	assert markers.map(it.typ) == [text, text, text, text, text, u32(0), 0, 0]
++}
++
+ fn test_parser_sum_variants_store_original_type_ids() {
+ 	for formatter in [false, true] {
+ 		mut prefs := pref.new_preferences()
+diff --git a/vlib/v/tests/comptime/comptime_accessor_helper/helper.v b/vlib/v/tests/comptime/comptime_accessor_helper/helper.v
+index 74000026288bb3f79221c802b4bd9bf069592ff9..2ffe9ab5835c98211dd5345430d7b765af548a25 100644
+--- a/vlib/v/tests/comptime/comptime_accessor_helper/helper.v
++++ b/vlib/v/tests/comptime/comptime_accessor_helper/helper.v
+@@ -3,3 +3,26 @@ module comptime_accessor_helper
+ pub fn zero_option_payload[T](x ?T) {
+ 	_ := '__v_comptime_zero'
+ }
++
++pub type Value = int | string
++
++pub struct Item {
++pub:
++	n int = 7
++}
++
++pub struct Pair[T] {
++pub:
++	first  T
++	second int = 9
++}
++
++pub fn zero_item_n[T](_ T) int {
++	item := $zero(Item)
++	return item.n
++}
++
++pub fn new_item_n[T](_ T) int {
++	item := $new(Item)
++	return item.n
++}
+diff --git a/vlib/v/tests/comptime/comptime_type_accessors_zero_new_test.v b/vlib/v/tests/comptime/comptime_type_accessors_zero_new_test.v
+index e061e6f88f435d74e2a05b77b2b6de2248cb6b2c..431a2521dc2195fb32564e7213f03b5051e6f288 100644
+--- a/vlib/v/tests/comptime/comptime_type_accessors_zero_new_test.v
++++ b/vlib/v/tests/comptime/comptime_type_accessors_zero_new_test.v
+@@ -188,3 +188,73 @@ fn test_inline_type_accessor_zero_init_can_cross_module_privacy() {
+ 	opt := maybe_private_payload()
+ 	comptime_accessor_helper.zero_option_payload(opt)
+ }
++
++struct Issue39047Item {
++	n int = 3
++}
++
++fn issue39047_zero_n[T](_ T) int {
++	item := $zero(Issue39047Item)
++	return item.n
++}
++
++fn issue39047_new_n[T](_ T) int {
++	item := $new(Issue39047Item)
++	return item.n
++}
++
++fn issue39047_zero_is_int[T](_ T) bool {
++	value := $zero(comptime_accessor_helper.Value)
++	return value is int
++}
++
++fn test_zero_and_new_of_a_concrete_type_in_a_generic_function() {
++	assert issue39047_zero_n('a') == 3
++	assert issue39047_new_n('a') == 3
++	assert issue39047_zero_is_int('a')
++	assert comptime_accessor_helper.zero_item_n('a') == 7
++	assert comptime_accessor_helper.new_item_n(1.5) == 7
++}
++
++fn test_zero_and_new_of_an_imported_type() {
++	value := $zero(comptime_accessor_helper.Value)
++	assert value is int
++	item := $zero(comptime_accessor_helper.Item)
++	assert item.n == 7
++	new_item := $new(comptime_accessor_helper.Item)
++	assert new_item.n == 7
++	pair := $zero(comptime_accessor_helper.Pair[string])
++	assert pair.first == ''
++	assert pair.second == 9
++}
++
++const issue39047_item = $zero(Issue39047Item)
++const issue39047_imported_item = $zero(comptime_accessor_helper.Item)
++const issue39047_text = $zero(string)
++
++fn test_zero_as_the_value_of_a_constant() {
++	assert issue39047_item.n == 3
++	assert issue39047_imported_item.n == 7
++	assert issue39047_text == ''
++	assert issue39047_item == Issue39047Item{}
++}
++
++fn issue39047_is_zero[T](_ T, item Issue39047Item) bool {
++	return item == $zero(Issue39047Item) && $zero(Issue39047Item) == item
++}
++
++fn test_comparison_with_zero_of_a_struct() {
++	assert issue39047_is_zero('a', Issue39047Item{})
++	assert !issue39047_is_zero('a', Issue39047Item{4})
++}
++
++fn test_adding_a_zero_value_with_an_assignment() {
++	mut number := 5
++	number += $zero(int)
++	assert number == 5
++	mut text := 'a'
++	text += $zero(string)
++	assert text == 'a'
++	text += 'b'
++	assert text == 'ab'
++}
+diff --git a/vlib/v/tests/module_cache_reuse_test.v b/vlib/v/tests/module_cache_reuse_test.v
+index d8949ae19da5a613c63d56cc4589b90c4ed4be4e..85b250b68703019fe621fab9bc63c6fd64d4d276 100644
+--- a/vlib/v/tests/module_cache_reuse_test.v
++++ b/vlib/v/tests/module_cache_reuse_test.v
+@@ -266,6 +266,60 @@ pub fn third[T]() fn (T) int { return fn [T](c T) int { return c.value * 3 } }
+ 	}
+ }
+ 
++// The second build reads the declarations of the module from its header. A `$zero(T)` in them must
++// still be the zero value of its type.
++fn test_zero_values_in_declarations_survive_warm_rebuilds() {
++	$if !linux && !macos {
++		return
++	}
++	for compiler in ['cc', 'tcc'] {
++		root := new_project('module_cache_zero_values_${compiler}')
++		mut saved := pin_module_cache(os.join_path(root, 'cache'))
++		saved << save_env('VMODULES')
++		os.setenv('VMODULES', os.join_path(root, 'modules'), true)
++		defer {
++			for env in saved { env.restore() }
++			os.rmdir_all(root) or {}
++		}
++		os.mkdir_all(os.join_path(root, 'modules', 'zeros'))!
++		write_stable_cache_fixture(os.join_path(root, 'modules', 'zeros', 'zeros.v'), 'module zeros
++pub enum Color {
++	red
++	green
++}
++pub struct Item {
++pub:
++	n int = 7
++}
++pub struct Box {
++pub:
++	number int = \$zero(int)
++	text string = \$zero(string)
++	item Item = \$zero(Item)
++}
++pub const number = \$zero(int)
++pub const text = \$zero(string)
++pub const color = \$zero(Color)
++pub const item = \$zero(Item)
++')!
++		main_file := os.join_path(root, 'main.v')
++		program := 'import zeros
++fn main() {
++	box := zeros.Box{}
++	println("\${zeros.number + 1} \${zeros.text.len} \${zeros.color} \${zeros.item.n}")
++	println("\${box.number + 1} \${box.text.len} \${box.item.n}")
++}
++'
++		os.write_file(main_file, program)!
++		flags := ['-cc', compiler, ...module_cache_asan_runtime_flags()]
++		build(root, flags, main_file, 'cold')
++		assert run_built(root, 'cold').split_into_lines() == ['1 0 red 7', '1 0 7']
++		os.write_file(main_file, program + '\nfn added() {}\n')!
++		assert_reused_modules(build(root, flags, main_file, 'warm'))
++		assert run_built(root, 'warm').split_into_lines() == ['1 0 red 7', '1 0 7']
++	}
++}
++
+ fn test_tcc_uses_cached_declarations_for_anonymous_and_fixed_arrays() {
+ 	$if !linux && !macos {
+ 		return
+diff --git a/vlib/v/transform/transform.v b/vlib/v/transform/transform.v
+index f2536fff8d4d71e8fe44d39617ccbd64452ee718..dac693543691a05d3383c455f4d13be974591051 100644
+--- a/vlib/v/transform/transform.v
++++ b/vlib/v/transform/transform.v
+@@ -8025,6 +8025,9 @@ fn (mut t Transformer) transform_const_decl(node Node) {
+ 			if block_val := t.const_block_value(val) {
+ 				new_val := t.transform_const_value(block_val)
+ 				t.a.set_child_slot(cf_id, int(cf.children_start), new_val)
++			} else if is_comptime_value_marker(val) {
++				new_val := t.transform_const_expr_no_pending(val_id)
++				t.a.set_child_slot(cf_id, int(cf.children_start), new_val)
+ 			} else if val.kind == .string_interp {
+ 				new_val := t.transform_const_string_interp(val_id, val)
+ 				t.a.set_child_slot(cf_id, int(cf.children_start), new_val)
+@@ -20344,8 +20347,9 @@ fn (mut t Transformer) try_lower_string_compound_assign(id NodeId, node Node) ?[
+ 	if lhs.kind != .ident { return none }
+ 	rhs_id := t.child(node, 1)
+ 	rhs := t.node_value(rhs_id)
+-	is_string := t.resolve_expr_type(lhs_id) == flat.source_type_string || rhs.kind == .string_literal
+-		|| rhs.kind == .string_interp || t.resolve_expr_type(rhs_id) == flat.source_type_string
++	is_literal := rhs.kind in [.string_literal, .string_interp] && !is_comptime_value_marker(rhs)
++	is_string := is_literal || t.resolve_expr_type(lhs_id) == flat.source_type_string
++		|| t.resolve_expr_type(rhs_id) == flat.source_type_string
+ 	if !is_string { return none }
+ 	cleanup := !isnil(t.tc) && t.tc.autofree_enabled() && !t.cur_fn_manualfree
+ 		&& !t.cur_fn_value_semantics && !node.skip_ownership_drops()
+diff --git a/vlib/v/transform/type_propagation.v b/vlib/v/transform/type_propagation.v
+index 1257f27760d4393d62f33378229f0936c2e1c705..b6c49ef2a0c663a55d45378e3aa8bd668f170b52 100644
+--- a/vlib/v/transform/type_propagation.v
++++ b/vlib/v/transform/type_propagation.v
+@@ -2182,12 +2182,21 @@ fn (t &Transformer) lvalue_type(id NodeId) u32 {
+ 	return 0
+ }
+ 
++// is_comptime_value_marker reports whether `node` is `$zero(T)` or `$new(T)`. The parser writes
++// them as a string literal with the type as its child, but the value has the type `T` or `&T`.
++fn is_comptime_value_marker(node Node) bool {
++	return node.kind == .string_literal && node.children_count == 1
++		&& node.value_text() in ['__v_comptime_zero', '__v_comptime_new']
++}
++
+ // is_string_type checks if an expression resolves to string type.
+ // Handles string literals, interpolations, and ident/call expressions typed as string.
+ fn (t &Transformer) is_string_type(id NodeId) bool {
+ 	if id < 0 { return false }
+ 	node := t.node_value(id)
+-	if node.kind == .string_literal || node.kind == .string_interp { return true }
++	if node.kind in [.string_literal, .string_interp] && !is_comptime_value_marker(node) {
++		return true
++	}
+ 	if node.kind == .ident {
+ 		raw_var_type_id := t.raw_var_type(node.value)
+ 
+@@ -2200,7 +2209,8 @@ fn (t &Transformer) is_string_type(id NodeId) bool {
+ 			if expr_id := t.tc.const_exprs[key] {
+ 				const_expr := t.node_value(expr_id)
+ 				if const_expr.kind == .char_literal { return false }
+-				if const_expr.kind == .string_literal || const_expr.kind == .string_interp {
++				if const_expr.kind in [.string_literal, .string_interp]
++					&& !is_comptime_value_marker(const_expr) {
+ 					return true
+ 				}
+ 			}

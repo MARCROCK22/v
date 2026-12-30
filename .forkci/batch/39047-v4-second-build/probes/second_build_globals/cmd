@@ -1,0 +1,1 @@
+"$V" $F -enable-globals run . && echo "// changed" >> main.v && "$V" $F -enable-globals run .

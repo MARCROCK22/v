@@ -1,0 +1,138 @@
+diff --git a/vlib/v/tests/structs/main_struct_defaults_in_generics/main_struct_defaults_in_generics_test.v b/vlib/v/tests/structs/main_struct_defaults_in_generics/main_struct_defaults_in_generics_test.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..906c38cc6cedb516ea442cb55f4f85911a209f35
+--- /dev/null
++++ b/vlib/v/tests/structs/main_struct_defaults_in_generics/main_struct_defaults_in_generics_test.v
+@@ -0,0 +1,36 @@
++import maker
++
++// This file has no `module` line, so its structs have no module name.
++struct Settings {
++	double fn (int) int = fn (n int) int {
++		return n * 2
++	}
++	triple fn (int) int = |n| n * 3
++}
++
++struct Nested {
++	settings Settings
++}
++
++struct Embedding {
++	Settings
++}
++
++fn test_function_literal_in_default() {
++	settings := maker.make[Settings]()
++	assert settings.double(4) == 8
++	assert settings.triple(4) == 12
++}
++
++fn test_nested_and_embedded_structs() {
++	nested := maker.make[Nested]()
++	assert nested.settings.double(5) == 10
++	embedding := maker.make[Embedding]()
++	assert embedding.double(6) == 12
++}
++
++fn test_elements_of_an_array() {
++	list := maker.make_list[Settings](2)
++	settings := list[1]
++	assert settings.double(7) == 14
++}
+diff --git a/vlib/v/tests/structs/main_struct_defaults_in_generics/maker/maker.v b/vlib/v/tests/structs/main_struct_defaults_in_generics/maker/maker.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..3526127eb8c92b5d79f2d08d8cf100996b82a615
+--- /dev/null
++++ b/vlib/v/tests/structs/main_struct_defaults_in_generics/maker/maker.v
+@@ -0,0 +1,9 @@
++module maker
++
++pub fn make[T]() T {
++	return T{}
++}
++
++pub fn make_list[T](len int) []T {
++	return []T{len: len}
++}
+diff --git a/vlib/v/transform/array.v b/vlib/v/transform/array.v
+index 09fb0c49b5794e9bcf5113d14a4508130a3b5ad1..337bfef9923bc5f2dbbc0add78f902808c2be276 100644
+--- a/vlib/v/transform/array.v
++++ b/vlib/v/transform/array.v
+@@ -667,9 +667,7 @@ fn (mut t Transformer) make_struct_runtime_default_value_guarded(struct_type_id
+ 	mut needs_literal := false
+ 	old_module := t.cur_module
+ 	old_file := t.cur_file
+-	if info.module.len > 0 {
+-		t.cur_module = info.module
+-	}
++	t.enter_struct_module(info)
+ 	defer {
+ 		t.cur_module = old_module
+ 		t.cur_file = old_file
+@@ -1258,9 +1256,7 @@ fn (mut t Transformer) struct_type_needs_runtime_default(struct_type_id u32, mut
+ 	}
+ 	info := t.lookup_struct_info(struct_type_id) or { return false }
+ 	old_module := t.cur_module
+-	if info.module.len > 0 {
+-		t.cur_module = info.module
+-	}
++	t.enter_struct_module(info)
+ 	defer {
+ 		t.cur_module = old_module
+ 	}
+diff --git a/vlib/v/transform/struct.v b/vlib/v/transform/struct.v
+index e5cab0c436fad8b9891bf466d1ea6c55e2a3dbea..6e203a1f7d7cab9585feafe34e9d08ea9c748913 100644
+--- a/vlib/v/transform/struct.v
++++ b/vlib/v/transform/struct.v
+@@ -432,9 +432,7 @@ fn (mut t Transformer) merge_promoted_struct_default(init_id NodeId, default_id
+ 	mut missing_defaults := []NodeId{}
+ 	old_module := t.cur_module
+ 	old_file := t.cur_file
+-	if info.module.len > 0 {
+-		t.cur_module = info.module
+-	}
++	t.enter_struct_module(info)
+ 	for i in 0 .. default_init.children_count {
+ 		field_id := t.child(default_init, i)
+ 		field := t.node_value(field_id)
+@@ -554,9 +552,7 @@ fn (mut t Transformer) materialize_promoted_struct_default(init_id NodeId, defau
+ 	info := t.lookup_struct_info(struct_type_id) or { return init_id }
+ 	old_module := t.cur_module
+ 	old_file := t.cur_file
+-	if info.module.len > 0 {
+-		t.cur_module = info.module
+-	}
++	t.enter_struct_module(info)
+ 	if source_file := t.a.source_files[t.node_value(default_id).pos.id] {
+ 		t.cur_file = source_file.name
+ 		if !isnil(t.tc) {
+@@ -838,6 +834,17 @@ fn (t &Transformer) struct_defaults_need_lowering(type_name_id u32, mut visited
+ 	return false
+ }
+ 
++// enter_struct_module selects the module in which the field defaults of a struct are written. The
++// structs of a file without a `module` line have no module name. They belong to `main`, also if a
++// generic function of another module creates them.
++fn (mut t Transformer) enter_struct_module(info StructInfo) {
++	if info.module.len > 0 {
++		t.cur_module = info.module
++	} else if qualifies_names(t.cur_module) {
++		t.cur_module = 'main'
++	}
++}
++
+ // add_missing_struct_defaults lowers omitted defaults, including nested generic fields.
+ fn (mut t Transformer) add_missing_struct_defaults(id NodeId, node Node) NodeId {
+ 	if node.source_value_id() == 0 { return id }
+@@ -923,9 +930,7 @@ fn (mut t Transformer) add_missing_struct_defaults(id NodeId, node Node) NodeId
+ 		t.pending_stmts << prelude
+ 		return id
+ 	}
+-	if info.module.len > 0 {
+-		t.cur_module = info.module
+-	}
++	t.enter_struct_module(info)
+ 	// Field defaults are declaration-scope expressions. Caller locals with the same
+ 	// name as an imported module (for example `seed`) must not turn module calls in a
+ 	// reused default into receiver calls.

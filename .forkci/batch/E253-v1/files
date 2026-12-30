@@ -1,0 +1,2 @@
+vlib/v/tests/comptime/comptime_if_lowercase_type_test.v
+vlib/v/transform/transform.v

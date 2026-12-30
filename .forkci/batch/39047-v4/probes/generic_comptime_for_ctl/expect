@@ -1,0 +1,6 @@
+a int
+b string
+a "0"
+b ""
+int
+string

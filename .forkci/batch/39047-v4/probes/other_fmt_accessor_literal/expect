@@ -1,0 +1,1 @@
+	a := typeof(maybe()).payload_type{}

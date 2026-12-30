@@ -1,0 +1,185 @@
+diff --git a/vlib/v/tests/comptime/comptime_if_lowercase_type_test.v b/vlib/v/tests/comptime/comptime_if_lowercase_type_test.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..f9fe2c0b8e07c4607f2068cbecb98ed78792a96b
+--- /dev/null
++++ b/vlib/v/tests/comptime/comptime_if_lowercase_type_test.v
+@@ -0,0 +1,142 @@
++@[generated]
++module main
++
++struct thing {
++	n int
++}
++
++struct row {
++	first  thing
++	second int
++}
++
++enum level {
++	low
++	high
++}
++
++type choice = int | string
++
++type number = int
++
++fn make_level() level {
++	return .high
++}
++
++fn make_choice() choice {
++	return 'a'
++}
++
++fn make_number() number {
++	return 1
++}
++
++fn kinds[T](x T) string {
++	mut out := []string{}
++	$if T is $struct {
++		out << 'struct'
++	} $else $if T is $enum {
++		out << 'enum'
++	} $else $if T is $sumtype {
++		out << 'sum type'
++	} $else $if T is $array {
++		out << 'array'
++	} $else {
++		out << 'other'
++	}
++	$if T is $alias {
++		out << 'alias'
++	}
++	$if T !is int {
++		out << 'not int'
++	} $else {
++		out << 'int'
++	}
++	return out.join(', ')
++}
++
++fn test_lowercase_type_is_a_type_group() {
++	assert kinds(thing{1}) == 'struct, not int'
++	assert kinds(make_level()) == 'enum, not int'
++	assert kinds(make_choice()) == 'sum type, not int'
++	assert kinds(make_number()) == 'other, alias, int'
++	assert kinds([thing{1}]) == 'array, not int'
++	assert kinds(1) == 'other, int'
++}
++
++fn matches[T](x T) string {
++	mut out := []string{}
++	$if T is thing {
++		out << 'thing'
++	} $else {
++		out << 'not thing'
++	}
++	$if T in [string, thing] {
++		out << 'in the list'
++	} $else {
++		out << 'not in the list'
++	}
++	$if x is level || x is thing {
++		out << 'level or thing'
++	} $else {
++		out << 'neither'
++	}
++	return out.join(', ')
++}
++
++fn test_lowercase_type_is_a_named_type() {
++	assert matches(thing{1}) == 'thing, in the list, level or thing'
++	assert matches(make_level()) == 'not thing, not in the list, level or thing'
++	assert matches('a') == 'not thing, in the list, neither'
++	assert matches(1) == 'not thing, not in the list, neither'
++}
++
++fn pointee[T](x T) string {
++	mut out := ''
++	$if T.pointee_type is thing {
++		out = 'pointer to thing'
++	} $else {
++		out = 'other'
++	}
++	return out
++}
++
++fn test_pointee_of_a_lowercase_type() {
++	assert pointee(&thing{1}) == 'pointer to thing'
++	assert pointee(thing{1}) == 'other'
++}
++
++fn of_value(x thing) string {
++	mut out := []string{}
++	$if x is $struct {
++		out << 'struct'
++	} $else {
++		out << 'other'
++	}
++	$if x is level {
++		out << 'level'
++	} $else {
++		out << 'not level'
++	}
++	return out.join(', ')
++}
++
++fn test_value_of_a_lowercase_type_in_a_normal_function() {
++	assert of_value(thing{1}) == 'struct, not level'
++}
++
++fn field_kinds[T](x T) []string {
++	mut out := []string{}
++	$for field in T.fields {
++		$if field.typ is $struct {
++			out << '${field.name}: struct'
++		} $else {
++			out << '${field.name}: other'
++		}
++	}
++	return out
++}
++
++fn test_fields_of_a_lowercase_type() {
++	assert field_kinds(row{}) == ['first: struct', 'second: other']
++}
+diff --git a/vlib/v/transform/transform.v b/vlib/v/transform/transform.v
+index f2536fff8d4d71e8fe44d39617ccbd64452ee718..592c008cdb45c0ad48f473a3f0fb07189043056b 100644
+--- a/vlib/v/transform/transform.v
++++ b/vlib/v/transform/transform.v
+@@ -23172,7 +23172,7 @@ fn (mut t Transformer) comptime_type_matches_id(actual u32, expected u32) ?bool
+ 	} else {
+ 		t.resolve_selective_import_type_spelling(t.trimmed_type_id(expected))
+ 	}
+-	if clean_actual_id == 0 || expected_id == 0 || comptime_condition_is_unresolved_value_ident_id(clean_actual_id) {
++	if clean_actual_id == 0 || expected_id == 0 || t.comptime_operand_is_unresolved_value(clean_actual_id) {
+ 		return none
+ 	}
+ 	if flat.source_type_query(clean_actual_id).has(.generic_fn_name) {
+@@ -23390,6 +23390,14 @@ fn comptime_condition_is_unresolved_value_ident_id(id u32) bool {
+ 	return !types.is_builtin_type_name_id(id) && source_type_syntax(id).lowercase_value_ident()
+ }
+ 
++// comptime_operand_is_unresolved_value reports whether the operand `id` names a value whose
++// type is not known yet. An `@[generated]` or `@[translated]` file can declare types with
++// lowercase names, so a declared type is not such a value.
++fn (t &Transformer) comptime_operand_is_unresolved_value(id u32) bool {
++	return comptime_condition_is_unresolved_value_ident_id(id) && !t.type_name_is_declared_id(id)
++		&& !t.type_name_is_declared_id(type_in_module(t.cur_module, id))
++}
++
+ fn (t &Transformer) comptime_struct_type_known(raw_id u32) bool {
+ 	if isnil(t.tc) { return false }
+ 	clean_id := t.trimmed_type_id(raw_id)
+@@ -23450,7 +23458,7 @@ fn (t &Transformer) comptime_pointee_operand_id(raw u32) ?u32 {
+ 		return u32(1)
+ 	}
+ 	base := t.comptime_condition_actual_type_id(source_type_id(name[..name.len - suffix.len]))
+-	if base == 0 || comptime_condition_is_unresolved_value_ident_id(base) {
++	if base == 0 || t.comptime_operand_is_unresolved_value(base) {
+ 		return none
+ 	}
+ 	if flat.source_type_query(base).has(.generic_fn_name) {

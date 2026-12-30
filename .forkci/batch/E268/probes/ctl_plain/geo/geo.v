@@ -1,0 +1,15 @@
+module geo
+
+pub struct Job {
+pub:
+	id int
+}
+
+pub struct Worker {
+pub:
+	jobs chan Job = chan Job{cap: 3}
+}
+
+pub fn capacity(ch chan Job) int {
+	return ch.cap
+}
