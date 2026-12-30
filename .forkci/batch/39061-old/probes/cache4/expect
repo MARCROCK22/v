@@ -1,0 +1,4 @@
+[outer 2 5 2 3 3] [outer 2 5 2 3] 
+[outer 2 5 2 3 9] [outer 2 5 2 3] 
+[outer 2 5 2 3] [outer 2 5 2 3 3] [outer 2 5 2 3] 
+[outer 2 5 2 3 3] [outer 2 5 2 3] 

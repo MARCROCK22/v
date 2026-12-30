@@ -1,0 +1,34 @@
+diff --git a/vlib/v/gen/c/stmt.v b/vlib/v/gen/c/stmt.v
+index 468666ecea1b3f63c022f7939ee04e06caa4eb69..3b637a005bc72608390779b1e181c8ef0fe6ba25 100644
+--- a/vlib/v/gen/c/stmt.v
++++ b/vlib/v/gen/c/stmt.v
+@@ -12080,6 +12080,16 @@ fn (mut g FlatGen) gen_assign_or_expr(node flat.Node, lhs_idx int, or_node flat.
+ 	or_body_id := g.a.child(&or_node, 1)
+ 	or_body := g.a.nodes[int(or_body_id)]
+ 	expr_node := g.a.nodes[int(expr_id)]
++	if expr_node.kind == .index {
++		clean := types.unwrap_pointer(g.tc.resolve_type(g.a.child(&expr_node, 0)))
++		if clean is types.Map {
++			g.gen_expr(g.a.child(&node, lhs_idx))
++			g.write(' = ')
++			g.gen_or_map_index(expr_node, clean, or_body)
++			g.writeln(';')
++			return
++		}
++	}
+ 	tmp := g.tmp_name()
+ 	expr_type := g.optional_source_type_for_expr(expr_id, g.or_expr_source_type(expr_id, expr_node))
+ 	if !type_is_optional_result(expr_type) {
+@@ -12105,10 +12115,8 @@ fn (mut g FlatGen) gen_assign_or_expr(node flat.Node, lhs_idx int, or_node flat.
+ 	if or_node.value in ['!', '?'] {
+ 		g.gen_propagation_failure(or_node, expr_type)
+ 	} else {
+-		for j in 0 .. or_body.children_count {
+-			child_id := g.a.child(&or_body, j)
+-			g.gen_node(child_id)
+-		}
++		_, value_type := g.optional_value_info(expr_type, opt_ct)
++		g.gen_or_body_value(or_body, g.expr_to_string(g.a.child(&node, lhs_idx)), value_type)
+ 		g.gen_scope_ownership_drops()
+ 	}
+ 	g.indent--

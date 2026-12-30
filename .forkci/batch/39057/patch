@@ -1,0 +1,353 @@
+diff --git a/vlib/v/tests/sumtypes/same_named_variants/import_names_test.v b/vlib/v/tests/sumtypes/same_named_variants/import_names_test.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..5fbd8c781ae0355189d481861984baa47c4fc8d2
+--- /dev/null
++++ b/vlib/v/tests/sumtypes/same_named_variants/import_names_test.v
+@@ -0,0 +1,29 @@
++import left as first
++import right { Item }
++
++type Both = first.Item | Item
++type Reversed = Item | first.Item
++
++fn both_text(b Both) string {
++	return match b {
++		first.Item { 'left ${b.a}' }
++		Item { '${b.name} ${b.b}' }
++	}
++}
++
++fn reversed_text(r Reversed) string {
++	return match r {
++		first.Item { 'left ${r.a}' }
++		Item { '${r.name} ${r.b}' }
++	}
++}
++
++fn test_variants_named_through_imports() {
++	assert both_text(first.Item{}) == 'left 1'
++	assert both_text(Item{}) == 'right 2'
++	assert reversed_text(first.Item{}) == 'left 1'
++	assert reversed_text(Item{}) == 'right 2'
++	x := Both(Item{ b: 3 })
++	assert x is Item
++	assert x !is first.Item
++}
+diff --git a/vlib/v/tests/sumtypes/same_named_variants/left/left.v b/vlib/v/tests/sumtypes/same_named_variants/left/left.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..6bc35243322f19bc5be3443da1eeafb9b82178d6
+--- /dev/null
++++ b/vlib/v/tests/sumtypes/same_named_variants/left/left.v
+@@ -0,0 +1,11 @@
++module left
++
++pub struct Item {
++pub:
++	a int = 1
++}
++
++pub enum Kind {
++	low  = 3
++	high = 5
++}
+diff --git a/vlib/v/tests/sumtypes/same_named_variants/right/right.v b/vlib/v/tests/sumtypes/same_named_variants/right/right.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..a928db7b81048b2944dca6e99bb93b2199d577de
+--- /dev/null
++++ b/vlib/v/tests/sumtypes/same_named_variants/right/right.v
+@@ -0,0 +1,30 @@
++module right
++
++import left
++
++pub struct Item {
++pub:
++	name string = 'right'
++	b    int    = 2
++}
++
++pub enum Kind {
++	low  = 7
++	high = 9
++}
++
++// Mixed names the type of this module last, and without the module.
++pub type Mixed = left.Item | Item
++
++pub fn mixed_text(m Mixed) string {
++	return match m {
++		left.Item { 'left ${m.a}' }
++		Item { '${m.name} ${m.b}' }
++	}
++}
++
++pub fn own_mixed(b int) Mixed {
++	return Item{
++		b: b
++	}
++}
+diff --git a/vlib/v/tests/sumtypes/same_named_variants/same_named_variants_test.v b/vlib/v/tests/sumtypes/same_named_variants/same_named_variants_test.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..d2307f54c8e93338bb5d07aecc606cacc33f6d62
+--- /dev/null
++++ b/vlib/v/tests/sumtypes/same_named_variants/same_named_variants_test.v
+@@ -0,0 +1,111 @@
++import left
++import right
++
++struct Item {
++	own string = 'main'
++}
++
++type Both = left.Item | right.Item
++type Reversed = right.Item | left.Item
++type Three = left.Item | right.Item | Item
++type Kinds = left.Kind | right.Kind
++type Inner = left.Item | int
++type Outer = right.Item | Inner
++
++fn both_text(b Both) string {
++	return match b {
++		left.Item { 'left ${b.a}' }
++		right.Item { '${b.name} ${b.b}' }
++	}
++}
++
++fn reversed_text(r Reversed) string {
++	return match r {
++		left.Item { 'left ${r.a}' }
++		right.Item { '${r.name} ${r.b}' }
++	}
++}
++
++fn three_text(t Three) string {
++	return match t {
++		Item { t.own }
++		left.Item { 'left ${t.a}' }
++		right.Item { '${t.name} ${t.b}' }
++	}
++}
++
++fn kind_text(k Kinds) string {
++	return match k {
++		left.Kind { 'left ${k} ${int(k)}' }
++		right.Kind { 'right ${k} ${int(k)}' }
++	}
++}
++
++fn outer_text(o Outer) string {
++	if o is right.Item {
++		return '${o.name} ${o.b}'
++	}
++	if o is Inner {
++		return match o {
++			left.Item { 'left ${o.a}' }
++			int { 'int ${o}' }
++		}
++	}
++	return 'none'
++}
++
++fn test_match() {
++	assert both_text(left.Item{}) == 'left 1'
++	assert both_text(right.Item{}) == 'right 2'
++	assert reversed_text(left.Item{}) == 'left 1'
++	assert reversed_text(right.Item{ b: 5 }) == 'right 5'
++	assert three_text(Item{}) == 'main'
++	assert three_text(left.Item{ a: 6 }) == 'left 6'
++	assert three_text(right.Item{}) == 'right 2'
++	assert kind_text(left.Kind.high) == 'left high 5'
++	assert kind_text(right.Kind.high) == 'right high 9'
++	assert outer_text(right.Item{}) == 'right 2'
++	assert outer_text(Inner(left.Item{})) == 'left 1'
++	assert outer_text(Inner(7)) == 'int 7'
++}
++
++fn test_is_and_as() {
++	x := Both(left.Item{ a: 3 })
++	y := Both(right.Item{ b: 4 })
++	assert x is left.Item
++	assert x !is right.Item
++	assert y is right.Item
++	assert y !is left.Item
++	assert (x as left.Item).a == 3
++	assert (y as right.Item).b == 4
++	if y is right.Item {
++		assert y.name == 'right'
++	}
++}
++
++fn test_stored_values() {
++	left_value := left.Item{
++		a: 8
++	}
++	right_value := right.Item{
++		b: 9
++	}
++	mut list := [Both(left_value), right_value]
++	list << left_value
++	list << right_value
++	assert list.map(both_text(it)) == ['left 8', 'right 9', 'left 8', 'right 9']
++	assert list[1] == Both(right_value)
++	assert list[0] != list[1]
++	by_name := {
++		'l': Reversed(left_value)
++		'r': right_value
++	}
++	assert reversed_text(by_name['l'] or { panic('l') }) == 'left 8'
++	assert reversed_text(by_name['r'] or { panic('r') }) == 'right 9'
++}
++
++fn test_variants_named_inside_their_module() {
++	assert right.mixed_text(right.own_mixed(4)) == 'right 4'
++	assert right.mixed_text(right.Item{}) == 'right 2'
++	assert right.mixed_text(left.Item{}) == 'left 1'
++}
+diff --git a/vlib/v/transform/sum.v b/vlib/v/transform/sum.v
+index 5858d4659001e233866e737881bfab5340e9ac68..f4c90342c1e503d94966ae40f1032a2dca419f44 100644
+--- a/vlib/v/transform/sum.v
++++ b/vlib/v/transform/sum.v
+@@ -691,6 +691,8 @@ fn substitute_sum_variant_list(variants []u32, args []u32, params []string) []u3
+ 
+ // sum_type_index_in_variants supports sum type index in variants handling for transform.
+ fn (t &Transformer) sum_type_index_in_variants(variants_ids []u32, variant_id u32) int {
++	exact := t.exact_variant_index(variants_ids, variant_id)
++	if exact >= 0 { return exact + 1 }
+ 	for i, variant in variants_ids {
+ 		if t.variant_names_match(variant, variant_id) { return i + 1 }
+ 	}
+@@ -2151,9 +2153,11 @@ fn (mut t Transformer) wrap_sum_value_with_storage(expr_id NodeId, target_sum_id
+ 
+ 	container_variant := is_array_type(clean_variant) || is_map_type(clean_variant)
+ 		|| t.is_fixed_array_type(clean_variant)
+-	mut matches := false
+-	mut matched_variant := clean_variant
++	exact := t.exact_variant_index(variants, clean_variant)
++	mut matches := exact >= 0
++	mut matched_variant := if matches { variants[exact] } else { clean_variant }
+ 	for v_source_id in variants {
++		if matches { break }
+ 		short_v_comparison_type_id := t.variant_short_name(v_source_id)
+ 
+ 		v_is_container := is_array_type(v_source_id) || is_map_type(v_source_id) || t.is_fixed_array_type(v_source_id)
+@@ -2161,7 +2165,8 @@ fn (mut t Transformer) wrap_sum_value_with_storage(expr_id NodeId, target_sum_id
+ 		// `[]json2.Any` match `[]toml.Any` (or analogous maps/fixed arrays) just
+ 		// because their nested types share the same short name.
+ 		if t.variant_names_match(v_source_id, clean_variant)
+-			|| (!v_is_container && !container_variant && short_v_comparison_type_id == short_variant_comparison_type_id) {
++			|| (!v_is_container && !container_variant && short_v_comparison_type_id == short_variant_comparison_type_id
++			&& !t.same_named_types_differ(v_source_id, clean_variant)) {
+ 			matches = true
+ 			matched_variant = v_source_id
+ 			break
+diff --git a/vlib/v/transform/transform.v b/vlib/v/transform/transform.v
+index f2536fff8d4d71e8fe44d39617ccbd64452ee718..df386525a5297ec9b866cdaf110fdcc876db03f5 100644
+--- a/vlib/v/transform/transform.v
++++ b/vlib/v/transform/transform.v
+@@ -30293,7 +30293,10 @@ fn (t &Transformer) qualify_variant(variant_id u32, sum_type_name_id u32) u32 {
+ 
+ // sum_variant_name supports sum variant name handling for Transformer.
+ fn (t &Transformer) sum_variant_name(sum_name_id u32, variant_id u32) ?u32 {
+-	for v_source_id in t.concrete_sum_variants_for_candidate(sum_name_id) {
++	concrete_variants := t.concrete_sum_variants_for_candidate(sum_name_id)
++	exact := t.exact_variant_index(concrete_variants, variant_id)
++	if exact >= 0 { return concrete_variants[exact] }
++	for v_source_id in concrete_variants {
+ 		if t.variant_names_match(v_source_id, variant_id)
+ 			|| t.concrete_variant_matches_generic_pattern(v_source_id, variant_id) {
+ 			return v_source_id
+@@ -30367,13 +30370,12 @@ fn (t &Transformer) variant_names_match_uncached(a_id u32, b_id u32) bool {
+ 		a_has_dot := a_shape.has(.dotted)
+ 		b_has_dot := b_shape.has(.dotted)
+ 		if a_has_dot || b_has_dot {
+-			if !a_shape.has(.pointer) && !b_shape.has(.pointer) {
+-				if unqualified_type(a_id) == unqualified_type(b_id) {
+-					return true
+-				}
+-			} else if t.variant_short_name(a_id) == t.variant_short_name(b_id) {
+-				return true
++			same_short_name := if !a_shape.has(.pointer) && !b_shape.has(.pointer) {
++				unqualified_type(a_id) == unqualified_type(b_id)
++			} else {
++				t.variant_short_name(a_id) == t.variant_short_name(b_id)
+ 			}
++			if same_short_name && !t.same_named_types_differ(a_id, b_id) { return true }
+ 		}
+ 		a := source_type_syntax(a_id)
+ 		b := source_type_syntax(b_id)
+@@ -30391,7 +30393,8 @@ fn (t &Transformer) variant_names_match_uncached(a_id u32, b_id u32) bool {
+ 	}
+ 	a_has_dot := a_shape.has(.dotted)
+ 	b_has_dot := b_shape.has(.dotted)
+-	if (a_has_dot || b_has_dot) && t.variant_short_name(a_id) == t.variant_short_name(b_id) {
++	if (a_has_dot || b_has_dot) && t.variant_short_name(a_id) == t.variant_short_name(b_id)
++		&& !t.same_named_types_differ(a_id, b_id) {
+ 		return true
+ 	}
+ 	a := source_type_syntax(a_id)
+@@ -30410,10 +30413,65 @@ fn (t &Transformer) variant_names_match_uncached(a_id u32, b_id u32) bool {
+ 			return false
+ 		}
+ 		return t.variant_short_name(a_match_base) == t.variant_short_name(b_match_base)
++			&& !t.same_named_types_differ(a_match_base, b_match_base)
+ 	}
+ 	return false
+ }
+ 
++// exact_variant_index returns the index of the variant that `variant_id` names, in full or as the
++// current file writes it, and -1 without one.
++fn (t &Transformer) exact_variant_index(variants []u32, variant_id u32) int {
++	index := variants.index(variant_id)
++	if index >= 0 || isnil(t.tc) { return index }
++	return variants.index(if is_dotted_type(variant_id) {
++		t.tc.resolve_imported_type_text_in_file(variant_id, t.cur_file)
++	} else {
++		t.sum_subject_type_arg_base_in_scope(variant_id)
++	})
++}
++
++// same_named_types_differ reports whether `a_id` and `b_id`, which have the same short name, are
++// two declared types, like `left.Item` and `right.Item`. A name whose declaration is not found
++// can be another spelling of the same type. A module name can also be an import alias of the
++// current file, so each name counts for both.
++fn (t &Transformer) same_named_types_differ(a_id u32, b_id u32) bool {
++	if isnil(t.tc) { return false }
++	mut a := a_id
++	mut b := b_id
++	for (is_pointer_type(a) && is_pointer_type(b)) || (is_array_type(a) && is_array_type(b)) {
++		a = raw_base(a)
++		b = raw_base(b)
++	}
++	if a == b { return false }
++	a_syntax := source_type_syntax(a)
++	b_syntax := source_type_syntax(b)
++	if a_syntax.generic_app_valid() && b_syntax.generic_app_valid() {
++		if t.same_named_types_differ(a_syntax.generic_app_base(), b_syntax.generic_app_base()) {
++			return true
++		}
++		b_args := b_syntax.generic_app_args()
++		for i, arg in a_syntax.generic_app_args() {
++			if i < b_args.len && t.same_named_types_differ(arg, b_args[i]) { return true }
++		}
++		return false
++	}
++	a_type := t.normalize_type_alias(a)
++	b_type := t.normalize_type_alias(b)
++	if a_type == b_type || !t.checker_declares_type(a_type) || !t.checker_declares_type(b_type) {
++		return false
++	}
++	a_imported := t.normalize_type_alias(t.tc.resolve_imported_type_text_in_file(a, t.cur_file))
++	b_imported := t.normalize_type_alias(t.tc.resolve_imported_type_text_in_file(b, t.cur_file))
++	return a_imported != b_type && b_imported != a_type && a_imported != b_imported
++}
++
++// checker_declares_type reports whether `type_id` is the full name of a declared type. The tables
++// of the transformer do not tell this: they also list the types of modules by their short names.
++fn (t &Transformer) checker_declares_type(type_id u32) bool {
++	return type_id in t.tc.structs || t.tc.sum_types.contains(type_id) || type_id in t.tc.enum_names
++		|| type_id in t.tc.interface_names
++}
++
+ fn (t &Transformer) generic_variant_args_are_open(args []u32) bool {
+ 	for arg in args {
+ 		if t.generic_arg_is_unresolved(arg) { return true }

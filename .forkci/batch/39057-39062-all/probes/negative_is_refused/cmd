@@ -1,0 +1,1 @@
+"$V" $F -nocolor -o prog . > log 2>&1 && echo accepted || { grep -q "user.v:6:.*error: fixed size cannot be zero or negative" log && ! grep -q "main.v.*error" log && echo refused || cat log; }
