@@ -1,0 +1,163 @@
+diff --git a/vlib/v/tests/aliases/alias_array_built_in_methods_test.v b/vlib/v/tests/aliases/alias_array_built_in_methods_test.v
+index dfb796aa205e6ae27b2f9fe229e94e96fd26b10f..ba4638ddc6ee2be4278a59bf16a636bda77711a5 100644
+--- a/vlib/v/tests/aliases/alias_array_built_in_methods_test.v
++++ b/vlib/v/tests/aliases/alias_array_built_in_methods_test.v
+@@ -23,3 +23,69 @@ fn test_alias_array_method() {
+ 
+ 	assert arr.contains(1)
+ }
++
++type Words = []string
++type NestedInts = IntArray
++
++struct Item {
++	size int
++}
++
++type Items = []Item
++
++// The results have the type of the elements inside an expression too, not the erased type of
++// the builtin method (`voidptr`, `array`). An `assert` does not check that: a function does.
++fn last_plus_one(items &IntArray) int {
++	return items.last() + 1
++}
++
++fn first_twice(items IntArray) int {
++	return items.first() * 2
++}
++
++fn popped_plus_one(mut items IntArray) int {
++	return items.pop() + 1
++}
++
++fn left_popped_plus_one(mut items IntArray) int {
++	return items.pop_left() + 1
++}
++
++fn cloned_plus_one(items IntArray) int {
++	return items.clone()[0] + 1
++}
++
++fn reversed_plus_one(items IntArray) int {
++	return items.reverse()[0] + 1
++}
++
++fn filtered_plus_one(items IntArray) int {
++	return items.filter(it > 5)[0] + 1
++}
++
++fn nested_sum(items NestedInts) int {
++	return items.last() + items.first()
++}
++
++fn joined_ends(words Words) string {
++	return words.last() + words.first()
++}
++
++fn last_size_plus_one(items Items) int {
++	return items.last().size + 1
++}
++
++fn test_alias_array_method_results_in_expressions() {
++	mut arr := IntArray([4, 5, 6, 7])
++	assert last_plus_one(&arr) == 8
++	assert first_twice(arr) == 8
++	assert cloned_plus_one(arr) == 5
++	assert reversed_plus_one(arr) == 8
++	assert filtered_plus_one(arr) == 7
++	assert popped_plus_one(mut arr) == 8
++	assert left_popped_plus_one(mut arr) == 5
++	assert arr == IntArray([5, 6])
++	assert nested_sum(NestedInts([1, 2])) == 3
++	assert joined_ends(Words(['a', 'b'])) == 'ba'
++	assert last_size_plus_one(Items([Item{3}, Item{4}])) == 5
++}
+diff --git a/vlib/v/tests/aliases/alias_map_keys_test.v b/vlib/v/tests/aliases/alias_map_keys_test.v
+index 9a8518d802556080885757bf71e944016fa99656..757a4c2ec4e203c2f80b56eb083426216358e522 100644
+--- a/vlib/v/tests/aliases/alias_map_keys_test.v
++++ b/vlib/v/tests/aliases/alias_map_keys_test.v
+@@ -10,3 +10,23 @@ fn test_alias_map_keys() {
+ 	println(keys_list)
+ 	assert keys_list == ['foo1', 'foo2', 'foo3']
+ }
++
++type Counts = map[string]int
++
++// `keys()` and `values()` have the types of the map inside an expression too.
++fn first_key_marked(counts Counts) string {
++	return counts.keys()[0] + '!'
++}
++
++fn last_value_plus_one(counts Counts) int {
++	return counts.values().last() + 1
++}
++
++fn test_alias_map_keys_and_values_in_expressions() {
++	counts := Counts({
++		'a': 1
++		'b': 2
++	})
++	assert first_key_marked(counts) == 'a!'
++	assert last_value_plus_one(counts) == 3
++}
+diff --git a/vlib/v/types/checker_tail_stmt.v b/vlib/v/types/checker_tail_stmt.v
+index 6dd8416c15be7ae6814c208821d0bb46750b5f99..71869e3e5cbcd4a2578fd6ff2d5ac18c1c53605c 100644
+--- a/vlib/v/types/checker_tail_stmt.v
++++ b/vlib/v/types/checker_tail_stmt.v
+@@ -21131,7 +21131,10 @@ fn (tc &TypeChecker) infer_unannotated_expr_type(id flat.NodeId, node &flat.Node
+ 					return make_array_type(clean_type.elem_type)
+ 				}
+ 				if clean_type is Alias {
+-					candidates := receiver_method_name_candidates(clean_type_raw, fn_node.value, tc.cur_module)
++					// The declared results of the builtin collection methods are erased (`voidptr`,
++					// `array`); the branches below give them the types of the elements.
++					candidates := receiver_method_name_candidates(clean_type_raw, fn_node.value, tc.cur_module).filter(!checker_is_raw_collection_method_name(it, 'array.')
++						&& !checker_is_raw_collection_method_name(it, 'map.'))
+ 					for mname in candidates {
+ 						ret := tc.fn_ret_types[mname] or { continue }
+ 						return tc.alias_return_type_from_text(mname) or { ret }
+@@ -21194,7 +21197,7 @@ fn (tc &TypeChecker) infer_unannotated_expr_type(id flat.NodeId, node &flat.Node
+ 						}
+ 						5 {
+ 							match fn_node.value {
+-								'clone' { return clean_type }
++								'clone' { return Type(clean_array) }
+ 								'first' { return array_elem_type(clean_array) }
+ 								'count', 'index' { return builtin_int_type }
+ 								else {}
+@@ -21207,6 +21210,9 @@ fn (tc &TypeChecker) infer_unannotated_expr_type(id flat.NodeId, node &flat.Node
+ 									if receiver_is_fixed_array(clean_type) {
+ 										return make_array_type(clean_array.elem_type)
+ 									}
++									if fn_node.value == 'filter' {
++										return Type(clean_array)
++									}
+ 									return clean_type
+ 								}
+ 								'repeat' { return base_type }
+@@ -21215,7 +21221,7 @@ fn (tc &TypeChecker) infer_unannotated_expr_type(id flat.NodeId, node &flat.Node
+ 						}
+ 						7, 8, 15 {
+ 							match fn_node.value {
+-								'reverse' { return clean_type }
++								'reverse' { return Type(clean_array) }
+ 								'pop_left' { return array_elem_type(clean_array) }
+ 								'contains' { return builtin_bool_type }
+ 								'repeat_to_depth' { return base_type }
+@@ -21245,13 +21251,13 @@ fn (tc &TypeChecker) infer_unannotated_expr_type(id flat.NodeId, node &flat.Node
+ 					array_mname := 'array.${fn_node.value}'
+ 					return tc.fn_ret_types[array_mname] or { unknown_type_quoting('unknown array method', fn_node.value) }
+ 				}
+-				if clean_type is Map {
++				if clean_map := map_type_from_receiver(clean_type) {
+ 					match fn_node.value {
+ 						// Both return the map itself, also for a `&map` receiver.
+ 						'clone', 'move' { return clean_type }
+ 						'delete', 'clear', 'free' { return builtin_void_type }
+-						'keys' { return make_array_type(clean_type.key_type) }
+-						'values' { return make_array_type(clean_type.value_type) }
++						'keys' { return make_array_type(clean_map.key_type) }
++						'values' { return make_array_type(clean_map.value_type) }
+ 						else {}
+ 					}
+ 					for mname in receiver_method_name_candidates(clean_type_raw, fn_node.value, tc.cur_module) {
