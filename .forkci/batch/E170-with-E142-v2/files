@@ -1,0 +1,9 @@
+vlib/v/tests/fns/closure_test.v
+vlib/v/tests/fns/imported_default_callback/main_test.v
+vlib/v/tests/fns/imported_default_callback/selected/selected.v
+vlib/v/tests/structs/fn_literal_defaults_mod/fn_literal_defaults_mod.v
+vlib/v/tests/structs/fn_literal_defaults_test.v
+vlib/v/transform/fn.v
+vlib/v/transform/scoped_call_text_notd_v3_no_parallel_test.v
+vlib/v/transform/transform.v
+vlib/v/transform/transform_parallel_notd_v3_no_parallel.v

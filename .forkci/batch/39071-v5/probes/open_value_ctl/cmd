@@ -1,0 +1,1 @@
+"$V" $F -o prog . > out.txt 2>&1 && echo accepted || { grep -qE "C compilation|C error|panic" out.txt && echo "bad rejection" || echo refused; grep -m1 -oE "error: .*" out.txt >&2; }

@@ -1,0 +1,2 @@
+rc=1
+lib/lib.v:13:17: error: cannot access fields of an Option, handle the error with `or {...}` or propagate it with `?`
