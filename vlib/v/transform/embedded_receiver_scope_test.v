@@ -29,6 +29,8 @@ pub struct CallbackLayer { Callback }
 pub struct Holder[T] { pub: value T }
 pub fn (h Holder[T]) read() T { return h.value }
 pub struct Generic[T] { Holder[T] }
+pub struct Swapped[A, B] { Holder[[]B] }
+pub struct Outer[A, B] { Swapped[B, A] }
 ')!
 	os.write_file(os.join_path(root, 'appkit', 'selected.v'), 'module appkit
 import model { Selected }
@@ -103,6 +105,21 @@ fn test_embedded_receiver_lookup_uses_the_declaring_file() {
 	assert flat.source_type_name(t.embedded_receiver_field_type(flat.source_type_id('appkit.Selection'), selected)) == 'model.Selected'
 	generic := t.lookup_struct_info(flat.source_type_id('appkit.Generic[int]')) or { panic('missing generic owner') }
 	assert flat.source_type_name(t.embedded_receiver_field_type(flat.source_type_id('appkit.Generic[int]'), generic.fields[0])) == 'appkit.Holder[int]'
+	for owner, expected in {
+		'appkit.Generic[int]':         'appkit.Holder[int]'
+		'appkit.Swapped[int, string]': 'appkit.Holder[[]string]'
+		'appkit.Outer[int, string]':   'appkit.Holder[[]int]'
+	} {
+		owner_id := flat.source_type_id(owner)
+		mut seen := map[u32]bool{}
+		embedded := t.embedded_generic_receiver(owner_id, flat.source_type_id('Holder'), mut seen) or { u32(0) }
+		assert flat.source_type_name(embedded) == expected
+		assert t.embedded_receiver_path(owner_id, embedded) or { []FieldInfo{} }.len == if owner.starts_with('appkit.Outer') {
+			2
+		} else {
+			1
+		}
+	}
 }
 
 fn test_embedded_receiver_lookup_terminates_on_cyclic_metadata() {

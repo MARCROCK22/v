@@ -10914,6 +10914,12 @@ fn (mut tc TypeChecker) resolve_generic_call_info(id flat.NodeId, fn_node flat.N
 				// from it.
 				checked_args_source_ids := tc.explicit_receiver_type_args(embedded_info, base_type, type_args_source_ids, id).clone()
 
+				// The declaration has the open receiver, `Holder[T]`; the promoted method
+				// already has the one of the embedded instance.
+				if embedded_info.params.len > 0
+					&& flat.source_type_syntax(unalias_and_unwrap_pointer_type(embedded_info.params[0]).source_type_id()).application_valid() {
+					return tc.specialize_explicit_generic_receiver_call(embedded_info, checked_args_source_ids)
+				}
 				return tc.explicit_generic_call_info(embedded_info.name, true, checked_args_source_ids) or { return embedded_info }
 			}
 			alias_target := tc.alias_target_type_text(type_name) or { break }
@@ -18324,6 +18330,9 @@ fn (mut tc TypeChecker) specialize_plain_generic_call_info(node flat.Node, info 
 	mut inferred := map[u32]u32{}
 	mut inferred_types := map[u32]Type{}
 	mut first_param_idx := 0
+	// A method promoted from an embedded alias has the alias as its receiver: `IntHolder`.
+	receiver_is_alias := info.has_receiver && info.params.len > 0
+		&& unwrap_pointer(info.params[0]) is Alias
 	if info.has_receiver && param_texts.len > 0 {
 		if fn_node := tc.nonempty_child_of_kind(&node, 0, .selector) {
 			resolved_receiver := tc.resolve_generic_call_arg_type(tc.a.child(fn_node, 0))
@@ -18454,7 +18463,10 @@ fn (mut tc TypeChecker) specialize_plain_generic_call_info(node flat.Node, info 
 		if receiver_syntax.application_valid() {
 			receiver_params := receiver_syntax.application_args()
 			mut receiver_inferred := map[u32]u32{}
-			actual_receiver := unwrap_pointer(info.params[0]).source_type_id()
+			mut actual_receiver := unwrap_pointer(info.params[0]).source_type_id()
+			if receiver_is_alias {
+				actual_receiver = tc.generic_struct_method_alias_target(actual_receiver)
+			}
 			tc.infer_generic_type_text_from_text(receiver_pattern, actual_receiver, receiver_params, mut receiver_inferred)
 			if receiver_inferred.len == 0 {
 				tc.infer_generic_type_text_from_type(param_texts[0], info.params[0], receiver_params, mut receiver_inferred)
@@ -18475,7 +18487,9 @@ fn (mut tc TypeChecker) specialize_plain_generic_call_info(node flat.Node, info 
 	}
 	mut sub_params := []Type{}
 	for i, param_type_id in param_texts {
-		if flat.source_type_syntax(param_type_id).application_valid()
+		if i == 0 && receiver_is_alias {
+			sub_params << info.params[0]
+		} else if flat.source_type_syntax(param_type_id).application_valid()
 			&& !(is_fn_type_id(param_type_id) && i < info.params.len) {
 			// Named applications such as `Box[T]` lose their arguments in the
 			// open parsed type, so retain the textual reconstruction for them.

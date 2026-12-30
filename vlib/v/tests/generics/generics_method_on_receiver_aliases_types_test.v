@@ -14,6 +14,91 @@ fn test_generic_method_on_receiver_aliases_type() {
 	assert t.id() == 1
 }
 
+// An alias of a generic struct keeps the aliases in its type arguments: the methods of
+// `IdContainer` are the ones of `Container[Id]`, not of `Container[int]`.
+
+type Id = int
+
+fn (i Id) tag() string {
+	return 'id ${int(i)}'
+}
+
+type Name = string
+type Ids = []int
+
+type IdContainer = Container[Id]
+type IdContainer2 = IdContainer
+type NameContainer = Container[Name]
+type IdsContainer = Container[Ids]
+type IntContainer = Container[int]
+
+fn (c Container[T]) names[U](_ U) string {
+	return '${T.name} ${U.name}'
+}
+
+fn (c Container[T]) name() string {
+	return T.name
+}
+
+fn (c &Container[T]) get() T {
+	return c.value
+}
+
+fn (c IdContainer) own[U](u U) string {
+	return c.name() + ', ' + c.names(u) + ', ' + c.get().tag()
+}
+
+struct ContainerUser {
+	c  IdContainer
+	cs []IdContainer
+}
+
+fn new_id_container(i int) IdContainer {
+	return IdContainer{
+		value: i
+	}
+}
+
+fn names_of_id_container(c IdContainer) string {
+	return c.name() + ', ' + c.names('a')
+}
+
+fn names_in_generic_function[X](x X) string {
+	return new_id_container(1).names(x)
+}
+
+fn test_the_alias_of_a_generic_struct_has_an_alias_as_argument() {
+	c := IdContainer{
+		value: 1
+	}
+	assert c.name() == 'Id'
+	assert c.names('a') == 'Id string'
+	assert c.names[string]('a') == 'Id string'
+	assert c.get().tag() == 'id 1'
+	assert c.own(true) == 'Id, Id bool, id 1'
+	assert IdContainer2{}.name() == 'Id'
+	assert IdContainer2{}.names('a') == 'Id string'
+	assert NameContainer{}.name() == 'Name'
+	assert NameContainer{}.names(1) == 'Name int'
+	assert IdsContainer{}.name() == 'Ids'
+	assert IdsContainer{}.names(1) == 'Ids int'
+	assert IntContainer{}.name() == 'int'
+	assert IntContainer{}.names('a') == 'int string'
+}
+
+fn test_the_alias_of_a_generic_struct_is_a_field_a_result_or_an_element() {
+	assert names_of_id_container(new_id_container(1)) == 'Id, Id string'
+	assert new_id_container(2).get().tag() == 'id 2'
+	assert names_in_generic_function('a') == 'Id string'
+	u := ContainerUser{
+		cs: [new_id_container(3)]
+	}
+	assert u.c.name() == 'Id'
+	assert u.c.names('a') == 'Id string'
+	assert u.cs[0].names('a') == 'Id string'
+	assert u.cs.map(it.get().tag()) == ['id 3']
+}
+
 struct Base {}
 
 pub fn (base Base) hello() string {

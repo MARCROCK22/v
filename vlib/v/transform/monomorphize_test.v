@@ -462,6 +462,32 @@ fn test_composite_generic_inference_still_expands_direct_alias() {
 	assert flat.source_type_name(t.generic_composite_inference_alias_type(flat.source_type_id('Distances'), 'main')) == '[]int'
 }
 
+fn test_composite_generic_inference_keeps_the_aliases_inside_of_an_alias() {
+	mut a := flat.FlatAst.new()
+	mut tc := types.TypeChecker.new(&a)
+	for name, target in {
+		'Id':       'int'
+		'IdHolder': 'Holder[Id]'
+		'Again':    'IdHolder'
+		'Ids':      '[]Id'
+		'IntAlias': 'Holder[int]'
+	} {
+		tc.type_aliases.set_id(flat.source_type_id(name), flat.source_type_id(target))
+	}
+	mut t := new_transformer(mut a, &tc, map[string]bool{})
+	t.build_generic_alias_name_index()
+	for name, expected in {
+		'IdHolder':  'Holder[Id]'
+		'&IdHolder': '&Holder[Id]'
+		'Again':     'Holder[Id]'
+		'Ids':       '[]Id'
+		'IntAlias':  'Holder[int]'
+		'Id':        'int'
+	} {
+		assert flat.source_type_name(t.generic_composite_inference_alias_type(flat.source_type_id(name), 'main')) == expected
+	}
+}
+
 fn test_concrete_generic_fn_alias_call_expands_multi_return_signature() {
 	mut a := flat.FlatAst.new()
 	callee_id := a.add_node(flat.Node{

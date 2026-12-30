@@ -26664,6 +26664,12 @@ fn (mut t Transformer) transform_selector_expr(id NodeId, node Node) NodeId {
 			}
 		}
 	}
+	if node.value_text() == 'Holder[string]' || node.value_text() == 'Holder[B]' {
+		db := t.node_value(t.first_child(node))
+		if db.kind == .selector || db.value_text() == 'a' {
+			eprintln('D35 selector id=${int(id)} value=${node.value_text()} typ=${source_type_name(node.typ)} base kind=${db.kind} value=${db.value_text()} typ=${source_type_name(db.typ)} variant=${t.generated_variant_access_type(t.first_child(node)) or { 0 }} contexts=${t.smartcasts_for_expr(t.first_child(node)).len}')
+		}
+	}
 	base_id0 := t.first_child(node)
 	if node.value_text() == 'typ' && t.selector_base_is_comptime_type_value(base_id0) {
 		if base_type_id := t.comptime_type_expr_type(base_id0) {
