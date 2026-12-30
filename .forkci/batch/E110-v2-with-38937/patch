@@ -1,0 +1,1840 @@
+diff --git a/vlib/v/gen/c/cleanc.v b/vlib/v/gen/c/cleanc.v
+index 02c48e4a7c2121367326be3ad7f8f8d8c37526de..bdbf26e55f68c9c43dae17fa77f07caa6b0a07ce 100644
+--- a/vlib/v/gen/c/cleanc.v
++++ b/vlib/v/gen/c/cleanc.v
+@@ -19807,6 +19807,23 @@ fn (mut g FlatGen) skip_forwarded_propagation_cleanup() {
+ 	g.line_start = line_start
+ }
+ 
++// selector_import_module returns the module that `alias` names in the selector `node` through
++// the imports of the file that the selector was written in. A function of another file can emit
++// it: the default of a struct field is emitted where the struct is created.
++fn (g &FlatGen) selector_import_module(node &flat.Node, alias string) ?string {
++	if node.pos.is_valid() {
++		context := g.fixed_storage_ref_file_context(int(node.pos.id))
++		if context.known {
++			return g.import_alias_module_for_file(alias, context.file)
++		}
++	}
++	// C generation no longer walks the checker's file scope. Each generator
++	// does retain the exact source file for its active function, however.
++	return g.import_alias_module_for_file(alias, g.cur_fn_source_file) or {
++		return g.import_alias_module_for_file(alias, g.tc.cur_file)
++	}
++}
++
+ fn (mut g FlatGen) gen_access_expr(id flat.NodeId, node &flat.Node) {
+ 	match node.kind {
+ 		.selector {
+@@ -19886,12 +19903,7 @@ fn (mut g FlatGen) gen_access_expr(id flat.NodeId, node &flat.Node) {
+ 			if base.kind == .ident && base.value != 'C' {
+ 				is_lexical_local := g.selector_base_is_local_value(base.value)
+ 				if !is_lexical_local {
+-					// C generation no longer walks the checker's file scope. Each generator
+-					// does retain the exact source file for its active function, however.
+-					source_file := g.cur_fn_source_file
+-					imported_selector_module = g.import_alias_module_for_file(base.value, source_file) or {
+-						g.import_alias_module_for_file(base.value, g.tc.cur_file) or { '' }
+-					}
++					imported_selector_module = g.selector_import_module(node, base.value) or { '' }
+ 				}
+ 			}
+ 			mut enum_selector_qbase := if base.kind == .ident && base.value != 'C' && !base_is_local {
+@@ -19919,7 +19931,8 @@ fn (mut g FlatGen) gen_access_expr(id flat.NodeId, node &flat.Node) {
+ 			if enum_selector_qbase == 0 && base.kind == .selector && base.children_count > 0 && base.value.len > 0 && base.value[0] >= `A` && base.value[0] <= `Z` {
+ 				base_base := g.a.child_node(&base, 0)
+ 				if base_base.kind == .ident && base_base.value != 'C' && base_base.value.len > 0 && base_base.value[0] >= `a` && base_base.value[0] <= `z` && !g.selector_base_is_value(base_base.value) {
+-					enum_selector_qbase = g.enum_selector_base_name(flat.source_type_id('${base_base.value}.${base.value}')) or {
++					module_name := g.selector_import_module(base, base_base.value) or { base_base.value }
++					enum_selector_qbase = g.enum_selector_base_name(flat.source_type_id('${module_name}.${base.value}')) or {
+ 						u32(0)
+ 					}
+ 				}
+diff --git a/vlib/v/gen/c/interface.v b/vlib/v/gen/c/interface.v
+index e56f7f5f50dfec32baff912a9787143d98b8b5e4..e9f97c28c7c9d18368c90ea15ce2bf11951dd9a8 100644
+--- a/vlib/v/gen/c/interface.v
++++ b/vlib/v/gen/c/interface.v
+@@ -1404,7 +1404,7 @@ fn (mut g FlatGen) gen_interface_value_expr(id flat.NodeId, expected types.Type)
+ 	if actual is types.Pointer {
+ 		g.gen_expr(id)
+ 		g.write(', ._object_is_boxed = false')
+-	} else if node.kind in [.ident, .selector, .index] {
++	} else if g.interface_source_has_address(id, actual_base) {
+ 		g.write('memdup(&')
+ 		g.gen_expr(id)
+ 		g.write(', sizeof(${concrete_ct})), ._object_is_boxed = true')
+@@ -1417,6 +1417,21 @@ fn (mut g FlatGen) gen_interface_value_expr(id flat.NodeId, expected types.Type)
+ 	return true
+ }
+ 
++// interface_source_has_address reports whether C can take the address of a value of the type `typ`
++// that is boxed into an interface. An enum value has none, and a scalar constant can be a macro.
++fn (g &FlatGen) interface_source_has_address(id flat.NodeId, typ &types.Type) bool {
++	node := g.a.node(id)
++	if node.kind !in [.ident, .selector, .index] {
++		return false
++	}
++	if typ is types.Enum || typ is types.Primitive || typ is types.Char || typ is types.Rune
++		|| typ is types.ISize || typ is types.USize {
++		return false
++	}
++	// A field of a struct that a call returns. A copy of an array needs its address anyway.
++	return node.kind != .selector || typ is types.ArrayFixed || g.receiver_is_lvalue(id)
++}
++
+ fn (g &FlatGen) interface_expr_is_bare_nil(id flat.NodeId) bool {
+ 	if int(id) < 0 || int(id) >= g.a.nodes.len {
+ 		return false
+diff --git a/vlib/v/gen/c/stmt.v b/vlib/v/gen/c/stmt.v
+index 468666ecea1b3f63c022f7939ee04e06caa4eb69..b3c10706a8fc86a6ee4cd84288d618627eb99b16 100644
+--- a/vlib/v/gen/c/stmt.v
++++ b/vlib/v/gen/c/stmt.v
+@@ -7706,6 +7706,14 @@ fn (g &FlatGen) fn_decl_return_type_reference_for_call_name(name string) ?&types
+ 			return rt
+ 		}
+ 	}
++	if name.starts_with('main.') {
++		// A field default calls the function `f` of `main` as `main.f`.
++		for module_name in ['main', ''] {
++			if rt := module_keyed_type_reference(g.fn_decl_ret_types, module_name, '', name[5..]) {
++				return rt
++			}
++		}
++	}
+ 	return none
+ }
+ 
+@@ -12011,6 +12019,7 @@ fn (mut g FlatGen) precompute_c_typedef_shadow_names() {
+ 			g.c_typedef_shadow_names[name[2..]] = true
+ 		}
+ 	}
++	g.add_default_callee_shadow_names()
+ 	mut plain := true
+ 	for name, _ in g.c_typedef_shadow_names {
+ 		if name.starts_with('v_') || name.starts_with('_v_') || name == 'int__str'
+@@ -12024,6 +12033,40 @@ fn (mut g FlatGen) precompute_c_typedef_shadow_names() {
+ 	g.c_typedef_shadow_names_ready = true
+ }
+ 
++// add_default_callee_shadow_names adds the C names of the functions of `main` that field
++// defaults call as `main.f`. A default is emitted in the function that creates the struct, and
++// the C name of `main.f` is just `f`, so a local variable `f` of that function would hide it.
++fn (mut g FlatGen) add_default_callee_shadow_names() {
++	mut stack := []flat.NodeId{}
++	for _, info in g.struct_decl_infos {
++		if info.module !in ['', 'main'] {
++			continue
++		}
++		for i in 0 .. info.node.children_count {
++			field := g.a.child_node(&info.node, i)
++			if field.kind == .field_decl && field.children_count > 0 {
++				stack << g.a.child(field, 0)
++			}
++		}
++	}
++	for stack.len > 0 {
++		id := stack.pop()
++		if !g.valid_node_id(id) {
++			continue
++		}
++		node := g.a.node(id)
++		for i in 0 .. node.children_count {
++			stack << g.a.child(node, i)
++		}
++		if node.kind == .call && node.children_count > 0 {
++			callee := g.a.child_node(node, 0)
++			if callee.kind == .ident && callee.value.starts_with('main.') {
++				g.c_typedef_shadow_names[c_name(callee.value[5..])] = true
++			}
++		}
++	}
++}
++
+ // cgen_is_word_identifier reports a non-empty name of ASCII letters, digits and `_`.
+ @[direct_array_access; inline]
+ fn cgen_is_word_identifier(name string) bool {
+diff --git a/vlib/v/gen/c/struct.v b/vlib/v/gen/c/struct.v
+index 8fb5e8d193c2ccea40dd536fe0f4f21734e08add..1f1e19fdecace8a031f9fa5b13831e07d760598f 100644
+--- a/vlib/v/gen/c/struct.v
++++ b/vlib/v/gen/c/struct.v
+@@ -2558,14 +2558,16 @@ fn (mut g FlatGen) gen_struct_default_fields_deferring_fixed_arrays(type_name_id
+ }
+ 
+ // StructDefaultContext is the generator state that a declared struct default is
+-// emitted in: the declaring module and file, and the generic parameters that the
+-// default's type text is specialized with.
++// emitted in: the declaring module and file, the generic parameters that the
++// default's type text is specialized with, and the names of the function around it.
+ struct StructDefaultContext {
+ 	module_name    string
+ 	file           string
+ 	default_module string
+ 	generic_params []string
+ 	generic_args   flat.TypeTextList
++	scope          &types.Scope = unsafe { nil }
++	param_types    map[string]&types.Type
+ }
+ 
+ // enter_struct_default_source switches to the declaration context of `source`,
+@@ -2578,9 +2580,15 @@ fn (mut g FlatGen) enter_struct_default_source(source StructDefaultDeclSource) S
+ 		default_module: g.struct_default_module
+ 		generic_params: g.struct_default_generic_params
+ 		generic_args:   g.struct_default_generic_args
++		scope:          g.tc.cur_scope
++		param_types:    g.cur_param_types.move()
+ 	}
+ 	g.tc.cur_module = source.info.module
+ 	g.tc.cur_file = source.info.file
++	// The locals and parameters of the function that gets the default do not exist in
++	// the declaration, where the same name can be a const of the module.
++	g.tc.cur_scope = g.tc.file_scope
++	g.tc.push_scope()
+ 	g.struct_default_module = source.info.module
+ 	g.struct_default_generic_params = source.params
+ 	g.struct_default_generic_args = source.args
+@@ -2588,6 +2596,9 @@ fn (mut g FlatGen) enter_struct_default_source(source StructDefaultDeclSource) S
+ }
+ 
+ fn (mut g FlatGen) restore_struct_default_context(old StructDefaultContext) {
++	g.tc.pop_scope()
++	g.tc.cur_scope = old.scope
++	g.cur_param_types = unsafe { old.param_types }
+ 	g.tc.cur_module = old.module_name
+ 	g.tc.cur_file = old.file
+ 	g.struct_default_module = old.default_module
+diff --git a/vlib/v/tests/field_default_named_like_import/field_default_named_like_import_test.v b/vlib/v/tests/field_default_named_like_import/field_default_named_like_import_test.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..56ee17a1ddec4350417c78e30d47929d4a1f8df3
+--- /dev/null
++++ b/vlib/v/tests/field_default_named_like_import/field_default_named_like_import_test.v
+@@ -0,0 +1,173 @@
++module main
++
++import items
++import second.part
++import settings as conf
++import store
++
++struct Mine {
++	store.Limits
++	options store.Options
++}
++
++struct Local {
++	size  int
++	words []string
++	span  int
++}
++
++// Issue #38920: a default reads the constants of its own module, whatever the file that
++// creates the struct imports.
++fn test_default_reads_constant_named_like_import() {
++	b := store.Box{}
++	assert b.count == 3
++	assert b.size == 7
++	assert b.double == 14
++	assert b.copy == [1, 2, 3]
++	assert b.text == '3 7'
++	assert b.fixed == [3, 7]!
++	assert b.max == 10
++	assert b.limits.max == 3
++	assert items.len == 100
++	assert conf.level == 500
++	assert conf.double() == 700
++}
++
++fn test_default_reads_constant_named_like_local() {
++	names := ['x']
++	top := 1
++	assert store.Box{}.named == 11
++	assert names.len == top
++}
++
++fn test_default_of_params_embedded_and_nested_struct() {
++	assert store.describe() == '3 7'
++	assert store.describe(size: 1) == '3 1'
++	mine := Mine{}
++	assert mine.max == 10
++	assert mine.options.count == 3
++	boxes := []store.Box{len: 1}
++	assert boxes[0].count == 3
++}
++
++fn test_default_used_in_another_file_of_its_module() {
++	assert store.read() == '5 500'
++}
++
++fn test_default_reads_import_of_its_own_file() {
++	b := store.Imported{}
++	assert b.size == 1
++	assert int(b.kind) == 1
++	assert b.name == 'first'
++	assert part.size == 2
++	assert int(part.Kind.large) == 2
++	assert part.name() == 'second'
++}
++
++// Issue #39048: a default reads the constants and globals of a module that its file imports,
++// whatever the names of the local variables of the function that creates the struct.
++fn test_default_reads_constant_of_import_named_like_local() {
++	limits := Local{
++		size:  90
++		words: ['local']
++		span:  7
++	}
++	lessen := fn (n int) int {
++		return n * 100
++	}
++	b := store.Bounded{}
++	assert b.size == 4
++	assert b.count == 3
++	assert b.last == 'def'
++	assert b.high == 8
++	assert b.width == 6
++	assert b.text == '4 2'
++	assert b.grown == 14
++	assert b.shrunk == 2
++	assert b.spare == 9
++	assert limits.size == 90
++	assert limits.words.len == 1
++	assert lessen(limits.span) == 700
++	assert store.read_bounded() == '4 3 90'
++}
++
++fn sum_with_parameter(limits int) int {
++	return store.Bounded{}.size + limits
++}
++
++fn test_default_reads_constant_of_import_named_like_parameter() {
++	assert sum_with_parameter(20) == 24
++}
++
++struct Walk {
++	start int    = first_step()
++	pair  [2]int = both_steps()
++}
++
++@[params]
++struct WalkOptions {
++	start int = first_step()
++}
++
++fn first_step() int {
++	return 5
++}
++
++fn both_steps() [2]int {
++	return [5, 6]!
++}
++
++fn start_of(options WalkOptions) int {
++	return options.start
++}
++
++// A default calls the functions of its own scope, whatever the local variables of the function
++// that creates the struct hold.
++fn test_default_calls_function_named_like_local() {
++	first_step := fn () int {
++		return 90
++	}
++	next_step := fn (n int) int {
++		return n * 100
++	}
++	raise := fn (n int) int {
++		return n * 1000
++	}
++	s := store.Stepped{}
++	assert s.start == 3
++	assert s.next == 14
++	assert s.raised == 21
++	steps := []store.Stepped{len: 1}
++	assert steps[0].start == 3
++	assert Walk{}.start == 5
++	assert first_step() + next_step(1) + raise(1) == 1190
++	walks := []Walk{len: 1}
++	assert walks[0].start == 5
++	assert walks[0].pair == [5, 6]!
++	assert start_of() == 5
++	assert store.step_inside() == 93
++}
++
++fn walk_with(first_step fn () int) int {
++	return store.Stepped{}.start * 10 + Walk{}.start + first_step()
++}
++
++fn test_default_calls_function_named_like_parameter() {
++	assert walk_with(fn () int {
++		return 100
++	}) == 135
++}
++
++fn test_local_keeps_its_value_next_to_a_default() {
++	mut first_step := [Walk{}.start]
++	first_step << 7
++	mut sum := 0
++	for both_steps in first_step {
++		sum += both_steps
++	}
++	add := fn [first_step] (n int) int {
++		return first_step[1] + n
++	}
++	assert sum == 12
++	assert add(Walk{}.start) == 12
++}
+diff --git a/vlib/v/tests/field_default_named_like_import/first/part/part.v b/vlib/v/tests/field_default_named_like_import/first/part/part.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..58e7fdb2e0772c7b1864c7c472d62c009c885fac
+--- /dev/null
++++ b/vlib/v/tests/field_default_named_like_import/first/part/part.v
+@@ -0,0 +1,12 @@
++module part
++
++pub const size = 1
++
++pub enum Kind {
++	small
++	large
++}
++
++pub fn name() string {
++	return 'first'
++}
+diff --git a/vlib/v/tests/field_default_named_like_import/items/items.v b/vlib/v/tests/field_default_named_like_import/items/items.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..e43376968534ed12f92481fcdfcc9dd06d582aa8
+--- /dev/null
++++ b/vlib/v/tests/field_default_named_like_import/items/items.v
+@@ -0,0 +1,7 @@
++module items
++
++pub const len = 100
++
++pub fn clone() int {
++	return 200
++}
+diff --git a/vlib/v/tests/field_default_named_like_import/limits/limits.v b/vlib/v/tests/field_default_named_like_import/limits/limits.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..902dc137d5d65ad13dd3e4e8f50a415b57b1e70f
+--- /dev/null
++++ b/vlib/v/tests/field_default_named_like_import/limits/limits.v
+@@ -0,0 +1,33 @@
++@[has_globals]
++module limits
++
++pub struct Span {
++pub:
++	low  int
++	high int
++}
++
++pub fn (s Span) width() int {
++	return s.high - s.low
++}
++
++pub const size = 4
++pub const words = ['a', 'bc', 'def']
++pub const span = Span{
++	low:  2
++	high: 8
++}
++pub const enlarge = add_ten
++
++pub __global spare = Span{
++	low:  5
++	high: 9
++}
++
++fn add_ten(n int) int {
++	return n + 10
++}
++
++pub fn raise(n int) int {
++	return n + 20
++}
+diff --git a/vlib/v/tests/field_default_named_like_import/second/part/part.v b/vlib/v/tests/field_default_named_like_import/second/part/part.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..ee60c051170f69ad123f0f7be4e9ca00fc2ba685
+--- /dev/null
++++ b/vlib/v/tests/field_default_named_like_import/second/part/part.v
+@@ -0,0 +1,13 @@
++module part
++
++pub const size = 2
++
++pub enum Kind {
++	empty
++	small
++	large
++}
++
++pub fn name() string {
++	return 'second'
++}
+diff --git a/vlib/v/tests/field_default_named_like_import/settings/settings.v b/vlib/v/tests/field_default_named_like_import/settings/settings.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..7f8a8671c3e723f416ff8be534f338048719f4f3
+--- /dev/null
++++ b/vlib/v/tests/field_default_named_like_import/settings/settings.v
+@@ -0,0 +1,8 @@
++module settings
++
++pub const level = 500
++pub const size = 600
++
++pub fn double() int {
++	return 700
++}
+diff --git a/vlib/v/tests/field_default_named_like_import/store/bounded.v b/vlib/v/tests/field_default_named_like_import/store/bounded.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..024442780db41683eb0738703bb490f2791a64f7
+--- /dev/null
++++ b/vlib/v/tests/field_default_named_like_import/store/bounded.v
+@@ -0,0 +1,23 @@
++module store
++
++import limits
++
++const lessen = subtract_one
++
++fn subtract_one(n int) int {
++	return n - 1
++}
++
++// Bounded has defaults that read names of a module that only this file imports.
++pub struct Bounded {
++pub:
++	size   int    = limits.size
++	count  int    = limits.words.len
++	last   string = limits.words.last()
++	high   int    = limits.span.high
++	width  int    = limits.span.width()
++	text   string = '${limits.size} ${limits.span.low}'
++	grown  int    = limits.enlarge(limits.size)
++	shrunk int    = lessen(3)
++	spare  int    = limits.spare.high
++}
+diff --git a/vlib/v/tests/field_default_named_like_import/store/imported.v b/vlib/v/tests/field_default_named_like_import/store/imported.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..f112167c962f6572ef240a14588d7aa1ff6a05fd
+--- /dev/null
++++ b/vlib/v/tests/field_default_named_like_import/store/imported.v
+@@ -0,0 +1,11 @@
++module store
++
++import first.part
++
++// Imported has defaults that read a module. The main module imports another one with that name.
++pub struct Imported {
++pub:
++	size int       = part.size
++	kind part.Kind = part.Kind.large
++	name string    = part.name()
++}
+diff --git a/vlib/v/tests/field_default_named_like_import/store/reader.v b/vlib/v/tests/field_default_named_like_import/store/reader.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..91a9628fbefb33fa81179865b1195fa3d838e516
+--- /dev/null
++++ b/vlib/v/tests/field_default_named_like_import/store/reader.v
+@@ -0,0 +1,20 @@
++module store
++
++import settings
++
++// read creates a Box in a file that imports a module with the name of a constant that another
++// file of this module declares. The import counts for this file, not for the defaults.
++pub fn read() string {
++	b := Box{}
++	return '${b.level} ${settings.level}'
++}
++
++// read_bounded creates a Bounded where a local variable has the name of the module that the
++// defaults read.
++pub fn read_bounded() string {
++	limits := Conf{
++		size: 90
++	}
++	b := Bounded{}
++	return '${b.size} ${b.count} ${limits.size}'
++}
+diff --git a/vlib/v/tests/field_default_named_like_import/store/stepped.v b/vlib/v/tests/field_default_named_like_import/store/stepped.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..4bbf741ff71af1bf08e6a8a8f591aed910e6f5ce
+--- /dev/null
++++ b/vlib/v/tests/field_default_named_like_import/store/stepped.v
+@@ -0,0 +1,28 @@
++module store
++
++import limits { raise }
++
++fn first_step() int {
++	return 3
++}
++
++fn next_step(n int) int {
++	return n + 1
++}
++
++// Stepped has defaults that call functions of this module, and one of a module that only this
++// file imports.
++pub struct Stepped {
++pub:
++	start  int = first_step()
++	next   int = first_step() + next_step(10)
++	raised int = raise(1)
++}
++
++// step_inside creates a Stepped where a local variable has the name of a function of this module.
++pub fn step_inside() int {
++	first_step := fn () int {
++		return 90
++	}
++	return Stepped{}.start + first_step()
++}
+diff --git a/vlib/v/tests/field_default_named_like_import/store/store.v b/vlib/v/tests/field_default_named_like_import/store/store.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..7d6a4f87ac0fe21fcd4ffb3ad0ffde59d9dac2f7
+--- /dev/null
++++ b/vlib/v/tests/field_default_named_like_import/store/store.v
+@@ -0,0 +1,61 @@
++module store
++
++struct Conf {
++	size int
++}
++
++struct Settings {
++	level int
++}
++
++fn (c Conf) double() int {
++	return c.size * 2
++}
++
++const items = [1, 2, 3]
++
++const conf = Conf{
++	size: 7
++}
++
++const settings = Settings{
++	level: 5
++}
++
++const names = ['a', 'b']
++
++const top = 9
++
++pub struct Limits {
++pub:
++	max int = items.len + conf.size
++}
++
++// Box has defaults that read private constants. Each constant has the name of a module that
++// the main module imports, but this module does not.
++pub struct Box {
++	Limits
++pub:
++	count  int    = items.len
++	size   int    = conf.size
++	double int    = conf.double()
++	copy   []int  = items.clone()
++	text   string = '${items.len} ${conf.size}'
++	level  int    = settings.level
++	fixed  [2]int = [items.len, conf.size]!
++	named  int    = names.len + top
++	limits Limits = Limits{
++		max: items.len
++	}
++}
++
++@[params]
++pub struct Options {
++pub:
++	count int = items.len
++	size  int = conf.size
++}
++
++pub fn describe(o Options) string {
++	return '${o.count} ${o.size}'
++}
+diff --git a/vlib/v/tests/field_default_named_like_import/v.mod b/vlib/v/tests/field_default_named_like_import/v.mod
+new file mode 100644
+index 0000000000000000000000000000000000000000..6a8b2a450f1178686b11aba37ef445634a6d8336
+--- /dev/null
++++ b/vlib/v/tests/field_default_named_like_import/v.mod
+@@ -0,0 +1,3 @@
++Module {
++	name: 'field_default_named_like_import'
++}
+diff --git a/vlib/v/tests/structs/default_exprs_makers/default_exprs_makers.v b/vlib/v/tests/structs/default_exprs_makers/default_exprs_makers.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..48ae48afbb545957facfd06db7c22724691b3835
+--- /dev/null
++++ b/vlib/v/tests/structs/default_exprs_makers/default_exprs_makers.v
+@@ -0,0 +1,22 @@
++module default_exprs_makers
++
++import default_exprs_mod
++
++// The functions of a program are lowered in parallel. Each of these creates only one struct, so
++// that several helpers get a function literal of `default_exprs_mod`.
++
++pub fn adder() default_exprs_mod.Adder {
++	return default_exprs_mod.Adder{}
++}
++
++pub fn comparer() default_exprs_mod.Comparer {
++	return default_exprs_mod.Comparer{}
++}
++
++pub fn doubler() default_exprs_mod.Doubler {
++	return default_exprs_mod.Doubler{}
++}
++
++pub fn finder() default_exprs_mod.Finder {
++	return default_exprs_mod.Finder{}
++}
+diff --git a/vlib/v/tests/structs/default_exprs_marks/default_exprs_marks.v b/vlib/v/tests/structs/default_exprs_marks/default_exprs_marks.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..497071515e9d1e9434b66318e0955845ad4120ef
+--- /dev/null
++++ b/vlib/v/tests/structs/default_exprs_marks/default_exprs_marks.v
+@@ -0,0 +1,7 @@
++module default_exprs_marks
++
++@[flag]
++pub enum Mark {
++	read
++	write
++}
+diff --git a/vlib/v/tests/structs/default_exprs_mod/default_exprs_mod.v b/vlib/v/tests/structs/default_exprs_mod/default_exprs_mod.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..3e158cd841718d90512f9f96aa1381c47e5b2973
+--- /dev/null
++++ b/vlib/v/tests/structs/default_exprs_mod/default_exprs_mod.v
+@@ -0,0 +1,201 @@
++module default_exprs_mod
++
++import default_exprs_marks as labels
++
++pub enum Kind {
++	a
++	b
++}
++
++pub enum Level {
++	low
++	high = 5
++}
++
++@[flag]
++pub enum Access {
++	read
++	write
++}
++
++pub type Figure = Point | int
++
++const double = add_to_itself
++const size = 3
++const limit = 7
++const table = {
++	'a': 1
++}
++
++fn twice(n int) int {
++	return n * 2
++}
++
++fn add_to_itself(n int) int {
++	return n + n
++}
++
++fn find(n int) ?int {
++	return if n > 0 { n } else { none }
++}
++
++@[params]
++struct Options {
++	list []int = [1].map(it + size)
++}
++
++fn first(options Options) int {
++	return options.list[0]
++}
++
++pub struct Point {
++pub:
++	x int = size
++}
++
++pub fn (a Point) + (b Point) Point {
++	return Point{
++		x: a.x + b.x
++	}
++}
++
++pub struct Box {
++pub:
++	plain     int     = size
++	fixed     [2]int  = [2]int{init: size}
++	mapped    []int   = [1, 2].map(it + size)
++	matched   int     = match size {
++		3 { 1 }
++		else { 2 }
++	}
++	guarded   int     = if x := find(1) { x } else { 0 }
++	or_value  int     = find(0) or { size }
++	text      string  = '${[1, 2]} ${size}'
++	called    int     = double(2)
++	joined    string  = 'a' + 'b'
++	contained bool    = size in [1, 3]
++	kind      string  = Kind.b.str()
++	repeated  [2]int  = [2]int{init: twice(size)}
++	added     Point   = Point{} + Point{}
++	doubled   int     = twice(size)
++	keys      int     = table.keys().len
++	values    []int   = table.values()
++	figure    Figure  = if size > 2 { Point{} } else { 5 }
++	options   int     = first()
++	variant   string  = Figure(5).type_name()
++	index     int     = Figure(5).type_idx()
++	named     Level   = Level.from_string('high') or { Level.low }
++	whole     Level   = Level.from(5) or { Level.low }
++	access    Access  = Access.zero()
++	points    []Point = []Point{len: 2}
++
++	mark   labels.Mark = labels.Mark.zero()
++	marked labels.Mark = labels.Mark.from_string('write') or { labels.Mark.read }
++}
++
++pub fn figure_index() int {
++	return Figure(5).type_idx()
++}
++
++pub struct Outer {
++pub:
++	n    int
++	box  Box
++	kind string = Kind.b.str()
++}
++
++pub struct WithFn {
++pub:
++	fixed [2]int  = [2]int{init: twice(size)}
++	kind  string  = Kind.b.str()
++	point Point   = Point{}
++	level Level   = Level.high
++	index int     = int(Level.high)
++	bytes int     = int(sizeof(Point))
++	named Level   = Level.from_string('high') or { Level.low }
++	whole Level   = Level.from(5) or { Level.low }
++	many  []Point = []Point{len: 2}
++	box   Box
++
++	mark labels.Mark = labels.Mark.zero()
++
++	call fn () int = fn () int {
++		return size
++	}
++}
++
++pub struct Adder {
++pub:
++	add fn (int) int = fn (n int) int {
++		return n + limit
++	}
++}
++
++pub struct Comparer {
++pub:
++	less fn (int) bool = fn (n int) bool {
++		return n < limit
++	}
++}
++
++pub struct Doubler {
++pub:
++	double fn () int = fn () int {
++		return limit + limit
++	}
++}
++
++pub struct Finder {
++pub:
++	find fn (int) int = fn (n int) int {
++		return find(n) or { limit + 1 }
++	}
++}
++
++pub struct Embedder {
++	Box
++pub:
++	n int
++}
++
++pub interface Getter {
++	get() int
++}
++
++pub fn (level Level) get() int {
++	return int(level)
++}
++
++pub fn (point Point) get() int {
++	return point.x
++}
++
++const start = Level.high
++const origin = Point{
++	x: 8
++}
++
++struct Pair {
++	point Point = Point{
++		x: 9
++	}
++}
++
++fn pair() Pair {
++	return Pair{}
++}
++
++fn value_of(getter Getter) int {
++	return getter.get()
++}
++
++pub struct WithInterface {
++pub:
++	level    Getter   = Level.high
++	constant Getter   = start
++	point    Getter   = Point{}
++	origin   Getter   = origin
++	field    Getter   = pair().point
++	list     []Getter = [Level.high, origin]
++	value    int      = value_of(Level.high)
++}
+diff --git a/vlib/v/tests/structs/imported_struct_default_exprs_test.v b/vlib/v/tests/structs/imported_struct_default_exprs_test.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..a96aff0b34b84a920cee37f6c4ff2908e3b97782
+--- /dev/null
++++ b/vlib/v/tests/structs/imported_struct_default_exprs_test.v
+@@ -0,0 +1,133 @@
++import default_exprs_mod
++import strings as labels
++
++// The defaults of `default_exprs_mod.Box` must not read these.
++const size = 100
++
++fn twice(n int) int {
++	return n * 100
++}
++
++fn find(n int) ?int {
++	return n + 100
++}
++
++struct Point {
++	x string
++}
++
++enum Level {
++	high
++	low
++}
++
++enum Access {
++	write
++	read
++}
++
++struct Mine {
++	box default_exprs_mod.Box
++}
++
++fn check(box default_exprs_mod.Box) {
++	assert box.plain == 3
++	assert box.fixed == [3, 3]!
++	assert box.mapped == [4, 5]
++	assert box.matched == 1
++	assert box.guarded == 1
++	assert box.or_value == 3
++	assert box.text == '[1, 2] 3'
++	assert box.called == 4
++	assert box.joined == 'ab'
++	assert box.contained
++	assert box.kind == 'b'
++	assert box.repeated == [6, 6]!
++	assert box.added.x == 6
++	assert box.doubled == 6
++	assert box.keys == 1
++	assert box.values == [1]
++	assert box.figure is default_exprs_mod.Point
++	assert box.options == 4
++	assert box.variant == 'int'
++	assert box.index == default_exprs_mod.figure_index()
++	assert int(box.named) == 5
++	assert int(box.whole) == 5
++	assert box.access.is_empty()
++	assert box.points.map(it.x) == [3, 3]
++	assert box.mark.is_empty()
++	assert int(box.marked) == 2
++}
++
++fn test_default_expressions_of_imported_struct() {
++	check(default_exprs_mod.Box{})
++	ref := &default_exprs_mod.Box{}
++	check(*ref)
++	box := default_exprs_mod.Box{
++		called: twice(size)
++	}
++	assert box.called == 10000
++	assert box.mapped == [4, 5]
++	assert find(size)? == 200
++}
++
++fn test_default_expressions_of_nested_imported_struct() {
++	outer := default_exprs_mod.Outer{}
++	check(outer.box)
++	assert outer.kind == 'b'
++	check(default_exprs_mod.Outer{ n: 1 }.box)
++	check(default_exprs_mod.Embedder{}.Box)
++	check(default_exprs_mod.Embedder{ n: 1 }.Box)
++	check(Mine{}.box)
++}
++
++fn test_default_expressions_ignore_locals_of_the_caller() {
++	x := 'x'
++	double := size
++	check(default_exprs_mod.Box{})
++	assert x == 'x'
++	assert double == 100
++}
++
++fn test_default_expressions_of_nested_struct_ignore_locals_of_the_caller() {
++	size := 'size'
++	check(Mine{}.box)
++	check(map[string]default_exprs_mod.Box{}['missing'])
++	assert size == 'size'
++}
++
++fn box_with(size string) default_exprs_mod.Box {
++	assert size == 'size'
++	return default_exprs_mod.Box{}
++}
++
++fn test_default_expressions_ignore_parameters_of_the_caller() {
++	check(box_with('size'))
++}
++
++// `labels` is another module in the file of the defaults.
++fn test_default_expressions_ignore_import_names_of_the_caller() {
++	check(default_exprs_mod.Box{})
++	assert labels.repeat(`a`, 2) == 'aa'
++}
++
++fn test_default_expressions_next_to_a_function() {
++	size := 'size'
++	value := default_exprs_mod.WithFn{}
++	assert value.call() == 3
++	assert value.fixed == [6, 6]!
++	assert value.kind == 'b'
++	assert value.point.x == 3
++	assert value.level == .high
++	assert value.index == 5
++	assert int(value.named) == 5
++	assert int(value.whole) == 5
++	assert value.many.map(it.x) == [3, 3]
++	assert value.mark.is_empty()
++	assert value.bytes == int(sizeof(default_exprs_mod.Point))
++	check(value.box)
++	assert size == 'size'
++	assert Point{}.x == ''
++	assert int(Level.high) == 0
++	assert int(Access.read) == 1
++}
+diff --git a/vlib/v/tests/structs/imported_struct_default_fn_literal_test.v b/vlib/v/tests/structs/imported_struct_default_fn_literal_test.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..a4a619a49967d8b835bd86882285750141700e5b
+--- /dev/null
++++ b/vlib/v/tests/structs/imported_struct_default_fn_literal_test.v
+@@ -0,0 +1,44 @@
++import default_exprs_makers
++import default_exprs_mod
++
++// The function literals in the defaults of `default_exprs_mod` must not read this.
++const limit = 'limit'
++
++struct Mine {
++	adder default_exprs_mod.Adder
++}
++
++struct Embedder {
++	default_exprs_mod.Adder
++}
++
++fn adder_reference() &default_exprs_mod.Adder {
++	return &default_exprs_mod.Adder{}
++}
++
++fn test_function_literal_of_field_in_struct_of_this_file() {
++	assert Mine{}.adder.add(4) == 11
++}
++
++fn test_function_literal_of_embedded_struct() {
++	embedder := Embedder{}
++	assert embedder.add(4) == 11
++}
++
++fn test_function_literal_of_reference() {
++	assert adder_reference().add(4) == 11
++}
++
++fn test_function_literals_read_constants_of_their_module() {
++	adder := default_exprs_makers.adder()
++	assert adder.add(4) == 11
++	comparer := default_exprs_makers.comparer()
++	assert comparer.less(4)
++	assert !comparer.less(7)
++	doubler := default_exprs_makers.doubler()
++	assert doubler.double() == 14
++	finder := default_exprs_makers.finder()
++	assert finder.find(0) == 8
++	assert finder.find(5) == 5
++	assert limit == 'limit'
++}
+diff --git a/vlib/v/tests/structs/imported_struct_default_interface_test.v b/vlib/v/tests/structs/imported_struct_default_interface_test.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..18c63930792acf096cf9195d862864e6ebf1aeb3
+--- /dev/null
++++ b/vlib/v/tests/structs/imported_struct_default_interface_test.v
+@@ -0,0 +1,20 @@
++import default_exprs_mod
++
++const start = 'start'
++
++fn check(value default_exprs_mod.WithInterface) {
++	assert value.level.get() == 5
++	assert value.constant.get() == 5
++	assert value.point.get() == 3
++	assert value.origin.get() == 8
++	assert value.field.get() == 9
++	assert value.list.map(it.get()) == [5, 8]
++	assert value.value == 5
++}
++
++fn test_interface_fields_of_imported_struct_have_their_defaults() {
++	check(default_exprs_mod.WithInterface{})
++	ref := &default_exprs_mod.WithInterface{}
++	check(*ref)
++	assert start == 'start'
++}
+diff --git a/vlib/v/transform/fn.v b/vlib/v/transform/fn.v
+index 7c728e6cccb5b4268a9e8d88ec749cfc7de8adde..e56ef7af4100ffb65f42a0c2cd5216620c434abf 100644
+--- a/vlib/v/transform/fn.v
++++ b/vlib/v/transform/fn.v
+@@ -69,6 +69,11 @@ fn (t &Transformer) resolve_call_name(node Node) string {
+ 				qname := '${t.cur_module}.${name}'
+ 				if t.is_known_fn_name(qname) { return qname }
+ 			}
++			// A field default calls the function `f` of `main` as `main.f`.
++			if name.starts_with('main.') && !name[5..].contains_u8(`.`)
++				&& t.is_known_fn_name(name[5..]) {
++				return name[5..]
++			}
+ 			// Top-level script expressions may not have a recorded checker call.
+ 			if !isnil(t.tc) && t.a.has_vsh_source && t.cur_module == 'main'
+ 				&& t.cur_file.ends_with('.vsh') {
+diff --git a/vlib/v/transform/struct.v b/vlib/v/transform/struct.v
+index e5cab0c436fad8b9891bf466d1ea6c55e2a3dbea..18576d3093a3d9f3d21d33a7aa598d292b2a33a9 100644
+--- a/vlib/v/transform/struct.v
++++ b/vlib/v/transform/struct.v
+@@ -759,6 +759,158 @@ fn (mut t Transformer) generic_struct_init_value_type(id NodeId) u32 {
+ 	}
+ }
+ 
++// qualify_struct_default_names gives the constants and globals of a module that its field
++// defaults read their qualified names, as transform_ident_expr does in a function body, and
++// also those of the modules that it imports. A default belongs to the scope of its declaration,
++// but it is lowered or emitted where the struct is created, and there an import or a local
++// variable can have the same name.
++fn (mut t Transformer) qualify_struct_default_names() {
++	if isnil(t.tc) { return }
++	for _, info in t.structs {
++		for field in info.fields {
++			node := t.checked_node(field.default_expr) or { continue }
++			if node.kind != .ident && node.children_count == 0 { continue }
++			source_file := t.a.source_files[node.pos.id] or { continue }
++			t.qualify_default_names(field.default_expr, info.module, source_file.name, ['err'])
++		}
++	}
++}
++
++// qualify_default_names qualifies the names in `id`, a part of a field default of `file`,
++// except the names of local variables in `locals`.
++fn (mut t Transformer) qualify_default_names(id NodeId, module_name string, file string, locals []string) {
++	node := t.checked_node(id) or { return }
++	if node.kind == .ident {
++		name := node.value_text()
++		if name in locals { return }
++		if qualified := t.qualified_default_name(name, module_name) {
++			t.set_node_value(int(id), qualified)
++		}
++		return
++	}
++	// A function literal is lowered to a function of the declaring module, and the names in a
++	// query are columns.
++	if node.kind in [.fn_literal, .lambda_expr, .sql_expr, .for_in_stmt] { return }
++	first := t.checked_node(t.child(node, 0)) or { return }
++	if node.kind == .selector && first.kind == .ident && first.value_text() !in locals {
++		if name := t.imported_default_name(first.value_text(), node.value_text(), file) {
++			mut qualified := node
++			qualified.kind = .ident
++			qualified.children_count = 0
++			qualified.set_value_text(name)
++			t.set_node(int(id), qualified)
++			return
++		}
++	}
++	is_method_call := node.kind == .call && first.kind == .selector
++	mut names := locals.clone()
++	if is_method_call {
++		names << ['it', 'a', 'b']
++	} else if node.kind == .array_init {
++		names << ['it', 'index']
++	}
++	for i in 0 .. node.children_count {
++		child_id := t.child(node, i)
++		child := t.checked_node(child_id) or { continue }
++		if i == 0 {
++			// `f()` names a function, and `mod.name` a declaration of an import of `file`.
++			if node.kind == .call && !t.default_callee_may_be_const(child, module_name, file) {
++				if child.kind == .ident && child.value_text() !in locals {
++					if function := t.qualified_default_fn_name(id, child.value_text(), module_name) {
++						t.set_node_value(int(child_id), function)
++					}
++				}
++				continue
++			}
++			if node.kind == .selector && child.kind == .ident
++				&& t.has_file_import(file, child.value_text()) {
++				continue
++			}
++		}
++		if child.kind == .decl_assign {
++			for j in 0 .. t.multi_assign_lhs_count(child) {
++				lhs := t.checked_node(t.multi_assign_lhs_id(child, j)) or { continue }
++				names << lhs.value_text()
++			}
++		}
++		t.qualify_default_names(child_id, module_name, file, if i == 0 && is_method_call {
++			locals
++		} else {
++			names
++		})
++	}
++}
++
++// qualified_default_name returns the qualified name of `name` when it is a constant or a
++// global of `module_name`.
++fn (t &Transformer) qualified_default_name(name string, module_name string) ?string {
++	if name.len == 0 || name.contains('.') { return none }
++	if qualifies_names(module_name) {
++		if name !in t.global_qualified_names && !t.const_selector_may_match(name) { return none }
++		qualified := '${module_name}.${name}'
++		if qualified in t.globals.ids || qualified in t.tc.const_types { return qualified }
++		return none
++	}
++	if module_name != 'builtin' && name in t.tc.const_types
++		&& t.tc.const_owner_module(name) in ['', 'main'] {
++		return 'main.${name}'
++	}
++	return none
++}
++
++// imported_default_name returns the qualified name of `alias.name` when it is a constant or a
++// global of the module that `file` imports as `alias`.
++fn (t &Transformer) imported_default_name(alias string, name string, file string) ?string {
++	if name !in t.global_qualified_names && !t.const_selector_may_match(name) { return none }
++	module_name := t.file_import_module(file, alias)?
++	qualified := '${module_name}.${name}'
++	if qualified in t.globals.ids || qualified in t.tc.const_types { return qualified }
++	return none
++}
++
++// default_callee_may_be_const reports whether the callee of a call in a field default can be
++// or contain a constant. A call of `f` or `mod.f` calls the function with that name, if there
++// is one, also when a constant has the same name.
++fn (t &Transformer) default_callee_may_be_const(callee Node, module_name string, file string) bool {
++	if callee.kind == .ident {
++		name := callee.value_text()
++		constant := t.qualified_default_name(name, module_name) or { return false }
++		return constant !in t.globals.ids
++			&& !t.is_known_fn_name(if qualifies_names(module_name) { constant } else { name })
++	}
++	if callee.kind == .selector {
++		base := t.checked_node(t.child(callee, 0)) or { return false }
++		if base.kind == .ident {
++			if name := t.imported_default_name(base.value_text(), callee.value_text(), file) {
++				return name !in t.globals.ids && !t.is_known_fn_name(name)
++			}
++		}
++	}
++	return true
++}
++
++// qualified_default_fn_name returns the qualified name of the function `name` that `call_id`, a
++// call in a field default of `module_name`, calls. The function that creates the struct can have
++// a local variable with that name, which holds another function.
++fn (t &Transformer) qualified_default_fn_name(call_id NodeId, name string, module_name string) ?string {
++	if name.len == 0 || name.contains('.') { return none }
++	if module_name in ['', 'main'] && name in t.tc.v_fn_semantic_names {
++		owner := t.tc.fn_type_modules[name] or { return none }
++		if owner in ['', 'main'] && name !in t.tc.fn_generic_params { return 'main.${name}' }
++		return none
++	}
++	qualified := if t.tc.module_declares_fn(module_name, name) {
++		'${module_name}.${name}'
++	} else {
++		// `import mod { name }`
++		t.tc.resolved_call_name(call_id) or { return none }
++	}
++	if !qualified.ends_with('.${name}') || qualified.starts_with('C.') { return none }
++	// The specialization of a generic function is chosen from the name in the source.
++	if qualified in t.tc.fn_generic_params || !t.is_known_fn_name(qualified) { return none }
++	return qualified
++}
++
+ fn (mut t Transformer) specialize_struct_default_expr(struct_type_id u32, default_id NodeId) NodeId {
+ 	syntax := source_type_syntax(struct_type_id)
+ 	args := syntax.generic_app_args()
+@@ -774,25 +926,160 @@ fn (mut t Transformer) specialize_struct_default_expr(struct_type_id u32, defaul
+ 	return clone_id
+ }
+ 
++// default_form_needs_transform reports whether C generation can not write this expression of a
++// field default, or writes it wrong. It writes the other defaults of an imported struct itself,
++// in the scope of their declaration.
++fn (t &Transformer) default_form_needs_transform(id NodeId, node &Node) bool {
++	if isnil(t.tc) || node.children_count == 0 { return false }
++	match node.kind {
++		.match_stmt {
++			return true
++		}
++		.if_expr {
++			// `if x := f() { x } else { 0 }`, or branches that become another type.
++			if t.first_child_node(node).kind == .decl_assign { return true }
++			typ := t.default_part_type(id)
++			if typ is types.Interface || typ is types.SumType || typ is types.OptionType {
++				return true
++			}
++		}
++		.array_init {
++			// `[2]int{init: 3}`
++			if t.is_fixed_array_type(node.typ) { return true }
++			if t.default_elements_need_values(node) { return true }
++		}
++		.map_init {
++			// `{...base, 'b': 2}`
++			first := t.first_child_node(node)
++			if first.kind == .prefix && first.value == '...' { return true }
++		}
++		.in_expr {
++			if t.a.child_node(node, 1).kind == .map_init { return true }
++		}
++		.or_expr {
++			// `items[5] or { 0 }`. A map index has its own code in C generation.
++			first := t.first_child_node(node)
++			if first.kind == .index && t.default_part_type(t.first_child(first)) !is types.Map {
++				return true
++			}
++		}
++		.infix {
++			// Structs, and aliases with operators. The checker records no type for a literal.
++			left := t.first_child(node)
++			if t.a.nodes[left].kind == .struct_init { return true }
++			if t.default_part_type(left) is types.Struct { return true }
++			if _ := t.operator_alias_type_for_operand(left, node.op) { return true }
++		}
++		.string_interp {
++			for i in 0 .. node.children_count {
++				if t.a.child_node(node, i).kind == .struct_init { return true }
++				typ := t.default_part_type(t.child(node, i))
++				if typ is types.Array || typ is types.ArrayFixed { return true }
++				if typ is types.Struct && '${typ.name()}.str' !in t.tc.fn_ret_types { return true }
++			}
++		}
++		.call {
++			if t.default_call_needs_transform(id, node) { return true }
++		}
++		else {}
++	}
++	return false
++}
++
++// default_part_type returns the type that the checker recorded for a part of a field default.
++fn (t &Transformer) default_part_type(id NodeId) types.Type {
++	typ := t.tc.expr_type_reference(id) or { return types.Type(types.void_) }
++	return *types.unalias_type(typ)
++}
++
++// default_elements_need_values reports whether the elements of `[]Point{len: 2}` do not start as
++// zero. C generation leaves them empty.
++fn (t &Transformer) default_elements_need_values(node &Node) bool {
++	mut has_len := false
++	for i in 0 .. node.children_count {
++		match t.a.child_node(node, i).value {
++			'len' { has_len = true }
++			'init' { return false }
++			else {}
++		}
++	}
++	if !has_len { return false }
++	file := t.a.source_files[node.pos.id] or { return false }
++	typ := t.tc.parse_resolution_type_in_file(node.typ, file.name)
++	if typ is types.Array {
++		elem := types.unalias_type(typ.elem_type)
++		return elem is types.Struct || elem is types.Enum || elem is types.Array
++			|| elem is types.ArrayFixed || elem is types.Map
++	}
++	return false
++}
++
++fn (t &Transformer) default_call_needs_transform(id NodeId, node &Node) bool {
++	callee_id := t.first_child(node)
++	callee := t.node_value(callee_id)
++	name := t.tc.resolved_call_name(id) or { '' }
++	is_known := name in t.tc.fn_ret_types
++	if callee.kind == .selector
++		&& callee.value in ['map', 'filter', 'any', 'all', 'count', 'reverse'] {
++		receiver := t.default_part_type(t.first_child(callee))
++		is_array := receiver is types.Array || receiver is types.ArrayFixed
++		if name.starts_with('array.') || (is_array && !is_known) { return true }
++	}
++	if callee.kind == .selector && callee.value in ['keys', 'values', 'move'] {
++		if name.starts_with('map.') || t.default_part_type(t.first_child(callee)) is types.Map {
++			return true
++		}
++	}
++	if is_known { return false }
++	// `Shape(1).type_name()` of a sum type or an interface is not a function.
++	if callee.kind == .selector && callee.value in ['type_name', 'type_idx'] { return true }
++	// `Kind.from_string('b')`, `Kind.from(1)` and `Perm.zero()` of an enum are not functions.
++	// C generation has no code for the first one, and looks up the enum by its short name.
++	if callee.kind == .selector && callee.value in ['from', 'from_string', 'zero'] { return true }
++	// A constant can hold the function.
++	if callee.kind !in [.ident, .selector] { return false }
++	file := t.a.source_files[node.pos.id] or { return false }
++	module_name := t.tc.file_modules[file.name] or { '' }
++	return t.const_type_key_in_context(t.expr_key(callee_id), module_name, file.name) != none
++}
++
++// call_params_struct_needs_lowering looks into the defaults of a `@[params]` struct, which C
++// generation would write as a part of the call.
++fn (t &Transformer) call_params_struct_needs_lowering(id NodeId, mut visited map[u32]bool) bool {
++	if isnil(t.tc) { return false }
++	name := t.tc.resolved_call_name(id) or { return false }
++	params := t.tc.fn_param_types[name] or { return false }
++	if params.len == 0 { return false }
++	type_id := t.params_struct_type_name(t.semantic_type_name(params.last())) or { return false }
++	return t.omitted_defaults_need_lowering(type_id, mut visited, true)
++}
++
+ // struct_default_expr_needs_lowering finds defaults that need transform-generated
+ // code, including anonymous functions and array intrinsics.
+ fn (t &Transformer) struct_default_expr_needs_lowering(id NodeId) bool {
+ 	mut visited := map[u32]bool{}
+-	return t.struct_default_expr_needs_lowering_with_seen(id, mut visited)
++	return t.default_expr_needs_lowering(id, mut visited, false)
+ }
+ 
+-fn (t &Transformer) struct_default_expr_needs_lowering_with_seen(id NodeId, mut visited map[u32]bool) bool {
++// default_expr_needs_lowering also finds the forms that C generation can not write if
++// `all_forms` is true.
++fn (t &Transformer) default_expr_needs_lowering(id NodeId, mut visited map[u32]bool, all_forms bool) bool {
+ 	node := t.checked_node(id) or { return false }
+ 	if node.kind in [.fn_literal, .lambda_expr] { return true }
+ 	if is_call(node) {
+ 		callee := t.first_child_node(node)
+ 		if callee.kind == .selector && callee.value == 'sorted' { return true }
+ 	}
+-	if node.kind == .struct_init && t.struct_defaults_need_lowering(t.node_type(id), mut visited) {
++	if all_forms && t.default_form_needs_transform(id, node) { return true }
++	if all_forms && is_call(node) && t.call_params_struct_needs_lowering(id, mut visited) {
++		return true
++	}
++	if (node.kind == .struct_init || (all_forms && node.kind == .array_init))
++		&& t.omitted_defaults_need_lowering(t.node_type(id), mut visited, all_forms) {
+ 		return true
+ 	}
+ 	for i in 0 .. node.children_count {
+-		if t.struct_default_expr_needs_lowering_with_seen(t.child(node, i), mut visited) {
++		if t.default_expr_needs_lowering(t.child(node, i), mut visited, all_forms) {
+ 			return true
+ 		}
+ 	}
+@@ -802,6 +1089,10 @@ fn (t &Transformer) struct_default_expr_needs_lowering_with_seen(id NodeId, mut
+ // struct_defaults_need_lowering finds omitted value fields whose defaults need
+ // specialization or intrinsic lowering before the backend emits their values.
+ fn (t &Transformer) struct_defaults_need_lowering(type_name_id u32, mut visited map[u32]bool) bool {
++	return t.omitted_defaults_need_lowering(type_name_id, mut visited, true)
++}
++
++fn (t &Transformer) omitted_defaults_need_lowering(type_name_id u32, mut visited map[u32]bool, all_forms bool) bool {
+ 	shape := source_type_shape(type_name_id)
+ 	if type_name_id == 0 || shape.has(.pointer) || shape.has(.option_type)
+ 		|| shape.has(.result_type) || shape.has(.map_type) || shape.has(.array_type)
+@@ -816,7 +1107,8 @@ fn (t &Transformer) struct_defaults_need_lowering(type_name_id u32, mut visited
+ 		return false
+ 	}
+ 	if t.is_fixed_array_type(normalized_id) {
+-		return t.struct_defaults_need_lowering(fixed_array_elem_type(normalized_id), mut visited)
++		elem_id := fixed_array_elem_type(normalized_id)
++		return t.omitted_defaults_need_lowering(elem_id, mut visited, all_forms)
+ 	}
+ 	if normalized_id in visited { return false }
+ 	visited[type_name_id] = true
+@@ -826,18 +1118,106 @@ fn (t &Transformer) struct_defaults_need_lowering(type_name_id u32, mut visited
+ 	for field in info.fields {
+ 		if field.default_expr >= 0 {
+ 			if syntax.generic_app_valid() && syntax.generic_app_args().len > 0 { return true }
+-			if t.struct_default_expr_needs_lowering_with_seen(field.default_expr, mut visited) {
++			if t.default_expr_needs_lowering(field.default_expr, mut visited, all_forms) {
+ 				return true
+ 			}
+ 			continue
+ 		}
+ 		field_type := t.lookup_struct_field_type(normalized_id, field.name) or { field.typ }
+ 
+-		if t.struct_defaults_need_lowering(field_type, mut visited) { return true }
++		if t.omitted_defaults_need_lowering(field_type, mut visited, all_forms) { return true }
+ 	}
+ 	return false
+ }
+ 
++// copy_field_default copies the default of an imported struct before it is lowered into the
++// function that needs it. The lowering changes the nodes, but the next literal needs the default
++// as it is declared, and a helper of the parallel transform loses what it writes into nodes
++// outside its function. That function has other names in scope, so functions, types and enum
++// values get their full names here, as the lowering does for constants.
++fn (mut t Transformer) copy_field_default(id NodeId) NodeId {
++	mut node := t.checked_node(id) or { return id }
++	// A function literal becomes a function of the module that declares it.
++	if isnil(t.tc) || node.kind == .fn_literal { return id }
++	if node.kind == .selector && node.children_count == 1 {
++		// The checker looks up the name where it is written. `t.enum_types` also has the
++		// enums of `main` and of other modules under their short names.
++		name := t.selector_expr_name(t.first_child(node))
++		if name.len > 0 && t.enum_selector_base_may_match(name) {
++			typ := types.unalias_type(t.tc.parse_type(source_type_id(name)))
++			if typ is types.Enum {
++				value_id := t.transform_enum_shorthand(id, node, typ.source_type_id())
++				if value_id != id { return value_id }
++			}
++		}
++	}
++	mut is_type_name := node.kind == .struct_init
++	if node.kind == .sizeof_expr {
++		// `sizeof(name)` can also be the size of a constant.
++		is_type_name = source_type_syntax(node.source_value_id()).first_capital()
++	}
++	if is_type_name && node.value_text() !in ['', 'struct', 'union']
++		&& !source_type_shape(node.source_value_id()).has(.bracketed) {
++		typ := t.tc.parse_type(node.source_value_id())
++		if typ is types.Struct || typ is types.Alias || typ is types.SumType
++			|| typ is types.Enum || typ is types.Interface {
++			node.set_source_value_id(typ.source_type_id())
++		}
++	}
++	if node.kind in [.array_init, .map_init] {
++		// `[]Point{len: 2}` has the type of its elements too, `map[string]Point{}` only its own.
++		type_id := if node.kind == .map_init { node.source_value_id() } else { node.typ }
++		if type_id != 0 && !flat.source_type_name(type_id).contains('shared ') {
++			typ := t.tc.parse_type(type_id)
++			full_id := typ.source_type_id()
++			if typ is types.Array {
++				node.set_source_value_id(typ.elem_type.source_type_id())
++				node.typ = full_id
++			} else if typ is types.Map {
++				node.set_source_value_id(full_id)
++			}
++		}
++	}
++	mut children := []NodeId{cap: node.children_count}
++	for i in 0 .. node.children_count {
++		children << t.copy_field_default(t.child(node, i))
++	}
++	start := t.a.children.len
++	t.a.children << children
++	copy_id := t.add_clone(node, start, children.len)
++	t.tc.note_generated_ownership_copy(id, copy_id)
++	t.copy_cloned_resolution(id, copy_id)
++	if node.kind == .call && children.len > 0 {
++		name := t.tc.resolved_call_name(id) or { '' }
++		mut callee_id := children[0]
++		if t.a.nodes[callee_id].kind == .index {
++			// `f[int](x)`
++			callee_id = t.first_child(t.a.node(callee_id))
++		}
++		callee := t.node_value(callee_id)
++		if callee.kind == .ident && name == '${t.cur_module}.${callee.value}' {
++			t.set_node_value(int(callee_id), name)
++		}
++		if callee.kind == .selector && callee.value in ['from', 'from_string', 'zero']
++			&& !t.is_known_fn_name(name) {
++			// The lowering of `Kind.from_string('b')` reads the enum from the type that the
++			// checker recorded for the call, which the copy does not have, or from its name.
++			// `d.Perm.zero()` is only lowered without the import name `d`, which can be
++			// another module in the file of the function.
++			base_name := t.selector_expr_name(t.first_child(callee))
++			if base_name.len > 0 && t.enum_selector_base_may_match(base_name) {
++				typ := types.unalias_type(t.tc.parse_type(source_type_id(base_name)))
++				if typ is types.Enum {
++					enum_id := t.make_ident(flat.source_type_name(typ.source_type_id()))
++					t.a.nodes[enum_id].pos = callee.pos
++					t.a.children[callee.children_start] = enum_id
++				}
++			}
++		}
++	}
++	return copy_id
++}
++
+ // add_missing_struct_defaults lowers omitted defaults, including nested generic fields.
+ fn (mut t Transformer) add_missing_struct_defaults(id NodeId, node Node) NodeId {
+ 	if node.source_value_id() == 0 { return id }
+@@ -864,7 +1244,8 @@ fn (mut t Transformer) add_missing_struct_defaults(id NodeId, node Node) NodeId
+ 		return id
+ 	}
+ 	syntax := source_type_syntax(resolved_node_type)
+-	mut lower_defaults := syntax.generic_app_valid() && syntax.generic_app_args().len > 0
++	is_generic := syntax.generic_app_valid() && syntax.generic_app_args().len > 0
++	mut lower_defaults := is_generic
+ 	for field in info.fields {
+ 		if field.name in provided { continue }
+ 		if field.default_expr >= 0 {
+@@ -889,7 +1270,10 @@ fn (mut t Transformer) add_missing_struct_defaults(id NodeId, node Node) NodeId
+ 					pos:          node.pos
+ 				})
+ 			}
+-			lower_defaults = true
++			visited.clear()
++			if t.omitted_defaults_need_lowering(field_type, mut visited, false) {
++				lower_defaults = true
++			}
+ 		}
+ 	}
+ 	if missing_defaults.len == 0 {
+@@ -904,28 +1288,40 @@ fn (mut t Transformer) add_missing_struct_defaults(id NodeId, node Node) NodeId
+ 	old_module := t.cur_module
+ 	old_file := t.cur_file
+ 	// Imported defaults must retain their declaration module while resolving consts, globals,
+-	// and function names. Cgen can emit ordinary defaults itself, but callable literals need
+-	// transform-time lowering into named functions before cgen sees them.
+-	imported_decl := qualifies_names(info.module)
+-		&& info.module != old_module
+-	mut has_missing_callable_default := false
+-	if imported_decl {
+-		for field in info.fields {
+-			if field.name in provided || field.default_expr < 0 { continue }
+-			default_node := t.node_value(field.default_expr)
+-			if default_node.kind in [.fn_literal, .lambda_expr] {
+-				has_missing_callable_default = true
+-				break
+-			}
+-		}
+-	}
+-	if imported_decl && !has_missing_callable_default && !lower_defaults {
+-		t.pending_stmts << prelude
+-		return id
++	// and function names. Cgen can emit ordinary defaults itself, but not all expressions.
++	// While the literals in the defaults of an imported struct are lowered, `cur_module` is the
++	// module of that struct and not the one of the function that gets the code.
++	target_module := if t.default_target_module.len > 0 {
++		t.default_target_module
++	} else if old_module.len > 0 {
++		old_module
++	} else {
++		'main'
+ 	}
++	imported_decl := qualifies_names(info.module) && info.module != target_module
+ 	if info.module.len > 0 {
+ 		t.cur_module = info.module
+ 	}
++	if imported_decl && !lower_defaults {
++		mut transformed_defaults := map[string]NodeId{}
++		mut visited := map[u32]bool{}
++		for name, default_id in missing_defaults {
++			if source_file := t.a.source_files[t.a.nodes[default_id].pos.id] {
++				t.cur_file = source_file.name
++			}
++			visited.clear()
++			if t.default_expr_needs_lowering(default_id, mut visited, true) {
++				transformed_defaults[name] = default_id
++			}
++		}
++		t.cur_file = old_file
++		if transformed_defaults.len == 0 {
++			t.cur_module = old_module
++			t.pending_stmts << prelude
++			return id
++		}
++		missing_defaults = transformed_defaults.move()
++	}
+ 	// Field defaults are declaration-scope expressions. Caller locals with the same
+ 	// name as an imported module (for example `seed`) must not turn module calls in a
+ 	// reused default into receiver calls.
+@@ -937,23 +1333,36 @@ fn (mut t Transformer) add_missing_struct_defaults(id NodeId, node Node) NodeId
+ 	saved_addr_lvalue_pointer_locals := t.addr_lvalue_pointer_locals.clone()
+ 	saved_orm_initialized_fields := t.orm_initialized_fields.clone()
+ 	saved_sql_query_data_aliases := t.sql_query_data_aliases.clone()
++	saved_smartcast_stack := t.smartcast_stack.clone()
+ 	t.reset_var_types()
++	t.smartcast_stack.clear()
++	// The checker resolves names of the default too. A default of a generic struct also holds
++	// the type arguments of the caller.
++	switch_checker_scope := !is_generic && !isnil(t.tc) && info.module.len > 0
++	old_tc_module := if switch_checker_scope { t.tc.cur_module } else { '' }
++	old_tc_file := if switch_checker_scope { t.tc.cur_file } else { '' }
++	if switch_checker_scope {
++		t.tc.cur_module = info.module
++	}
++	old_target_module := t.default_target_module
++	t.default_target_module = if is_generic { '' } else { target_module }
+ 	mut added := false
+ 	for field in info.fields {
+ 		if field.name !in missing_defaults { continue }
+ 		t.cur_file = old_file
+ 		field_type_id := t.lookup_struct_field_type(node.source_value_id(), field.name) or { field.typ }
+ 
+-		default_id := t.specialize_struct_default_expr(resolved_node_type, missing_defaults[field.name])
+-		default_node := t.node_value(default_id)
++		mut default_id := t.specialize_struct_default_expr(resolved_node_type, missing_defaults[field.name])
++		mut default_node := t.node_value(default_id)
+ 		if source_file := t.a.source_files[default_node.pos.id] {
+ 			t.cur_file = source_file.name
+ 		}
+-		if imported_decl && !lower_defaults && default_node.kind !in [
+-			.fn_literal,
+-			.lambda_expr,
+-		] {
+-			continue
++		if switch_checker_scope {
++			t.tc.cur_file = t.cur_file
++		}
++		if imported_decl && !is_generic {
++			default_id = t.copy_field_default(default_id)
++			default_node = t.node_value(default_id)
+ 		}
+ 		enum_field_type := t.enum_type_name_for_expected(field_type_id, info.module)
+ 		new_val := if default_node.kind == .enum_val && enum_field_type != 0 {
+@@ -979,6 +1388,12 @@ fn (mut t Transformer) add_missing_struct_defaults(id NodeId, node Node) NodeId
+ 	t.addr_lvalue_pointer_locals = saved_addr_lvalue_pointer_locals.clone()
+ 	t.orm_initialized_fields = saved_orm_initialized_fields.clone()
+ 	t.sql_query_data_aliases = saved_sql_query_data_aliases.clone()
++	t.smartcast_stack = saved_smartcast_stack.clone()
++	if switch_checker_scope {
++		t.tc.cur_module = old_tc_module
++		t.tc.cur_file = old_tc_file
++	}
++	t.default_target_module = old_target_module
+ 	t.cur_module = old_module
+ 	t.cur_file = old_file
+ 	if !added {
+diff --git a/vlib/v/transform/transform.v b/vlib/v/transform/transform.v
+index f2536fff8d4d71e8fe44d39617ccbd64452ee718..7e99849adeb7bb1dee84dcb01416cd107e0e1f7a 100644
+--- a/vlib/v/transform/transform.v
++++ b/vlib/v/transform/transform.v
+@@ -286,6 +286,7 @@ mut:
+ 	enum_backing_types                  flat.SourceTypeBindings
+ 	cur_file                            string
+ 	cur_module                          string
++	default_target_module               string // module of the function that gets a lowered field default
+ 	cur_fn_name                         string
+ 	fn_literal_owner                    string // names the function being transformed, see new_fn_literal_name
+ 	fn_literal_count                    int
+@@ -2130,6 +2131,7 @@ pub fn transform_selected_functions(mut a flat.FlatAst, tc &types.TypeChecker, s
+ 	t.skip_generics = true
+ 	t.materialize_inferred_anonymous_structs()
+ 	t.prepare()
++	t.qualify_struct_default_names()
+ 	t.collect_exclusive_closure_return_fns()
+ 	base_node_count := t.a.nodes.len
+ 	t.transformed_fns = []bool{len: t.a.nodes.len}
+@@ -3680,6 +3682,15 @@ fn (t &Transformer) base_write_allowed(idx int) bool {
+ 		|| (idx >= t.item_range_lo && idx <= t.item_range_hi)
+ }
+ 
++// keeps_node_write reports whether a change of the node `idx` is still there after the parallel
++// transform. A helper changes its own copy of the parsed nodes, and the merge takes only the nodes
++// of its functions. The body of a function literal in a field default is outside of them.
++@[inline]
++fn (t &Transformer) keeps_node_write(idx int) bool {
++	return t.base_write_allowed(idx)
++		&& (idx >= t.clone_base_nodes || (idx >= t.item_range_lo && idx <= t.item_range_hi))
++}
++
+ @[inline]
+ fn (mut t Transformer) rewrite_child_slot(id NodeId, slot int, child NodeId) {
+ 	// An unchanged edge needs neither a parent update nor a relocation entry.
+@@ -5486,6 +5497,7 @@ struct DeferredBaseWrite {
+ // Returns whether function bodies were actually transformed in parallel.
+ fn (mut t Transformer) transform_all_dispatch(want_parallel bool) bool {
+ 	mut dpsw := time.new_stopwatch()
++	t.qualify_struct_default_names()
+ 	t.collect_exclusive_closure_return_fns()
+ 	t.timing_profile('  [ttime]   dsp closure ret  ${f64(dpsw.elapsed().microseconds()) / 1000.0:7.2f} ms')
+ 	dpsw.restart()
+@@ -29445,10 +29457,7 @@ fn (mut t Transformer) transform_ident_expr(id NodeId, node Node) NodeId {
+ 			// below reuses this answer while the node is left untouched.
+ 			mut checker_fn_value_missing := false
+ 			if !t.in_call_callee && !isnil(t.tc) {
+-				if fn_name := t.tc.resolved_fn_value_name(id) {
+-					t.set_node_value(int(id), fn_name)
+-					return id
+-				}
++				if fn_name := t.tc.resolved_fn_value_name(id) { return t.rename_ident(id, fn_name) }
+ 				checker_fn_value_missing = true
+ 			}
+ 			mut typ := t.var_type(node.value_text())
+@@ -29486,7 +29495,7 @@ fn (mut t Transformer) transform_ident_expr(id NodeId, node Node) NodeId {
+ 						const_name = 'main.${const_name}'
+ 					}
+ 					if const_name != node.value_text() {
+-						t.set_node_value(int(id), const_name)
++						return t.rename_ident(id, const_name)
+ 					}
+ 					return id
+ 				}
+@@ -29504,8 +29513,7 @@ fn (mut t Transformer) transform_ident_expr(id NodeId, node Node) NodeId {
+ 				if fn_name := t.resolved_ident_fn_value_after_checker(id, node.value_text(),
+ 					checker_fn_value_missing)
+ 				{
+-					t.set_node_value(int(id), fn_name)
+-					return id
++					return t.rename_ident(id, fn_name)
+ 				}
+ 			}
+ 			if typ != 0 && typ != node.typ {
+@@ -29522,6 +29530,21 @@ fn (mut t Transformer) transform_ident_expr(id NodeId, node Node) NodeId {
+ 	}
+ }
+ 
++// rename_ident gives an identifier its full name. It returns a renamed copy if the change of the
++// node would be lost: with the short name, C generation takes the type of a constant of `main`.
++fn (mut t Transformer) rename_ident(id NodeId, name string) NodeId {
++	if t.keeps_node_write(int(id)) {
++		t.set_node_value(int(id), name)
++		return id
++	}
++	mut renamed := t.node_value(id)
++	if renamed.value_text() == name { return id }
++	renamed.set_value_text(name)
++	copy_id := t.a.add_node(renamed)
++	t.copy_cloned_resolution(id, copy_id)
++	return copy_id
++}
++
+ fn (t &Transformer) resolved_ident_fn_value(id NodeId, name string) ?string {
+ 	return t.resolved_ident_fn_value_after_checker(id, name, false)
+ }
