@@ -1,0 +1,1 @@
+"$V" $F run . 2>&1 | grep -q "error: cannot null cast" && echo refused || echo accepted

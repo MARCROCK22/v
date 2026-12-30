@@ -1,0 +1,4 @@
+mut a := [1, 2]
+for mut x in a {
+	println([x])
+}

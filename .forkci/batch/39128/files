@@ -1,0 +1,8 @@
+vlib/v/tests/main_type_named_like_module_type_in_generics/main_test.v
+vlib/v/tests/main_type_named_like_module_type_in_generics/namelib/namelib.v
+vlib/v/tests/module_type_named_like_main_type/module_type_named_like_main_type_test.v
+vlib/v/tests/module_type_named_like_main_type/samename/samename.v
+vlib/v/transform/fn.v
+vlib/v/transform/monomorphize.v
+vlib/v/types/checker_tail.v
+vlib/v/types/checker_tail_stmt.v

@@ -1,0 +1,10 @@
+BASE_SHA=8b5595c7eeecc1e94fedbda81ae32bc64e9a4a28
+BASE_RUN_CFG=52624607664
+OSES='ubuntu-24.04'
+FLAGS='default|-cc gcc -no-parallel'
+NEW_PROD=0
+PROBE_JOBS=6
+NEAR='vlib/v/types vlib/v/transform vlib/v/gen/c/static_method_names_test.v vlib/v/compiler_errors_test.v vlib/v/compiler_tests/selfhost_transform_regression_test.v vlib/v/tests/module_type_named_like_main_type vlib/v/tests/main_type_named_like_module_type_in_generics vlib/v/tests/imported_static_method_fn_ref_test.v vlib/v/tests/autofree_static_method_name_collision_test.v vlib/v/tests/staticfnref vlib/v/tests/fns vlib/v/tests/options vlib/v/tests/structs vlib/v/tests/enums vlib/v/tests/consts vlib/v/tests/generics vlib/v/tests/generic_calls vlib/v/tests/comptime vlib/v/tests/concurrency'
+CDIFF='vlib/x vlib/webrtc vlib/net vlib/svg vlib/gg vlib/orm vlib/viltrum vlib/encoding vlib/v/tests/generics vlib/v/tests/module_type_named_like_main_type vlib/v/tests/main_type_named_like_module_type_in_generics'
+
+NEW_PROD=0

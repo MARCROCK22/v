@@ -1,0 +1,9 @@
+BASE_SHA=8b5595c7eeecc1e94fedbda81ae32bc64e9a4a28
+BASE_RUN_CFG=52624607664
+OSES='ubuntu-24.04'
+FLAGS='default|-cc gcc|-no-parallel'
+NEW_PROD=0
+CDIRS='vlib/archive vlib/arena vlib/arrays vlib/benchmark vlib/bitfield vlib/browser vlib/build vlib/builtin vlib/bytes vlib/cache vlib/cell vlib/cli vlib/clipboard vlib/cmp vlib/compress vlib/compute vlib/config vlib/context vlib/coroutines vlib/crypto vlib/datatypes vlib/db vlib/debug vlib/di vlib/dl vlib/dlmalloc vlib/encoding vlib/eventbus vlib/fasthttp vlib/flag vlib/fontstash vlib/gg vlib/goroutines vlib/hash vlib/i18n vlib/image vlib/intern vlib/io vlib/ios vlib/iotest vlib/js vlib/json2 vlib/log vlib/macos vlib/maps vlib/math vlib/mcp vlib/metrics vlib/mime vlib/modbus vlib/money vlib/ncurses vlib/net vlib/orm vlib/os vlib/path vlib/pico_http_parser vlib/picoev vlib/picohttpparser vlib/pool vlib/quick vlib/rand vlib/ratelimit vlib/readline vlib/regex vlib/runtime vlib/semver vlib/serial vlib/simd vlib/sokol vlib/stbi vlib/strconv vlib/strings vlib/svg vlib/sync vlib/term vlib/text vlib/time vlib/toml vlib/trace vlib/unicode vlib/uuid vlib/veb vlib/viltrum vlib/walloc vlib/wasm vlib/webrtc vlib/x vlib/yaml'
+CMP_CHECK=1
+
+NEW_PROD=0

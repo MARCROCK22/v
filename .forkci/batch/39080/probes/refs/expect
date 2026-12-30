@@ -1,0 +1,7 @@
+FAIL: fn main.check: assert *p == *q
+   left value: *p = Id(1)
+  right value: *q = Id(2)
+FAIL: fn main.check: assert *p == Id(3)
+   left value: *p = Id(1)
+  right value: Id(3)
+done

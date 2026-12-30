@@ -1,0 +1,12 @@
+vlib/v/tests/closures/mutable_option_capture_test.v
+vlib/v/tests/options/option_narrowed_compound_assign_test.v
+vlib/v/tests/options/option_none_guard_return_unwrap_test.v
+vlib/v/transform/expr.v
+vlib/v/transform/fn.v
+vlib/v/transform/if.v
+vlib/v/transform/map.v
+vlib/v/transform/monomorphize.v
+vlib/v/transform/transform.v
+vlib/v/types/checker_comptime.v
+vlib/v/types/checker_tail.v
+vlib/v/types/checker_tail_stmt.v

@@ -1,0 +1,4 @@
+FAIL: fn main.check: assert l == [Id(1)]
+   left value: l = [Id(2), Id(3)]
+  right value: [Id(1)]
+done

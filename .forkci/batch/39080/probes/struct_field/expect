@@ -1,0 +1,8 @@
+FAIL: fn main.check: assert a.id == Id(3)
+   left value: a.id = Id(1)
+  right value: Id(3)
+FAIL: fn main.check: assert a == Box{Id(2)}
+   left value: a = Box{
+  right value: Box{Id(2)} = Box{
+done
+done

@@ -1,0 +1,10 @@
+BASE_SHA=8b5595c7eeecc1e94fedbda81ae32bc64e9a4a28
+BASE_RUN_CFG=52624607664
+OSES='ubuntu-24.04'
+FLAGS='default|-cc gcc|-no-parallel'
+NEW_PROD=0
+PROBE_JOBS=6
+PROBE_FLAGS='default|-no-parallel'
+NEAR='vlib/v/transform vlib/v/types vlib/v/tests/closures vlib/v/tests/options vlib/v/tests/fns vlib/v/tests/sumtypes vlib/v/tests/conditions vlib/v/tests/loops'
+
+NEW_PROD=0

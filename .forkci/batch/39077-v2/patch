@@ -1,0 +1,129 @@
+diff --git a/vlib/v/tests/appended_local_address_escape_test.v b/vlib/v/tests/appended_local_address_escape_test.v
+index 5df0f3ff33945d28c665dc1fdaf9b97b8d55b490..09a43dcd02592662cc2ed030edfaf8f9e6df6629 100644
+--- a/vlib/v/tests/appended_local_address_escape_test.v
++++ b/vlib/v/tests/appended_local_address_escape_test.v
+@@ -188,6 +188,62 @@ fn test_appended_fixed_array_element_addresses_share_durable_storage_and_value_s
+ 	assert *values[1] == 66
+ }
+ 
++struct StoredValue {
++mut:
++	words [5]u64
++}
++
++fn (mut s StoredValue) size() int {
++	return int(sizeof(s))
++}
++
++fn mut_param_sizes(mut s StoredValue, mut list []int, mut fixed [3]u16, plain [3]u16) []int {
++	s.words[0] = 1
++	list << 1
++	fixed[0] = 1
++	return [int(sizeof(s)), int(sizeof(list)), int(sizeof(fixed)), int(sizeof(plain))]
++}
++
++fn mut_reference_size(mut s &StoredValue) int {
++	return int(sizeof(s))
++}
++
++// A `mut` parameter, a `for mut` variable and a mutable capture are stored as pointers too.
++fn test_sizeof_measures_the_value_of_a_mutable_variable() {
++	value_size := 5 * int(sizeof(u64))
++	mut value := StoredValue{}
++	mut list := []int{}
++	mut fixed := [3]u16{}
++	assert mut_param_sizes(mut value, mut list, mut fixed, fixed) == [value_size, int(sizeof(list)),
++		6, 6]
++	assert value.size() == value_size
++	size := fn [mut value] () int {
++		value.words[1] = 2
++		return int(sizeof(value))
++	}
++	assert size() == value_size
++	mut sizes := []int{}
++	mut values := [StoredValue{}]
++	for mut v in values {
++		v.words[0] = 3
++		sizes << int(sizeof(v))
++	}
++	mut rows := [[u16(1), 2, 3]!]
++	for mut row in rows {
++		row[0] = 4
++		sizes << int(sizeof(row))
++	}
++	mut refs := [&StoredValue{}]
++	for mut r in refs {
++		r.words[0] = 5
++		sizes << int(sizeof(r))
++	}
++	pointer_size := int(sizeof(voidptr))
++	assert sizes == [value_size, 6, pointer_size]
++	mut reference := &StoredValue{}
++	assert mut_reference_size(mut reference) == pointer_size
++}
++
+ fn escape_decl_pair() (u64, u64) {
+ 	return 81, 82
+ }
+diff --git a/vlib/v/transform/promoted_sizeof_test.v b/vlib/v/transform/promoted_sizeof_test.v
+index f04222fe24d18bffd698c00d47f55681d1dd177c..7030f628a20f029d6f7203b71aa0c7c6be65e659 100644
+--- a/vlib/v/transform/promoted_sizeof_test.v
++++ b/vlib/v/transform/promoted_sizeof_test.v
+@@ -22,5 +22,17 @@ fn test_promoted_sizeof_strips_only_heap_storage_indirection() {
+ 		assert flat.source_type_name(t.promoted_sizeof_value_type(sizeof_expr)?) == value_type
+ 	}
+ 	t.heaped_amp_locals.clear()
+-	assert t.promoted_sizeof_value_type(flat.Node{ kind: .sizeof_expr, value: 'value' }) == none
++	sizeof_value := flat.Node{ kind: .sizeof_expr, value: 'value' }
++	assert t.promoted_sizeof_value_type(sizeof_value) == none
++	t.set_var_type('value', flat.source_type_id('&&Record'))
++	t.mut_param_values['value'] = true
++	assert flat.source_type_name(t.promoted_sizeof_value_type(sizeof_value)?) == '&Record'
++	t.mut_param_values.clear()
++	t.set_var_type('value', flat.source_type_id('&Record'))
++	t.pointer_value_rvalues['value'] = true
++	assert flat.source_type_name(t.promoted_sizeof_value_type(sizeof_value)?) == 'Record'
++	t.pointer_value_rvalues.clear()
++	t.set_var_type('value', flat.source_type_id('[3]u32'))
++	t.fixed_array_param_values['value'] = true
++	assert flat.source_type_name(t.promoted_sizeof_value_type(sizeof_value)?) == '[3]u32'
+ }
+diff --git a/vlib/v/transform/transform.v b/vlib/v/transform/transform.v
+index f2536fff8d4d71e8fe44d39617ccbd64452ee718..8d7c4b6b7481e6dbad6d2058e620cadea73869de 100644
+--- a/vlib/v/transform/transform.v
++++ b/vlib/v/transform/transform.v
+@@ -14292,7 +14292,8 @@ fn (mut t Transformer) transform_debugger_stmt(node Node) NodeId {
+ 	})
+ }
+ 
+-// promoted_sizeof_value_type keeps a moved local's value size independent of its heap pointer.
++// promoted_sizeof_value_type keeps the value size of a variable independent of the pointer that
++// stores it: a local moved to the heap, a `mut` parameter, a `for mut` variable, a mutable capture.
+ fn (t &Transformer) promoted_sizeof_value_type(node Node) ?u32 {
+ 	mut name := node.value_text()
+ 	if node.children_count > 0 {
+@@ -14303,12 +14304,22 @@ fn (t &Transformer) promoted_sizeof_value_type(node Node) ?u32 {
+ 		if value.kind != .ident { return none }
+ 		name = value.value_text()
+ 	}
+-	if name !in t.heaped_amp_locals { return none }
+-	// A local moved to the heap is stored as its address: `sizeof` measures the value.
++	if name !in t.heaped_amp_locals {
++		if !t.mut_param_values[name] && !t.pointer_value_rvalues[name]
++			&& !t.fixed_array_value_rvalues[name] && !t.fixed_array_param_values[name] {
++			return none
++		}
++		// Inside `if o is T`, `sizeof(o)` is the size of the `T`.
++		if t.smartcasts_for(name).len > 0 { return none }
++	}
+ 	storage_type := t.var_type(name)
+ 	if is_pointer_type(storage_type) {
+ 		return raw_base(storage_type)
+ 	}
++	// C passes a fixed array as a pointer to its first element.
++	if t.fixed_array_param_values[name] && t.is_fixed_array_type(storage_type) {
++		return storage_type
++	}
+ 	return none
+ }
+ 

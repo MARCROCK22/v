@@ -1,0 +1,10 @@
+FAIL: fn main.check: assert a == Key(2)
+   left value: a = Id(1)
+  right value: Key(2) = Id(2)
+FAIL: fn main.check: assert a == b
+   left value: a = Id(1)
+  right value: b = Id(2)
+FAIL: fn main.check: assert [a] == [b, a]
+   left value: [a] = [Id(1)]
+  right value: [b, a] = [Id(2), Id(1)]
+done

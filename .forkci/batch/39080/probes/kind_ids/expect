@@ -1,0 +1,10 @@
+FAIL: fn main.check: assert a == Ids([1, 2])
+   left value: a = 1 ids
+  right value: Ids([1, 2]) = 2 ids
+FAIL: fn main.check: assert a == b
+   left value: a = 1 ids
+  right value: b = 2 ids
+FAIL: fn main.check: assert [a] == [b, a]
+   left value: [a] = [1 ids]
+  right value: [b, a] = [2 ids, 1 ids]
+done

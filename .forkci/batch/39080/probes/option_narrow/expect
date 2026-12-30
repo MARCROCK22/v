@@ -1,0 +1,7 @@
+FAIL: fn main.check: assert o == Id(3)
+   left value: o = Id(1)
+  right value: Id(3)
+FAIL: fn main.check: assert (o or { Id(0) }) == Id(4)
+   left value: (o or { Id(0) }) = Id(1)
+  right value: Id(4)
+done

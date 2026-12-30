@@ -1,0 +1,22 @@
+FAIL: fn main.check: assert a > b
+   left value: a = Id(1)
+  right value: b = Id(2)
+FAIL: fn main.check: assert a >= b
+   left value: a = Id(1)
+  right value: b = Id(2)
+FAIL: fn main.check: assert b < a
+   left value: b = Id(2)
+  right value: a = Id(1)
+FAIL: fn main.check: assert b <= a
+   left value: b = Id(2)
+  right value: a = Id(1)
+FAIL: fn main.check: assert a != c
+   left value: a = Id(1)
+  right value: c = Id(1)
+FAIL: fn main.check: assert a == 7
+   left value: a = Id(1)
+  right value: 7
+FAIL: fn main.check: assert 7 == a
+   left value: 7
+  right value: a = Id(1)
+done

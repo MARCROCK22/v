@@ -1,0 +1,6 @@
+vlib/v/gen/c/cleanc.v
+vlib/v/tests/consts/const_narrow_int_wraps_test.v
+vlib/v/tests/consts/constant_array_size_test.v
+vlib/v/types/checker.v
+vlib/v/types/checker_comptime.v
+vlib/v/types/checker_tail_stmt.v

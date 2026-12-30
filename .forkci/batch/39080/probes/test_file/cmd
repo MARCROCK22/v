@@ -1,0 +1,1 @@
+"$V" $F -no-memory-limit x_test.v 2>&1 | grep -aE "value \(len|Message"

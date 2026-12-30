@@ -1,0 +1,1 @@
+[ "$F" != -autofree ] || { export VMODULES="${V%/*}-vmodules"; mkdir -p "$VMODULES"; }; "$V" $F run .

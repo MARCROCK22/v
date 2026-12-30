@@ -1,0 +1,28 @@
+FAIL: fn main.check: assert m == n
+   left value: m = {'a': Id(1)}
+  right value: n = {'a': Id(2)}
+FAIL: fn main.check: assert f == g
+   left value: f = [Id(1), Id(2)]
+  right value: g = [Id(1), Id(3)]
+FAIL: fn main.check: assert o == p
+   left value: o = Option(Id(4))
+  right value: p = Option(none)
+FAIL: fn main.check: assert l == [[Id(3)]]
+   left value: l = [[Id(1)], [Id(2)]]
+  right value: [[Id(3)]]
+FAIL: fn main.check: assert k == j
+   left value: k = {Id(1): 'x'}
+  right value: j = {Id(2): 'y'}
+FAIL: fn main.check: assert e == [Id(5)]
+   left value: e = []
+  right value: [Id(5)]
+FAIL: fn main.check: assert s == e
+   left value: s = [Id(6), Id(7)]
+  right value: e = []
+FAIL: fn main.check: assert s[0] == s[1]
+   left value: s[0] = Id(6)
+  right value: s[1] = Id(7)
+FAIL: fn main.check: assert s[1..] == s[..1]
+   left value: s[1..] = [Id(7)]
+  right value: s[..1] = [Id(6)]
+done

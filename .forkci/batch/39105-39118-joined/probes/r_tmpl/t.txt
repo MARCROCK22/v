@@ -1,0 +1,4 @@
+call @{cache.clear('text')} @{cache.limit}
+@for x in xs
+row @{x} @{cache.clear(x)}
+@end

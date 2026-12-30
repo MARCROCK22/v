@@ -1,0 +1,217 @@
+diff --git a/vlib/v/tests/options/option_none_guard_return_unwrap_test.v b/vlib/v/tests/options/option_none_guard_return_unwrap_test.v
+index 51f16d42a14b1204d0cc19234157cd0f9ac8322f..653b12bb1c2f2edaf3826d6b82874de154ffbb34 100644
+--- a/vlib/v/tests/options/option_none_guard_return_unwrap_test.v
++++ b/vlib/v/tests/options/option_none_guard_return_unwrap_test.v
+@@ -77,3 +77,109 @@ fn test_option_none_guard_return_unwrap_for_args_and_casts() {
+ 	assert guarded_cat_closure_arg_state() == 1
+ 	assert guarded_cat_generic_closure_arg_state() == 1
+ }
++
++type NoneGuardValue = NoneGuardCat | int
++
++fn none_guard_next(n int) int {
++	return n + 1
++}
++
++fn test_guard_unwraps_in_fn_literal() {
++	show := fn (o ?int) string {
++		if o == none {
++			return 'none'
++		}
++		y := o
++		return '${o + 1} ${none_guard_next(o)} ${y * 2}'
++	}
++	assert show(3) == '4 4 6'
++	assert show(none) == 'none'
++	field := fn (o ?NoneGuardCat) int {
++		if o != none {
++		} else {
++			return -1
++		}
++		return o.state + none_guard_cat_state(o)
++	}
++	assert field(NoneGuardCat{ state: 2 }) == 4
++	assert field(none) == -1
++	variant := fn (v NoneGuardValue) int {
++		if v !is NoneGuardCat {
++			return -1
++		}
++		return v.state
++	}
++	assert variant(NoneGuardCat{ state: 5 }) == 5
++	assert variant(7) == -1
++	asserted := fn (v NoneGuardValue) int {
++		assert v is NoneGuardCat
++		return v.state
++	}
++	assert asserted(NoneGuardCat{ state: 6 }) == 6
++}
++
++struct NoneGuardCounter {
++mut:
++	n int
++}
++
++fn test_guard_unwraps_mut_param_of_fn_literal() {
++	grow := fn (mut o ?[]int) int {
++		if o == none {
++			return -1
++		}
++		o << 3
++		o[0] = 9
++		return o.len
++	}
++	mut list := ?[]int([1])
++	assert grow(mut list) == 2
++	assert list or { []int{} } == [9, 3]
++	mut empty := ?[]int(none)
++	assert grow(mut empty) == -1
++	add := fn (mut o ?NoneGuardCounter) int {
++		if o != none {
++			o.n += 2
++			return o.n
++		}
++		return -1
++	}
++	mut counter := ?NoneGuardCounter(NoneGuardCounter{ n: 5 })
++	assert add(mut counter) == 7
++	if c := counter {
++		assert c.n == 7
++	} else {
++		assert false
++	}
++}
++
++fn test_guard_in_fn_literal_ends_with_it() {
++	o := ?int(none)
++	first := fn (o ?int) int {
++		if o == none {
++			return 0
++		}
++		return o
++	}
++	assert first(3) == 3
++	assert o or { 8 } == 8
++	redundant := fn (o ?int) int {
++		if o == none {
++			return 0
++		}
++		return o or { 9 }
++	}
++	assert redundant(4) == 4
++	assert redundant(none) == 0
++	redundant_guard := fn (o ?int) int {
++		if o == none {
++			return 0
++		}
++		if v := o {
++			return v
++		}
++		return 9
++	}
++	assert redundant_guard(5) == 5
++	assert redundant_guard(none) == 0
++}
+diff --git a/vlib/v/transform/if.v b/vlib/v/transform/if.v
+index 6c3ca371d7f5041240daf3ef9bb5da653ce7c94e..68a94d3f14df97fcc4e32cb32ce6cd61b0bf6047 100644
+--- a/vlib/v/transform/if.v
++++ b/vlib/v/transform/if.v
+@@ -2803,7 +2803,10 @@ fn (t &Transformer) option_none_cmp_info(cond Node) ?IsExprInfo {
+ 	if ek.len == 0 { return none }
+ 	mut expr_type := t.original_expr_type(opt_id)
+ 	if !t.is_optional_type_name(expr_type) {
+-		if sc := t.find_smartcast(ek) {
++		if view_param := t.mut_optional_view_param(ek) {
++			// A `mut a ?T` parameter of a function literal has the type of its slot, `&?T`.
++			expr_type = t.normalize_type_alias(view_param.view)
++		} else if sc := t.find_smartcast(ek) {
+ 			expr_type = t.smartcast_target_type(sc)
+ 		}
+ 	}
+diff --git a/vlib/v/types/checker_comptime.v b/vlib/v/types/checker_comptime.v
+index f8c084071bb3a230ee16ffdb986935de48bfb5ff..6eba7e347418ee4d1c50a4870da819361d0ad3a7 100644
+--- a/vlib/v/types/checker_comptime.v
++++ b/vlib/v/types/checker_comptime.v
+@@ -11093,10 +11093,12 @@ fn (mut tc TypeChecker) check_or_expr(id flat.NodeId, node flat.Node) {
+ // branch of a two-branch `if x == none {} else {}`, and after an `if x == none { return }`
+ // guard. V3 also narrows in `for x != none` loops, in the right operand of `&&`/`||`,
+ // and after compound guards, where code written for 0.5.2 still had to use `x or {}`.
+-// There the unwrap is accepted; its fallback is unreachable.
++// There the unwrap is accepted; its fallback is unreachable. So it is after a guard in the
++// body of a function literal, which V3 did not use to narrow `x`.
+ fn (tc &TypeChecker) is_legacy_redundant_option_unwrap(id flat.NodeId, node flat.Node) bool {
+ 	declared := tc.cur_scope.lookup_id(node.name_id()) or { return true }
+-	if unalias_type(declared) !is OptionType {
++	// A `mut x ?T` parameter is a reference to its option.
++	if unalias_type(unwrap_pointer(declared)) !is OptionType {
+ 		return true
+ 	}
+ 	name := node.value
+@@ -11115,7 +11117,7 @@ fn (tc &TypeChecker) is_legacy_redundant_option_unwrap(id flat.NodeId, node flat
+ 				&& tc.is_none_eq_check_of(cond_id, name) {
+ 				return true
+ 			}
+-		} else {
++		} else if parent.kind != .fn_literal {
+ 			for sibling_id in tc.a.children_of(parent) {
+ 				if sibling_id == current {
+ 					break
+@@ -14661,13 +14663,24 @@ fn (mut tc TypeChecker) check_fn_literal(id flat.NodeId, node flat.Node) {
+ 	// bound, so `fn (x string) typeof(x)` names the parameter, not an outer `x`.
+ 	tc.check_inferred_type_witnesses(node.typ)
+ 	tc.fn_context.return_type = tc.parse_type(node.typ)
++	outer_smartcasts := clone_smartcasts(tc.smartcasts)
+ 	for child_id in tc.a.children_of(&node) {
+ 		child := tc.a.nodes[int(child_id)]
+ 		if child.kind == .param || child.kind == .ident {
+ 			continue
+ 		}
+ 		tc.check_stmt_node(child_id)
++		tc.apply_post_statement_smartcasts(child_id)
++	}
++	// What a statement of the body narrows (`if o == none { return }`) holds up to its end.
++	// A narrowing of the enclosing function that the body ended with a write stays ended.
++	mut kept_smartcasts := map[string]Type{}
++	for key, typ in outer_smartcasts {
++		if key in tc.smartcasts {
++			kept_smartcasts[key] = typ
++		}
+ 	}
++	tc.smartcasts = kept_smartcasts.move()
+ 	return_type := unalias_type(tc.parse_type(node.typ))
+ 	if !type_allows_implicit_return(return_type) && !missing_capture_generic {
+ 		mut body_start := 0
+diff --git a/vlib/v/types/checker_tail_stmt.v b/vlib/v/types/checker_tail_stmt.v
+index 6dd8416c15be7ae6814c208821d0bb46750b5f99..4c18a697bd41bfa52601dffbfdd8ab10d7e7626a 100644
+--- a/vlib/v/types/checker_tail_stmt.v
++++ b/vlib/v/types/checker_tail_stmt.v
+@@ -910,8 +910,8 @@ fn (tc &TypeChecker) none_guard_fallthrough_unwraps_in_layer(id flat.NodeId, key
+ 	mut parent_id := tc.direct_parent_id(current)
+ 	for _ in 0 .. 1024 {
+ 		parent := tc.checked_node(parent_id) or { return false }
+-		if parent.kind in [.block, .fn_decl, .match_branch, .for_stmt, .for_in_stmt, .lock_expr,
+-			.defer_stmt, .select_branch] {
++		if parent.kind in [.block, .fn_decl, .fn_literal, .match_branch, .for_stmt, .for_in_stmt,
++			.lock_expr, .defer_stmt, .select_branch] {
+ 			mut index := -1
+ 			for i in 0 .. parent.children_count {
+ 				if tc.a.child(parent, i) == current {
+@@ -1308,12 +1308,13 @@ fn (mut tc TypeChecker) check_if_guard(id flat.NodeId, node flat.Node) []LocalBi
+ 		}
+ 		// `if x == none {} else if y := x {`: as in V 0.5.2, the none check does
+ 		// not narrow `x` in the condition of the `else if`, so the guard unwraps
+-		// the declared option.
+-		if rhs_type !is OptionType && rhs_type !is ResultType
+-			&& tc.if_guard_follows_none_check(id, rhs_node.value) {
++		// the declared option. So it does where `x or {}` is accepted on a narrowed `x`.
++		if rhs_type !is OptionType && rhs_type !is ResultType {
+ 			if declared := tc.cur_scope.lookup_id(rhs_node.name_id()) {
+-				if declared is OptionType {
+-					rhs_type = declared
++				option := unwrap_pointer(declared)
++				if option is OptionType && (tc.if_guard_follows_none_check(id, rhs_node.value)
++					|| !tc.is_legacy_redundant_option_unwrap(rhs_id, *rhs_node)) {
++					rhs_type = option
+ 				}
+ 			}
+ 		}

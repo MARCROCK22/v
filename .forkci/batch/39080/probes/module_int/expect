@@ -1,0 +1,17 @@
+   left value: x = [ids(1)]
+  right value: [Id(9)] = [ids(9)]
+   left value: y = ids(1)
+  right value: Id(9) = ids(9)
+   left value: {'a': y} = {'a': ids(1)}
+  right value: {'a': Id(3)} = {'a': ids(3)}
+   left value: a = main 4
+  right value: Id(5) = main 5
+   left value: ids.list() = [ids(1)]
+  right value: [ids.Id(2)] = [ids(2)]
+   left value: b = ids(1)
+  right value: ids.Id(6) = ids(6)
+   left value: a = main 4
+  right value: b = main 5
+   left value: a = ids(7)
+  right value: b = ids(8)
+done
