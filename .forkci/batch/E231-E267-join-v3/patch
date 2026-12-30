@@ -1,0 +1,663 @@
+diff --git a/vlib/v/markused/decl_cache_and_const_roots_test.v b/vlib/v/markused/decl_cache_and_const_roots_test.v
+index 82e25736b21702da4376f5114581c0bae67a760f..1794c1afd62bf242fbb3c8056050b6e50c201065 100644
+--- a/vlib/v/markused/decl_cache_and_const_roots_test.v
++++ b/vlib/v/markused/decl_cache_and_const_roots_test.v
+@@ -211,6 +211,55 @@ fn main() {
+ 	assert !plain_uses_generics
+ }
+ 
++fn test_field_defaults_of_the_first_sum_variant_are_used() {
++	declarations := 'module main
++struct Item {
++	text string = same("item")
++}
++struct Other {
++	text string = other("other")
++}
++type Thing = Item | Other
++type Nested = Thing | int
++type Maybe[T] = Item | T
++type Reversed[T] = T | Other
++struct Outer {
++	thing Thing
++}
++struct Deep {
++	thing Nested
++}
++struct Generic {
++	thing Maybe[int]
++}
++struct Argument {
++	thing Reversed[Item]
++}
++fn same(value string) string {
++	return value
++}
++fn other(value string) string {
++	return value
++}
++'
++	for name, body in {
++		'field':         'outer := Outer{}
++	println(outer.thing is Item)'
++		'nested_field':  'deep := Deep{}
++	println(deep.thing is Thing)'
++		'generic_field': 'generic := Generic{}
++	println(generic.thing is Item)'
++		'type_argument': 'argument := Argument{}
++	println(argument.thing is Item)'
++	} {
++		a, tc := checked_entry_source('sum_default_${name}', declarations + 'fn main() {\n\t' +
++			body + '\n}\n')
++		used := mark_used(a, tc)
++		assert used['same'], name
++		assert !used['other'], name
++	}
++}
++
+ fn test_index_overload_compound_assignment_keeps_operator_methods() {
+ 	a, tc := checked_entry_source('index_overload', 'module main
+ struct Bag {
+@@ -236,6 +285,52 @@ fn main() {
+ 	assert used['Bag.[]=']
+ }
+ 
++fn test_field_defaults_of_a_missing_map_key_are_used() {
++	declarations := 'module main
++struct Item {
++	text string = same("item")
++	size int    = 3
++}
++struct Outer {
++	item Item
++}
++type Data = map[string]Item | int
++interface Value {}
++fn same(value string) string {
++	return value
++}
++'
++	for name, body in {
++		'value':        'items := map[string]Item{}
++	println(items["a"].text)'
++		'fixed_array':  'items := map[string][2]Item{}
++	println(items["a"][0].text)'
++		'nested_map':   'items := map[string]map[string]Item{}
++	println(items["a"]["b"].text)'
++		'struct_field': 'outers := map[string]Outer{}
++	println(outers["a"].item.text)'
++		'option':       'items := ?map[string]Item(map[string]Item{})
++	if items != none {
++		println(items["a"].text)
++	}'
++		'sum_type':     'data := Data(map[string]Item{})
++	if data is map[string]Item {
++		println(data["a"].text)
++	}'
++		'interface':    'value := Value(map[string]Item{})
++	if value is map[string]Item {
++		println(value["a"].text)
++	}'
++	} {
++		a, tc := checked_entry_source('missing_key_${name}', declarations + 'fn main() {\n\t' +
++			body + '\n}\n')
++		assert mark_used(a, tc)['same'], name
++	}
++	plain, plain_tc := checked_entry_source('missing_key_of_no_map', declarations +
++		'fn main() {\n\titems := []Item{}\n\tprintln(items[0].text)\n}\n')
++	assert !mark_used(plain, plain_tc)['same']
++}
++
+ fn test_module_initializers_follow_reachable_modules_and_skip_cleanup_methods() {
+ 	a, tc := checked_entry_files('init_roots', {
+ 		'main.v': 'module main
+diff --git a/vlib/v/markused/markused.v b/vlib/v/markused/markused.v
+index 02ce19ac082781f74fba6256b43a1047165c4e09..bfc6c34670625435ed86817498939f8d8fb497d1 100644
+--- a/vlib/v/markused/markused.v
++++ b/vlib/v/markused/markused.v
+@@ -6955,6 +6955,7 @@ fn (c &CallCollector) collect_calls_with_locals_and_generics(node &flat.Node, cu
+ 				}
+ 				c.collect_index_operator_method(child_id, '[]', cur_module, imports, local_values, local_types, mut calls)
+ 				c.collect_index_overload_getter_method(child, cur_module, local_types, mut calls)
++				c.collect_missing_key_default_calls(child_id, child, cur_module, imports, mut calls)
+ 			}
+ 			.assign, .selector_assign, .index_assign {
+ 				if resolved := c.tc.resolved_call_name(child_id) {
+@@ -8438,6 +8439,7 @@ fn (c &CallCollector) collect_top_level_expr_calls(id flat.NodeId, cur_module st
+ 			}
+ 			.index {
+ 				c.collect_index_overload_getter_method(child, cur_module, local_types, mut calls)
++				c.collect_missing_key_default_calls(child_id, child, cur_module, imports, mut calls)
+ 			}
+ 			.infix {
+ 				if child.op == .plus {
+@@ -11677,6 +11679,30 @@ fn (c &CallCollector) collect_zero_struct_default_calls(typ types.Type, cur_modu
+ 	c.collect_struct_default_calls_for_type(type_name_source_id_13, cur_module, imports, mut calls)
+ }
+ 
++// collect_missing_key_default_calls collects the field defaults of the value that `items['a']`
++// gives for a missing key. The transformer builds that value only after markused.
++fn (c &CallCollector) collect_missing_key_default_calls(index_id flat.NodeId, index &flat.Node, cur_module string, imports map[string]string, mut calls []string) {
++	if index.children_count < 2 || index.value == 'range' {
++		return
++	}
++	mut base_type := types.unalias_type(types.unwrap_pointer(c.node_type(c.a.child(index, 0))))
++	// A name that a condition narrowed to a map can have its declared type here: an option, a sum
++	// type or an interface.
++	if base_type is types.OptionType {
++		base_type = types.unalias_type(types.unwrap_pointer(base_type.base_type))
++	}
++	if base_type !is types.Map && base_type !is types.SumType && base_type !is types.Interface {
++		return
++	}
++	value_type := if base_type is types.Map {
++		*base_type.value_type
++	} else {
++		c.node_type(index_id)
++	}
++	mut value_defaults := map[u64]bool{}
++	c.collect_value_struct_default_calls(value_type, cur_module, imports, mut value_defaults, mut calls)
++}
++
+ // zero_value_struct_type_name supports zero value struct type name handling for markused.
+ fn zero_value_struct_type_name(typ types.Type) u32 {
+ 	mut clean := typ
+@@ -12051,11 +12077,39 @@ fn value_struct_default_type_name(typ types.Type) u32 {
+ 	return value_type.source_type_id()
+ }
+ 
++// default_sum_variant returns the first variant of a sum type, which its values hold if nothing
++// else is given. For a fixed array it looks at the elements. Any other type is returned as it is.
++fn (c &CallCollector) default_sum_variant(typ types.Type) types.Type {
++	mut value_type := types.unalias_type(typ)
++	// A first variant can be a sum type, too. The bound ends a cycle.
++	for _ in 0 .. 8 {
++		for value_type is types.ArrayFixed {
++			value_type = types.unalias_type(value_type.elem_type)
++		}
++		if value_type !is types.SumType {
++			break
++		}
++		// The variants of `Maybe[int]` are stored for `Maybe`, with its type parameters.
++		sum_id := value_type.source_type_id()
++		base_id, args, is_generic := markused_generic_app_parts(sum_id)
++		declared_id := if is_generic { base_id } else { sum_id }
++		variants := c.tc.sum_types.type_ids(declared_id) or { break }
++		if variants.len == 0 {
++			break
++		}
++		params := c.tc.sum_generic_params[declared_id] or { []u32{} }
++		variant_id := types.subst_generic_text(variants[0], args, params)
++		value_type = types.unalias_type(c.tc.parse_canonical_type_cached(variant_id))
++	}
++	return value_type
++}
++
+ // collect_value_struct_default_calls collects field defaults for struct values.
+ // References, options, dynamic containers and function types have no implicit struct defaults.
+ fn (c &CallCollector) collect_value_struct_default_calls(typ types.Type, cur_module string, imports map[string]string, mut active_defaults map[u64]bool, mut calls []string) {
+-	info := c.value_struct_decl_info(typ, cur_module, imports) or { return }
+-	struct_name_id := value_struct_default_type_name(typ)
++	value_type := c.default_sum_variant(typ)
++	info := c.value_struct_decl_info(value_type, cur_module, imports) or { return }
++	struct_name_id := value_struct_default_type_name(value_type)
+ 	// A default can create more values of its own struct (`next []Node = []Node{len: 1}`),
+ 	// so expand each specialization once per collected body. `@` starts no symbol name.
+ 	expanded_marker := '@markused.struct_defaults:${int(info.node_id)}:${struct_name_id}'
+diff --git a/vlib/v/tests/options/or_block_field_defaults_test.v b/vlib/v/tests/options/or_block_field_defaults_test.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..9f53b3b5b95f10675bbb5f361db805365a195b10
+--- /dev/null
++++ b/vlib/v/tests/options/or_block_field_defaults_test.v
+@@ -0,0 +1,70 @@
++@[has_globals]
++module main
++
++// The number of calls of next_id.
++__global next_id_calls int
++
++struct Item {
++	id   int = next_id()
++	text string
++}
++
++fn next_id() int {
++	next_id_calls++
++	return next_id_calls
++}
++
++fn test_or_block_of_a_list_does_not_evaluate_field_defaults() {
++	items := [Item{
++		id:   1
++		text: 'a'
++	}]
++	found := items[0] or {
++		Item{
++			id:   2
++			text: 'b'
++		}
++	}
++	assert found.text == 'a'
++	missing := items[5] or {
++		Item{
++			id:   3
++			text: 'c'
++		}
++	}
++	assert missing.text == 'c'
++	assert next_id_calls == 0
++}
++
++fn test_reading_a_channel_does_not_evaluate_field_defaults() {
++	items := chan Item{cap: 2}
++	items <- Item{
++		id:   1
++		text: 'a'
++	}
++	items <- Item{
++		id:   2
++		text: 'b'
++	}
++	items.close()
++	if item := <-items {
++		assert item.text == 'a'
++	} else {
++		assert false
++	}
++	second := <-items or {
++		Item{
++			id:   3
++			text: 'c'
++		}
++	}
++	assert second.text == 'b'
++	closed := <-items or {
++		Item{
++			id:   4
++			text: 'd'
++		}
++	}
++	assert closed.text == 'd'
++	assert next_id_calls == 0
++}
+diff --git a/vlib/v/tests/skip_unused/defaults_of_built_values.run.out b/vlib/v/tests/skip_unused/defaults_of_built_values.run.out
+new file mode 100644
+index 0000000000000000000000000000000000000000..0379508280d2207a572c312b570324d68b69ebdf
+--- /dev/null
++++ b/vlib/v/tests/skip_unused/defaults_of_built_values.run.out
+@@ -0,0 +1,9 @@
++sum
++if 1
++one 10
++given
++given detail
++sent
++true
++true
++row 1
+diff --git a/vlib/v/tests/skip_unused/defaults_of_built_values.vv b/vlib/v/tests/skip_unused/defaults_of_built_values.vv
+new file mode 100644
+index 0000000000000000000000000000000000000000..33076ab427ac6c066e3cdba836e35abed3a59eed
+--- /dev/null
++++ b/vlib/v/tests/skip_unused/defaults_of_built_values.vv
+@@ -0,0 +1,151 @@
++module main
++
++struct Item {
++	text string = sum_default('sum')
++}
++
++struct Pair {
++	text string = branch_default('branch')
++}
++
++struct Detail {
++	text string = detail_default('detail')
++}
++
++struct Part {
++	text   string = shared_default('shared')
++	detail Detail
++}
++
++struct Message {
++	text string = channel_default('channel')
++}
++
++struct Reply {
++	text string = reply_default('reply')
++}
++
++struct Cell {
++	text string = cell_default('cell')
++}
++
++struct Row {
++	text string = row_default('row')
++}
++
++type Thing = Item | int
++
++type Answer = Reply | int
++
++type Entry = Cell | int
++
++struct Outer {
++	thing Thing
++}
++
++struct First {
++	part Part
++}
++
++struct Second {
++	part Part
++}
++
++type Either = First | Second
++
++fn sum_default(value string) string {
++	return value
++}
++
++fn branch_default(value string) string {
++	return value
++}
++
++fn shared_default(value string) string {
++	return value
++}
++
++fn detail_default(value string) string {
++	return value
++}
++
++fn channel_default(value string) string {
++	return value
++}
++
++fn reply_default(value string) string {
++	return value
++}
++
++fn cell_default(value string) string {
++	return value
++}
++
++fn row_default(value string) string {
++	return value
++}
++
++fn show(thing Thing) string {
++	if thing is Item {
++		return thing.text
++	}
++	return 'other'
++}
++
++fn main() {
++	outer := Outer{}
++	println(show(outer.thing))
++	flag := arguments().len > 0
++	pair, n := if flag {
++		Pair{
++			text: 'if'
++		}, 1
++	} else {
++		Pair{
++			text: 'else'
++		}, 2
++	}
++	println('${pair.text} ${n}')
++	other, m := match n {
++		1 {
++			Pair{
++				text: 'one'
++			}, 10
++		}
++		else {
++			Pair{
++				text: 'many'
++			}, 20
++		}
++	}
++	println('${other.text} ${m}')
++	either := Either(First{
++		part: Part{
++			text:   'given'
++			detail: Detail{
++				text: 'given detail'
++			}
++		}
++	})
++	println(either.part.text)
++	println(either.part.detail.text)
++	messages := chan Message{cap: 1}
++	messages <- Message{
++		text: 'sent'
++	}
++	if message := <-messages {
++		println(message.text)
++	}
++	answers := chan Answer{cap: 1}
++	answers <- Answer(5)
++	answer := <-answers or { Answer(6) }
++	println(answer is int)
++	entries := [Entry(7)]
++	entry := entries[0] or { Entry(8) }
++	println(entry is int)
++	rows := [[Row{
++		text: 'row 1'
++	}]!]
++	row := rows[0] or { return }
++	println(row[0].text)
++}
+diff --git a/vlib/v/tests/skip_unused/missing_map_key_default.run.out b/vlib/v/tests/skip_unused/missing_map_key_default.run.out
+new file mode 100644
+index 0000000000000000000000000000000000000000..8d5e319c1e7e4b18a7b509c24220e785a30c433d
+--- /dev/null
++++ b/vlib/v/tests/skip_unused/missing_map_key_default.run.out
+@@ -0,0 +1,5 @@
++text
++first
++text
++option
++sum type
+diff --git a/vlib/v/tests/skip_unused/missing_map_key_default.vv b/vlib/v/tests/skip_unused/missing_map_key_default.vv
+new file mode 100644
+index 0000000000000000000000000000000000000000..c59a1325327df4435aa90c712b3f86b651f25487
+--- /dev/null
++++ b/vlib/v/tests/skip_unused/missing_map_key_default.vv
+@@ -0,0 +1,58 @@
++module main
++
++const words = ['first', 'last']
++
++struct Config {
++	text string = same('text')
++	word string = words.first()
++}
++
++struct Outer {
++	config Config
++}
++
++struct OptionItem {
++	text string = optional('option')
++}
++
++struct VariantItem {
++	text string = varied('sum type')
++}
++
++type Data = map[string]VariantItem | int
++
++fn same(value string) string {
++	return value
++}
++
++fn optional(value string) string {
++	return value
++}
++
++fn varied(value string) string {
++	return value
++}
++
++fn read_option(items ?map[string]OptionItem) string {
++	if items != none {
++		return items['x'].text
++	}
++	return 'none'
++}
++
++fn read_data(data Data) string {
++	if data is map[string]VariantItem {
++		return data['x'].text
++	}
++	return 'int'
++}
++
++fn main() {
++	by_name := map[string]Config{}
++	println(by_name['x'].text)
++	println(by_name['x'].word)
++	outers := map[string][2]Outer{}
++	println(outers['x'][1].config.text)
++	println(read_option(map[string]OptionItem{}))
++	println(read_data(Data(map[string]VariantItem{})))
++}
+diff --git a/vlib/v/transform/fn.v b/vlib/v/transform/fn.v
+index 7c728e6cccb5b4268a9e8d88ec749cfc7de8adde..64c2e4a4df16108c004f751e46019cfff4e77fcc 100644
+--- a/vlib/v/transform/fn.v
++++ b/vlib/v/transform/fn.v
+@@ -5232,7 +5232,31 @@ fn (mut t Transformer) append_missing_params_struct_args(mut args []NodeId, para
+ // so without this the default-initializer functions (e.g. `default_c_level()` for
+ // `compression_level int = default_c_level()`) stay unmarked and undefined at link.
+ fn (mut t Transformer) mark_params_struct_default_calls(struct_type_id u32) {
+-	info := t.lookup_struct_info(struct_type_id) or { return }
++	mut visited := map[u32]bool{}
++	t.mark_value_default_calls(struct_type_id, mut visited)
++}
++
++// mark_value_default_calls marks the functions that the default value of a type calls. A field
++// without a default of its own can hold a struct that has some.
++fn (mut t Transformer) mark_value_default_calls(type_id u32, mut visited map[u32]bool) {
++	normalized_id := t.normalize_type_alias(type_id)
++	shape := source_type_shape(normalized_id)
++	if normalized_id == 0 || shape.has(.pointer) || shape.has(.option_type)
++		|| shape.has(.result_type) || shape.has(.map_type) || shape.has(.array_type) {
++		return
++	}
++	if t.is_fixed_array_type(normalized_id) {
++		t.mark_value_default_calls(fixed_array_elem_type(normalized_id), mut visited)
++		return
++	}
++	if normalized_id in visited { return }
++	visited[normalized_id] = true
++	if t.is_sum_type_name(normalized_id) {
++		_, variants := t.concrete_sum_name_and_variants(normalized_id)
++		if variants.len > 0 { t.mark_value_default_calls(variants[0], mut visited) }
++		return
++	}
++	info := t.lookup_struct_info(normalized_id) or { return }
+ 	// The field defaults live in the struct's declaring module, so qualify the
+ 	// discovered calls against that module (not the module currently being
+ 	// transformed) or the marked name won't match the emitted symbol.
+@@ -5245,9 +5269,21 @@ fn (mut t Transformer) mark_params_struct_default_calls(struct_type_id u32) {
+ 		t.cur_file = old_file
+ 	}
+ 	for field in info.fields {
+-		if field.default_expr < 0 { continue }
+-		for call_name in t.generated_fn_body_call_names(field.default_expr) {
+-			t.mark_fn_used_name(call_name)
++		if field.default_expr < 0 {
++			field_type := t.lookup_struct_field_type(normalized_id, field.name) or { field.typ }
++			t.mark_value_default_calls(field_type, mut visited)
++			continue
++		}
++		default_node := t.node_value(field.default_expr)
++		// Most defaults are literals, which call nothing.
++		if default_node.children_count > 0 || default_node.kind == .ident {
++			for call_name in t.generated_fn_body_call_names(field.default_expr) {
++				t.mark_fn_used_name(call_name)
++			}
++		}
++		if default_node.kind == .struct_init {
++			// The literal can leave out fields, too.
++			t.mark_value_default_calls(default_node.source_value_id(), mut visited)
+ 		}
+ 	}
+ }
+diff --git a/vlib/v/transform/if.v b/vlib/v/transform/if.v
+index 6c3ca371d7f5041240daf3ef9bb5da653ce7c94e..09989fddf864785e3253c97f7d532aa836561e10 100644
+--- a/vlib/v/transform/if.v
++++ b/vlib/v/transform/if.v
+@@ -483,7 +483,7 @@ fn (mut t Transformer) expand_channel_receive_if_guard(node Node, lhs_name strin
+ 	channel_expr := t.transform_expr(info.channel_id)
+ 	mut prelude := []NodeId{}
+ 	t.drain_pending(mut prelude)
+-	prelude << t.make_decl_assign_typed(val_name, t.zero_value_for_type(info.value_type), info.value_type)
++	prelude << t.make_staging_value_decl(val_name, info.value_type)
+ 	mut channel_source := channel_expr
+ 	if info.needs_deref {
+ 		channel_source = t.make_prefix(.mul, channel_source)
+diff --git a/vlib/v/transform/or.v b/vlib/v/transform/or.v
+index 0d89c428b0d520d7a7fb9ff7741f84db13835962..4e2478a4054f50841287dd6def976460e30476f6 100644
+--- a/vlib/v/transform/or.v
++++ b/vlib/v/transform/or.v
+@@ -390,8 +390,7 @@ fn (mut t Transformer) transform_channel_receive_or_expr(id NodeId, node Node) N
+ 	channel_expr := t.transform_expr(info.channel_id)
+ 	mut prelude := []NodeId{}
+ 	t.drain_pending(mut prelude)
+-	prelude << t.make_decl_assign_typed(val_name, t.zero_value_for_type(info.value_type),
+-		info.value_type)
++	prelude << t.make_staging_value_decl(val_name, info.value_type)
+ 	channel_name := t.new_temp('chan_src')
+ 	mut channel_source := channel_expr
+ 	if info.needs_deref {
+@@ -538,7 +537,7 @@ fn (mut t Transformer) transform_array_index_or_expr(id NodeId, node Node) NodeI
+ 			t.make_ident(index_name), t.array_index_len_expr(info, base_expr)))
+ 		prelude << t.make_if(neg_cond, t.make_block([wrap_assign]), t.make_empty())
+ 	}
+-	prelude << t.make_decl_assign_typed(val_name, t.zero_value_for_type(result_type), result_type)
++	prelude << t.make_staging_value_decl(val_name, result_type)
+ 
+ 	lower_ok := t.make_infix(.ge, t.make_ident(index_name), t.make_int_literal(0))
+ 	upper_ok := t.make_infix(.lt, t.make_ident(index_name), t.array_index_len_expr(info, base_expr))
+diff --git a/vlib/v/transform/transform.v b/vlib/v/transform/transform.v
+index f2536fff8d4d71e8fe44d39617ccbd64452ee718..fa722bb1daba44aa1b825622bdae138e422635e8 100644
+--- a/vlib/v/transform/transform.v
++++ b/vlib/v/transform/transform.v
+@@ -21820,7 +21820,7 @@ fn (mut t Transformer) expand_multi_return_if_decl(rhs_id NodeId, rhs Node, lhs_
+ 		}
+ 		typ := if i < value_types.len { value_types[i] } else { flat.source_type_int }
+ 		target_name := t.new_temp('if_result')
+-		result << t.make_decl_assign_typed(target_name, t.zero_value_for_type(typ), typ)
++		result << t.make_staging_value_decl(target_name, typ)
+ 		target_lhs_ids << t.make_ident(target_name)
+ 	}
+ 	result << t.expand_multi_return_if_assign(rhs_id, rhs, target_lhs_ids) or { return none }
+@@ -21871,7 +21871,7 @@ fn (mut t Transformer) expand_multi_return_match_decl(rhs_id NodeId, rhs Node, l
+ 			flat.source_type_int
+ 		}
+ 		target_name := t.new_temp('match_result')
+-		result << t.make_decl_assign_typed(target_name, t.zero_value_for_type(typ), typ)
++		result << t.make_staging_value_decl(target_name, typ)
+ 		target_lhs_ids << t.make_ident(target_name)
+ 	}
+ 	result << t.expand_multi_return_match_assign(rhs_id, rhs, target_lhs_ids) or { return none }
+@@ -27222,7 +27222,12 @@ fn (mut t Transformer) lower_sum_shared_field_selector(base NodeId, sum_type_id
+ fn (mut t Transformer) build_sum_shared_field_chain(base NodeId, sum_type_id u32, resolved_sum_id u32, variants_ids []u32, field string, field_type_id u32, idx int) NodeId {
+ 	sum_type_shape_2 := source_type_shape(sum_type_id)
+ 
+-	if idx >= variants_ids.len { return t.zero_value_for_type(field_type_id) }
++	if idx >= variants_ids.len {
++		// No variant fits. C generation writes the field defaults of this value, so the
++		// functions that they call are needed.
++		t.mark_params_struct_default_calls(field_type_id)
++		return t.zero_value_for_type(field_type_id)
++	}
+ 	variant_id := variants_ids[idx]
+ 
+ 	tag := t.make_sum_tag_selector(base, if sum_type_shape_2.has(.pointer) {

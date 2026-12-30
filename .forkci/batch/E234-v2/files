@@ -1,0 +1,2 @@
+vlib/v/tests/loops/for_in_fixed_array_of_map_test.v
+vlib/v/transform/for.v

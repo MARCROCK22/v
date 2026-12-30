@@ -1,0 +1,1 @@
+"$V" $F run . > o.txt 2>&1; if grep -q "main.v:.*error:" o.txt; then echo refused; else echo accepted; head -5 o.txt; fi

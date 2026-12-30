@@ -1,0 +1,125 @@
+diff --git a/vlib/v/tests/generics/generic_call_element_call_test.v b/vlib/v/tests/generics/generic_call_element_call_test.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..5fd317c0b2d8adc6df44a30bb9f21b8602ec781e
+--- /dev/null
++++ b/vlib/v/tests/generics/generic_call_element_call_test.v
+@@ -0,0 +1,63 @@
++struct Holder {
++	list []fn (string) string
++}
++
++fn same[T](x T) T {
++	return x
++}
++
++fn listed[T](x T) []T {
++	return [x]
++}
++
++fn maybe[T](x T) ?T {
++	return x
++}
++
++fn up(s string) string {
++	return s.to_upper()
++}
++
++fn first_of_option(list []fn (string) string, text string) ?string {
++	return maybe(list)?[0](text)
++}
++
++fn (h Holder) all() []fn (string) string {
++	return h.list
++}
++
++fn (h Holder) copy() Holder {
++	return h
++}
++
++fn (h Holder) same[T](x T) T {
++	return x
++}
++
++fn test_call_of_an_element_of_the_result_of_a_generic_call() {
++	list := [up]
++	assert same(list)[0]('x') == 'X'
++	assert listed(up)[0]('y') == 'Y'
++}
++
++fn test_call_of_an_element_deeper_in_the_result_of_a_generic_call() {
++	list := [up]
++	assert same([list])[0][0]('a') == 'A'
++	assert same(list)[0..1][0]('b') == 'B'
++	assert (same(list))[0]('c') == 'C'
++	assert same(Holder{ list: list }).list[0]('d') == 'D'
++	assert first_of_option(list, 'e') or { 'none' } == 'E'
++	assert (maybe(list) or { []fn (string) string{} })[0]('f') == 'F'
++}
++
++fn test_type_arguments_of_a_method_of_the_result_of_a_call() {
++	h := Holder{}
++	assert h.copy().same[int](3) == 3
++}
++
++fn test_call_of_an_element_of_the_result_of_another_call() {
++	h := Holder{
++		list: [up]
++	}
++	assert h.all()[0]('z') == 'Z'
++}
+diff --git a/vlib/v/types/checker_tail.v b/vlib/v/types/checker_tail.v
+index fafbec7a3b4e733df8ceae9f0895e8ab8700207e..5928102ed52058089938789b38a5a41290d21c90 100644
+--- a/vlib/v/types/checker_tail.v
++++ b/vlib/v/types/checker_tail.v
+@@ -5120,6 +5120,41 @@ fn (mut tc TypeChecker) call_callee_indexes_container(callee &flat.Node) bool {
+ 		|| base_type is Array || base_type is ArrayFixed || base_type is Map
+ }
+ 
++// check_call_in_indexed_callee checks the call that the callee `x[i]` of another call starts
++// with, for example `same(list)` in `same(list)[0]('x')`. The type of a generic call is open until
++// the call is checked, and only its type tells an index from generic type arguments.
++fn (mut tc TypeChecker) check_call_in_indexed_callee(callee &flat.Node) {
++	mut id := flat.empty_node
++	mut node := callee
++	mut or_id := flat.empty_node
++	for node.kind in [.index, .selector, .paren, .or_expr] && node.children_count > 0 {
++		if node.kind == .or_expr && int(or_id) < 0 {
++			or_id = id
++		}
++		id = tc.a.child(node, 0)
++		node = tc.a.node(id)
++	}
++	if node.kind != .call {
++		return
++	}
++	base_id := tc.a.child(callee, 0)
++	if unalias_type(tc.resolve_type(base_id)) is Map {
++		// check_call checks the whole callee, for the diagnostics of a missing key.
++		return
++	}
++	if int(or_id) >= 0 {
++		// `maybe(list)?[0]('x')`, or an `or` block.
++		tc.check_node(or_id)
++		return
++	}
++	tc.check_node(id)
++	base := tc.a.node(base_id)
++	if base.kind == .selector && tc.a.child(base, 0) == id {
++		// `h.get().same[int](1)`: the call can be the receiver, which is checked later.
++		tc.receiver_checked_by_resolve[int(id)] = true
++	}
++}
++
+ fn (tc &TypeChecker) pointer_argument_compatible(name string, arg_id flat.NodeId, expected &Type, actual &Type) bool {
+ 	if voidptr_arg_compatible(expected, actual) {
+ 		return true
+@@ -5399,6 +5434,9 @@ fn (mut tc TypeChecker) check_call(id flat.NodeId, node flat.Node) {
+ 		if callee.kind == .call {
+ 			tc.check_node(callee_id)
+ 		}
++		if callee.kind == .index && callee.children_count > 1 {
++			tc.check_call_in_indexed_callee(callee)
++		}
+ 		if callee.kind == .index && callee.children_count > 1
+ 			&& !tc.call_callee_indexes_container(callee) {
+ 			mut has_unbound_generic_type_arg := false

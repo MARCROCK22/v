@@ -1,0 +1,2 @@
+vlib/v/tests/generics/generic_call_element_call_test.v
+vlib/v/types/checker_tail.v

@@ -1,0 +1,9 @@
+vlib/v/markused/decl_cache_and_const_roots_test.v
+vlib/v/markused/markused.v
+vlib/v/tests/options/or_block_field_defaults_test.v
+vlib/v/tests/skip_unused/defaults_of_built_values.run.out
+vlib/v/tests/skip_unused/defaults_of_built_values.vv
+vlib/v/transform/fn.v
+vlib/v/transform/if.v
+vlib/v/transform/or.v
+vlib/v/transform/transform.v

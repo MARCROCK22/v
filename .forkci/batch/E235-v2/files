@@ -1,0 +1,5 @@
+vlib/v/tests/fns/fn_field_omitted_params_struct_test.v
+vlib/v/tests/fns/fn_field_params_struct_of_module/main_test.v
+vlib/v/tests/fns/fn_field_params_struct_of_module/shop/shop.v
+vlib/v/tests/fns/fn_field_params_struct_of_module/v.mod
+vlib/v/transform/fn.v

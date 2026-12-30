@@ -1,0 +1,1 @@
+"$V" $F run . > o.txt 2>&1; if grep -q "block required when indexing a map with sum type value" o.txt; then echo refused; else head -5 o.txt; fi
