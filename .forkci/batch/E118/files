@@ -1,0 +1,5 @@
+vlib/v/compiler_tests/review_checker_regressions_test.v
+vlib/v/tests/consts/function_constant_with_mut_param/function_constant_with_mut_param_test.v
+vlib/v/tests/consts/function_constant_with_mut_param/pushers/pushers.v
+vlib/v/tests/consts/function_constant_with_mut_param/v.mod
+vlib/v/types/checker_tail.v

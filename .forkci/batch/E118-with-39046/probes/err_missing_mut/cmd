@@ -1,0 +1,1 @@
+"$V" $F run . 2>&1 | grep -cF 'error: function `inc` parameter 1 is `mut`, so use `mut a` instead'

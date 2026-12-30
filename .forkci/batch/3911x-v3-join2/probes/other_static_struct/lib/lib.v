@@ -1,0 +1,14 @@
+module lib
+
+pub struct Own {
+pub:
+	n int
+}
+
+pub fn Own.new() Own {
+	return Own{4}
+}
+
+pub fn f() int {
+	return Own.new().n
+}

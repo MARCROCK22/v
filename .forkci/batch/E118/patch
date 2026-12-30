@@ -1,0 +1,148 @@
+diff --git a/vlib/v/compiler_tests/review_checker_regressions_test.v b/vlib/v/compiler_tests/review_checker_regressions_test.v
+index 3ae2ff1522b728192a6170f80f4e4ef0b573e8ec..3d8ee217022777201bddef80df932e3f255c934c 100644
+--- a/vlib/v/compiler_tests/review_checker_regressions_test.v
++++ b/vlib/v/compiler_tests/review_checker_regressions_test.v
+@@ -387,6 +387,17 @@ fn main() {
+ 	take(state)
+ }
+ ', 'function `take` parameter `state` is `shared`, so use `shared state` instead'},
++		ReviewFixture{'bad_constant_callee_missing_mut', 'const push = push_value
++
++fn push_value(mut values []int) {
++	values << 1
++}
++
++fn main() {
++	mut values := []int{}
++	push(values)
++}
++', 'function `push` parameter 1 is `mut`, so use `mut values` instead'},
+ 		ReviewFixture{'bad_shared_parameter_forwarded_unlocked', 'struct State {
+ 	value int
+ }
+diff --git a/vlib/v/tests/consts/function_constant_with_mut_param/function_constant_with_mut_param_test.v b/vlib/v/tests/consts/function_constant_with_mut_param/function_constant_with_mut_param_test.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..2ff2a7d758a25b6a5b65608a8c6705c4d3c2d4f6
+--- /dev/null
++++ b/vlib/v/tests/consts/function_constant_with_mut_param/function_constant_with_mut_param_test.v
+@@ -0,0 +1,23 @@
++import pushers
++
++const append = append_value
++
++fn append_value(mut values []int, value int) {
++	values << value * 10
++}
++
++fn test_module_calls_its_constants_with_mut_arguments() {
++	assert pushers.collect() == '[1, 2] 1 4'
++}
++
++fn test_main_calls_constants_with_mut_arguments() {
++	mut values := [1]
++	append(mut values, 2)
++	pushers.push(mut values, 3)
++	assert values == [1, 20, 3]
++	mut c := pushers.Counter{
++		n: 4
++	}
++	pushers.double(mut c)
++	assert c.n == 8
++}
+diff --git a/vlib/v/tests/consts/function_constant_with_mut_param/pushers/pushers.v b/vlib/v/tests/consts/function_constant_with_mut_param/pushers/pushers.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..6cad9d9464d91aa23827a1977c5752231731a9de
+--- /dev/null
++++ b/vlib/v/tests/consts/function_constant_with_mut_param/pushers/pushers.v
+@@ -0,0 +1,32 @@
++module pushers
++
++pub struct Counter {
++pub mut:
++	n int
++}
++
++pub const push = push_value
++pub const double = fn (mut c Counter) {
++	c.n *= 2
++}
++const count = count_up
++
++fn push_value(mut values []int, value int) {
++	values << value
++}
++
++fn count_up(mut c Counter) int {
++	c.n++
++	return c.n
++}
++
++// collect calls the constants by their names.
++pub fn collect() string {
++	mut values := [1]
++	push(mut values, 2)
++	mut c := Counter{}
++	first := count(mut c)
++	count(mut c)
++	double(mut c)
++	return '${values} ${first} ${c.n}'
++}
+diff --git a/vlib/v/tests/consts/function_constant_with_mut_param/v.mod b/vlib/v/tests/consts/function_constant_with_mut_param/v.mod
+new file mode 100644
+index 0000000000000000000000000000000000000000..37690677fadb07fb0c5dcc5bbb073d583fa0eeff
+--- /dev/null
++++ b/vlib/v/tests/consts/function_constant_with_mut_param/v.mod
+@@ -0,0 +1,3 @@
++Module {
++	name: 'function_constant_with_mut_param'
++}
+diff --git a/vlib/v/types/checker_tail.v b/vlib/v/types/checker_tail.v
+index fafbec7a3b4e733df8ceae9f0895e8ab8700207e..1f33fa03c37fc7309fb3fb19f7a9f4a1594ef41e 100644
+--- a/vlib/v/types/checker_tail.v
++++ b/vlib/v/types/checker_tail.v
+@@ -13997,6 +13997,9 @@ fn (tc &TypeChecker) call_value_param_is_mut(call &flat.Node, param_idx int, cal
+ 	callee_id := tc.a.child(call, 0)
+ 	raw := tc.a.node(callee_id)
+ 	if raw.kind == .selector {
++		if fn_type := tc.module_callee_fn_type(raw) {
++			return fn_param_is_mut(fn_type, param_idx)
++		}
+ 		return tc.selector_fn_value_param_is_mut(raw, param_idx)
+ 	}
+ 	callee := tc.unwrap_callee(callee_id)
+@@ -14005,6 +14008,9 @@ fn (tc &TypeChecker) call_value_param_is_mut(call &flat.Node, param_idx int, cal
+ 			return tc.literal_param_is_mut(callee, param_idx) or { false }
+ 		}
+ 		.ident {
++			if fn_type := tc.module_callee_fn_type(callee) {
++				return fn_param_is_mut(fn_type, param_idx)
++			}
+ 			return tc.local_fn_param_is_mut(callee, param_idx, call_id)
+ 		}
+ 		.index {
+@@ -14034,6 +14040,25 @@ fn (tc &TypeChecker) call_value_param_is_mut(call &flat.Node, param_idx int, cal
+ 	return false
+ }
+ 
++// module_callee_fn_type returns the type of the function that `callee` names through a constant,
++// or through a global of another module.
++fn (tc &TypeChecker) module_callee_fn_type(callee &flat.Node) ?FnType {
++	if callee.kind == .ident {
++		if tc.ident_resolves_to_value(callee.value) {
++			return none
++		}
++		return fn_type_from_type(tc.const_type_for_name(callee.value) or { return none })
++	}
++	base := tc.first_child_node(callee) or { return none }
++	if base.kind != .ident || tc.ident_resolves_to_value(base.value) {
++		return none
++	}
++	if typ := tc.global_type_for_selector(*callee) {
++		return fn_type_from_type(typ)
++	}
++	return fn_type_from_type(tc.const_type_for_selector(*callee) or { return none })
++}
++
+ fn (tc &TypeChecker) local_fn_value_param_is_mut(name string, param_idx int, call_id flat.NodeId) bool {
+ 	rhs_id := tc.local_decl_rhs_before(name, call_id) or { return false }
+ 	rhs := tc.unwrap_callee(rhs_id)
