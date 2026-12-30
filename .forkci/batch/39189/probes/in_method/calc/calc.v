@@ -1,0 +1,7 @@
+module calc
+
+pub const inc = add_thousand
+
+fn add_thousand(n int) int {
+	return n + 1000
+}

@@ -1,0 +1,164 @@
+diff --git a/vlib/v/gen/c/fn.v b/vlib/v/gen/c/fn.v
+index 2a750a98c84d4b10ac42a2f279b9dbc3f5193b55..f0d6a36db65da09f003752eb2ae245038c44b56d 100644
+--- a/vlib/v/gen/c/fn.v
++++ b/vlib/v/gen/c/fn.v
+@@ -5191,8 +5191,15 @@ fn (g &FlatGen) spawn_selector_fn_value_type(callee_id flat.NodeId, fn_node flat
+ 	if fn_node.kind != .selector || fn_node.children_count == 0 {
+ 		return none
+ 	}
+-	declared := g.selector_declared_type(callee_id) or { return none }
+-	return fn_type_from(declared)
++	if declared := g.selector_declared_type(callee_id) {
++		return fn_type_from(declared)
++	}
++	// `module.name` can also be a constant that holds a function.
++	const_name := g.const_ref_name_from_node(&fn_node)
++	if const_name.len == 0 {
++		return none
++	}
++	return fn_type_from(g.const_fn_call_type(fn_node, const_name, callee_id))
+ }
+ 
+ // detached_spawn_aggregate_cleanup keeps recursive helpers separate from ordinary drops.
+diff --git a/vlib/v/tests/concurrency/spawn_module_function_constant/calc/calc.v b/vlib/v/tests/concurrency/spawn_module_function_constant/calc/calc.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..801a5ac2ca91e7f2e93218184a0c899ba9a03b6d
+--- /dev/null
++++ b/vlib/v/tests/concurrency/spawn_module_function_constant/calc/calc.v
+@@ -0,0 +1,31 @@
++module calc
++
++import tools
++
++// These constants hold functions.
++pub const inc = add_thousand
++pub const seven = get_seven
++pub const describe = describe_number
++pub const send = send_to
++pub const plus = tools.add_hundred
++
++fn add_thousand(n int) int {
++	return n + 1000
++}
++
++fn get_seven() int {
++	return 7
++}
++
++fn describe_number(n int, unit string) string {
++	return '${n} ${unit}'
++}
++
++fn send_to(c chan int, n int) {
++	c <- n
++}
++
++// add_ten is a function, not a constant.
++pub fn add_ten(n int) int {
++	return n + 10
++}
+diff --git a/vlib/v/tests/concurrency/spawn_module_function_constant/spawn_module_function_constant_test.v b/vlib/v/tests/concurrency/spawn_module_function_constant/spawn_module_function_constant_test.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..631b3bc6929e186ad69246b87780ddcfc4fb0001
+--- /dev/null
++++ b/vlib/v/tests/concurrency/spawn_module_function_constant/spawn_module_function_constant_test.v
+@@ -0,0 +1,72 @@
++import calc
++import tools as helper
++
++struct Box {
++	inc fn (int) int = add_three
++}
++
++fn add_three(n int) int {
++	return n + 3
++}
++
++fn (b Box) add_four(n int) int {
++	return b.inc(n) + 1
++}
++
++fn inc(n int) int {
++	return n + 1
++}
++
++fn run[T](value T) string {
++	t := spawn calc.inc(1)
++	return '${value} ${t.wait()}'
++}
++
++fn test_constant_of_a_module() {
++	t := spawn calc.inc(1)
++	assert t.wait() == 1001
++	assert inc(1) == 2
++}
++
++fn test_other_signatures() {
++	a := spawn calc.seven()
++	b := spawn calc.describe(2, 'm')
++	assert a.wait() == 7
++	assert b.wait() == '2 m'
++	c := chan int{cap: 1}
++	d := spawn calc.send(c, 4)
++	d.wait()
++	assert <-c == 4
++}
++
++fn test_function_of_another_module() {
++	t := spawn calc.plus(1)
++	assert t.wait() == 101
++}
++
++fn test_import_with_another_name() {
++	t := spawn helper.double(21)
++	assert t.wait() == 42
++}
++
++fn test_array_of_threads() {
++	mut threads := []thread int{}
++	for i in 0 .. 3 {
++		threads << spawn calc.inc(i)
++	}
++	assert threads.wait() == [1000, 1001, 1002]
++}
++
++fn test_in_a_generic_function() {
++	assert run('x') == 'x 1001'
++}
++
++fn test_functions_fields_and_methods() {
++	box := Box{}
++	a := spawn calc.add_ten(1)
++	b := spawn box.inc(1)
++	c := spawn box.add_four(1)
++	assert a.wait() == 11
++	assert b.wait() == 4
++	assert c.wait() == 5
++}
+diff --git a/vlib/v/tests/concurrency/spawn_module_function_constant/tools/tools.v b/vlib/v/tests/concurrency/spawn_module_function_constant/tools/tools.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..675a2eaabd7daea47e2127e93926b07224835c40
+--- /dev/null
++++ b/vlib/v/tests/concurrency/spawn_module_function_constant/tools/tools.v
+@@ -0,0 +1,12 @@
++module tools
++
++pub const double = twice
++
++fn twice(n int) int {
++	return n * 2
++}
++
++// add_hundred is the function in `calc.plus`.
++pub fn add_hundred(n int) int {
++	return n + 100
++}
+diff --git a/vlib/v/tests/concurrency/spawn_module_function_constant/v.mod b/vlib/v/tests/concurrency/spawn_module_function_constant/v.mod
+new file mode 100644
+index 0000000000000000000000000000000000000000..b4e105cfe8cca1b7cbbba2994b928adb30646690
+--- /dev/null
++++ b/vlib/v/tests/concurrency/spawn_module_function_constant/v.mod
+@@ -0,0 +1,3 @@
++Module {
++	name: 'spawn_module_function_constant'
++}

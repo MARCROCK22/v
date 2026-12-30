@@ -1,0 +1,92 @@
+diff --git a/vlib/v/tests/main_type_named_like_module_type_in_generics/main_test.v b/vlib/v/tests/main_type_named_like_module_type_in_generics/main_test.v
+index 3de7832abfb3138d27650a5438ef7fd1a8913d34..12887e34dc683a9628ede45254674d2112fcb950 100644
+--- a/vlib/v/tests/main_type_named_like_module_type_in_generics/main_test.v
++++ b/vlib/v/tests/main_type_named_like_module_type_in_generics/main_test.v
+@@ -21,6 +21,20 @@ fn test_generic_interface_result_keeps_main_type_identity() {
+ 	assert namelib.sample[Json](JGen{}).x == 7
+ }
+ 
++fn (a Json) + (b Json) Json {
++	return Json{a.x + b.x}
++}
++
++fn (a Json) - (b Json) Json {
++	return Json{a.x - b.x}
++}
++
++fn test_generic_operator_result_keeps_main_type_identity() {
++	assert namelib.step(Json{1}, Json{2}).x == 4
++	assert namelib.gap(Json{1}, Json{2}).x == 2
++	assert namelib.sums(Json{1}, Json{2}).map(it.x) == [3, 1]
++}
++
+ fn test_generic_array_element_keeps_main_type_identity() {
+ 	c := namelib.Config[Json]{
+ 		list: [Json{3}]
+diff --git a/vlib/v/tests/main_type_named_like_module_type_in_generics/namelib/namelib.v b/vlib/v/tests/main_type_named_like_module_type_in_generics/namelib/namelib.v
+index 4b5c862d2b5c873c204015ba4a2aebd86dbd6b04..2ce18c0596457f6ac18f8b7b7395e8563f85db17 100644
+--- a/vlib/v/tests/main_type_named_like_module_type_in_generics/namelib/namelib.v
++++ b/vlib/v/tests/main_type_named_like_module_type_in_generics/namelib/namelib.v
+@@ -22,6 +22,22 @@ pub fn sample[T](g Gen[T]) T {
+ 	return g.draw() or { panic(err) }
+ }
+ 
++pub fn step[T](a T, b T) T {
++	mut c := a + b
++	c += b
++	return c - a
++}
++
++pub fn gap[T](a T, b T) T {
++	return (a + b) - a
++}
++
++pub fn sums[T](a T, b T) []T {
++	mut list := [a + b]
++	list << a
++	return list
++}
++
+ pub fn (c Config[T]) index() T {
+ 	return c.list[0]
+ }
+diff --git a/vlib/v/transform/expr.v b/vlib/v/transform/expr.v
+index b9f412a8457b4dca912e5fd3793c5d3eac4fb07b..e28417d9e5a3c9e4412b971d135bef845a6784f5 100644
+--- a/vlib/v/transform/expr.v
++++ b/vlib/v/transform/expr.v
+@@ -1816,10 +1816,12 @@ fn (t &Transformer) has_struct_operator_fn(struct_type_id u32, op_name string) b
+ // struct_operator_return_type supports struct operator return type handling for Transformer.
+ fn (t &Transformer) struct_operator_return_type(fn_name string) u32 {
+ 	if ret_id := t.fn_ret_types.type_id(fn_name) {
+-		return t.normalize_type_alias(ret_id)
++		return t.normalize_type_alias(t.program_operator_result(fn_name, ret_id))
+ 	}
+ 	if !isnil(t.tc) {
+-		if ret := t.tc.fn_ret_types[fn_name] { return t.normalize_type_alias(ret.source_type_id()) }
++		if ret := t.tc.fn_ret_types[fn_name] {
++			return t.normalize_type_alias(t.program_operator_result(fn_name, ret.source_type_id()))
++		}
+ 	}
+ 	if fn_name.contains('.') {
+ 		receiver := fn_name.all_before_last('.')
+@@ -1833,6 +1835,20 @@ fn (t &Transformer) struct_operator_return_type(fn_name string) u32 {
+ 	return 0
+ }
+ 
++// program_operator_result keeps the result `ret_id` of an operator of the program (`Point.+`) a
++// type of the program. It is spelled without a module, so in a generic function of a module it
++// would be read as the type of that module with the same name.
++fn (t &Transformer) program_operator_result(fn_name string, ret_id u32) u32 {
++	if fn_name.index_u8(`.`) != fn_name.last_index_u8(`.`) { return ret_id }
++	if !isnil(t.tc) && !is_dotted_type(ret_id) {
++		// A locked alias would not be resolved any more.
++		if target := t.tc.type_aliases.type_id(ret_id) {
++			return t.program_operator_result(fn_name, target)
++		}
++	}
++	return t.lock_colliding_main_generic_type_text(ret_id, t.cur_module)
++}
++
+ // infix_struct_operator_result_type
+ // supports helper handling in transform.
+ fn (t &Transformer) infix_struct_operator_result_type(node Node, lhs_type_in_id u32) u32 {

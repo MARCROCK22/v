@@ -1,0 +1,17 @@
+@[params]
+struct Options {
+	text string = 'options'
+}
+
+struct Handler {
+	run fn (Options) string = show
+}
+
+fn show(o Options) string {
+	return o.text
+}
+
+fn main() {
+	f := show
+	println(f())
+}

@@ -1,0 +1,5 @@
+vlib/v/gen/c/fn.v
+vlib/v/tests/concurrency/spawn_module_function_constant/calc/calc.v
+vlib/v/tests/concurrency/spawn_module_function_constant/spawn_module_function_constant_test.v
+vlib/v/tests/concurrency/spawn_module_function_constant/tools/tools.v
+vlib/v/tests/concurrency/spawn_module_function_constant/v.mod

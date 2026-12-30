@@ -1,0 +1,1 @@
+"$V" $F -o prog . > log 2>&1 && echo compiles || echo error; grep -F error: log >&2
