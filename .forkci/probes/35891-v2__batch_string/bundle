@@ -1,0 +1,1670 @@
+@@@ clash/v.mod
+Module { name: 'repro' }
+@@@ clash/a/shape/shape.v
+@[has_globals]
+module shape
+
+pub const sides = [3, 4]
+pub const size = 5
+pub const name = 'shp'
+pub const origin = Point{x: 7, y: 8}
+pub const table = {'a': 1, 'b': 2}
+
+pub struct Point {
+pub mut:
+	x int
+	y int
+}
+pub fn (p Point) sum() int { return p.x + p.y }
+pub fn Point.new(x int) Point { return Point{x: x, y: 1} }
+pub enum Color { red green blue }
+pub type Sum = int | string | Point
+pub type Num = int
+pub interface Summer { sum() int }
+pub struct Gen[T] {
+pub:
+	v T
+}
+pub fn make(n int) Point { return Point{x: n, y: n} }
+pub fn try(n int) !int { if n < 0 { return error('neg') } return n }
+pub fn opt(n int) ?int { if n < 0 { return none } return n }
+pub fn id[T](x T) T { return x }
+pub fn apply(f fn (int) Point, n int) Point { return f(n) }
+pub __global counter = 10
+pub __global pt = Point{x: 1, y: 2}
+pub __global arr = [1, 2, 3]
+pub __global sm = Sum(3)
+pub __global on = true
+pub struct Outer {
+pub mut:
+	inner Point
+	n int = 6
+}
+pub __global outer = Outer{inner: Point{x: 4, y: 5}}
+@@@ clash/a/sites/sites.v
+module sites
+
+import a.shape
+
+struct Def {
+mut:
+	p shape.Point = shape.origin
+	n int = shape.size
+}
+
+const own = shape.size * 2
+
+fn (d Def) meth() int { return shape.size + d.n }
+fn cnt(a []int) int { return a.len }
+fn two() (int, int) { return shape.size, shape.origin.x }
+fn bump(mut a []int) { a << 9 }
+fn takes(p shape.Point) int { return p.x }
+fn gbody[T](v T) string { f := shape.Point.new
+	return '${v} ${shape.size} ${shape.sides[0]} ${f(3).x} ${shape.Color.blue} ${shape.origin.sum()} ${shape.make(1).x}' }
+
+fn ret_counter() int { return shape.counter }
+struct GDef { n int = shape.counter }
+fn gglob[T](v T) string { x := shape.counter
+	p := shape.pt
+	return '${v} ${x} ${shape.counter} ${shape.counter + 1} ${shape.pt.sum()} ${p.sum()} ${shape.arr} ${shape.outer.inner.sum()} ${shape.arr.map(it + 1)} ${shape.sides} ${shape.name} ${shape.on}' }
+
+fn form_const_arg() ! {
+	println(cnt(shape.sides))
+}
+fn form_const_len() ! {
+	println(shape.sides.len)
+}
+fn form_const_index() ! {
+	println(shape.sides[1])
+}
+fn form_const_int() ! {
+	println(shape.size + 1)
+}
+fn form_const_struct_field() ! {
+	println(shape.origin.x)
+}
+fn form_const_method() ! {
+	println(shape.origin.sum())
+}
+fn form_const_map() ! {
+	println(shape.table['b'])
+}
+fn form_const_slice() ! {
+	println(shape.sides[..1])
+}
+fn form_const_in() ! {
+	println(3 in shape.sides)
+}
+fn form_const_for() ! {
+	mut s := 0
+	for x in shape.sides { s += x }
+	println(s)
+}
+fn form_const_for_map() ! {
+	mut s := 0
+	for _, x in shape.table { s += x }
+	println(s)
+}
+fn form_const_map_method() ! {
+	println(shape.sides.map(it * shape.size))
+}
+fn form_const_interp() ! {
+	println('${shape.size:3} ${shape.name} ${shape.origin.x}')
+}
+fn form_const_match() ! {
+	x := 5
+	r := match x { shape.size { 'eq' } else { 'ne' } }
+	println(r)
+}
+fn form_const_if() ! {
+	println(if shape.size == 5 { shape.name } else { 'no' })
+}
+fn form_const_ref() ! {
+	p := &shape.origin
+	println(p.x)
+}
+fn form_const_struct_init() ! {
+	println(shape.Point{x: shape.size, y: 1}.sum())
+}
+fn form_const_update() ! {
+	q := shape.Point{...shape.origin, y: 1}
+	println(q.sum())
+}
+fn form_const_array_init() ! {
+	a := []int{len: shape.size, init: shape.size}
+	println(a)
+}
+fn form_const_map_lit() ! {
+	m := {shape.name: shape.size}
+	println(m)
+}
+fn form_const_range() ! {
+	mut s := 0
+	for i in 0 .. shape.size { s += i }
+	println(s)
+}
+fn form_const_cast() ! {
+	println(f64(shape.size))
+}
+fn form_const_or() ! {
+	println(shape.table[shape.name] or { shape.size })
+}
+fn form_const_const() ! {
+	println(own)
+}
+fn form_const_static() ! {
+	println(shape.size.str())
+}
+fn form_const_str_method() ! {
+	println(shape.name.to_upper())
+}
+fn form_const_multi_ret() ! {
+	a, b := two()
+	println(a + b)
+}
+fn form_const_spawn() ! {
+	t := spawn cnt(shape.sides)
+	println(t.wait())
+}
+fn form_const_defer() ! {
+	defer { println(shape.size) }
+	println(1)
+}
+fn form_const_closure() ! {
+	f := fn () int { return shape.size }
+	println(f())
+}
+fn form_const_lambda() ! {
+	println(shape.sides.filter(it > shape.size - 2))
+}
+fn form_const_sort() ! {
+	mut a := shape.sides.clone()
+	a.sort(b < a)
+	println(a)
+}
+fn form_const_assert() ! {
+	assert shape.size == 5
+	println(1)
+}
+fn form_const_sizeof() ! {
+	println(sizeof(shape.Point))
+}
+fn form_const_typeof() ! {
+	println(typeof(shape.sides).name)
+}
+fn form_typeof_type() ! {
+	println(typeof[shape.Point]().name)
+}
+fn form_const_dump() ! {
+	x := dump(shape.size)
+	println(x)
+}
+fn form_const_isref() ! {
+	println(isreftype(shape.Point))
+}
+fn form_const_append() ! {
+	mut a := [1]
+	a << shape.sides
+	println(a)
+}
+fn form_const_enum_key() ! {
+	println(shape.Color.green)
+}
+fn form_enum_int() ! {
+	println(int(shape.Color.blue))
+}
+fn form_enum_from() ! {
+	println(shape.Color.from('green')!)
+}
+fn form_enum_match() ! {
+	c := shape.Color.red
+	println(match c { .red { 1 } else { 2 } })
+}
+fn form_enum_eq() ! {
+	c := shape.Color.red
+	println(c == shape.Color.red)
+}
+fn form_enum_cast() ! {
+	println(unsafe { shape.Color(1) })
+}
+fn form_fn_call() ! {
+	println(shape.make(2).x)
+}
+fn form_fn_value() ! {
+	f := shape.make
+	println(f(3).x)
+}
+fn form_fn_value_arg() ! {
+	println(shape.apply(shape.make, 4).x)
+}
+fn form_fn_try() ! {
+	println(shape.try(4)!)
+}
+fn form_fn_or() ! {
+	println(shape.try(-4) or { shape.size })
+}
+fn form_fn_ifguard() ! {
+	if x := shape.opt(3) { println(x) }
+}
+fn form_fn_ifguard_else() ! {
+	if x := shape.opt(-3) { println(x) } else { println(shape.size) }
+}
+fn form_fn_generic() ! {
+	println(shape.id[int](6))
+}
+fn form_fn_generic_infer() ! {
+	println(shape.id('s'))
+}
+fn form_fn_generic_type() ! {
+	println(shape.id[shape.Point](shape.origin).x)
+}
+fn form_fn_spawn() ! {
+	t := spawn shape.make(3)
+	println(t.wait().x)
+}
+fn form_static_call() ! {
+	println(shape.Point.new(5).x)
+}
+fn form_static_value() ! {
+	f := shape.Point.new
+	println(f(5).x)
+}
+fn form_method_value() ! {
+	f := shape.Point.sum
+	println(f(shape.origin))
+}
+fn form_method_bound() ! {
+	f := shape.origin.sum
+	println(f())
+}
+fn form_struct_init() ! {
+	println(shape.Point{x: 9}.x)
+}
+fn form_struct_ref() ! {
+	p := &shape.Point{x: 9}
+	println(p.x)
+}
+fn form_struct_arr() ! {
+	a := []shape.Point{len: 2}
+	println(a.len)
+}
+fn form_struct_map() ! {
+	a := map[string]shape.Point{}
+	println(a.len)
+}
+fn form_gen_struct() ! {
+	g := shape.Gen[int]{v: 3}
+	println(g.v)
+}
+fn form_sum_is() ! {
+	s := shape.Sum(3)
+	println(s is int)
+}
+fn form_sum_is_mod() ! {
+	s := shape.Sum(shape.origin)
+	if s is shape.Point { println(s.x) }
+}
+fn form_sum_as() ! {
+	s := shape.Sum(shape.origin)
+	println((s as shape.Point).x)
+}
+fn form_sum_match() ! {
+	s := shape.Sum(shape.origin)
+	match s { shape.Point { println(s.x) } else { println(0) } }
+}
+fn form_alias_cast() ! {
+	println(int(shape.Num(4)))
+}
+fn form_iface() ! {
+	i := shape.Summer(shape.origin)
+	println(i.sum())
+}
+fn form_iface_is() ! {
+	i := shape.Summer(shape.origin)
+	println(i is shape.Point)
+}
+fn form_glob_read() ! {
+	println(shape.counter)
+}
+fn form_glob_inc() ! {
+	shape.counter++
+	println(shape.counter)
+}
+fn form_glob_assign() ! {
+	shape.counter = 3
+	println(shape.counter)
+}
+fn form_glob_op() ! {
+	shape.counter += 3
+	println(shape.counter)
+}
+fn form_glob_field() ! {
+	shape.pt.x = 5
+	println(shape.pt.x)
+}
+fn form_glob_arr() ! {
+	shape.arr[0] = 5
+	println(shape.arr)
+}
+fn form_glob_append() ! {
+	shape.arr << 5
+	println(shape.arr)
+}
+fn form_glob_for_mut() ! {
+	for mut x in shape.arr { x *= 2 }
+	println(shape.arr)
+}
+fn form_glob_ref() ! {
+	mut p := &shape.counter
+	unsafe { *p = 4 }
+	println(shape.counter)
+}
+fn form_glob_unsafe() ! {
+	unsafe { shape.counter = 6 }
+	println(shape.counter)
+}
+fn form_glob_multi() ! {
+	mut z := 0
+	shape.counter, z = 3, 4
+	println(shape.counter + z)
+}
+fn form_glob_method() ! {
+	println(shape.pt.sum())
+}
+fn form_glob_paren() ! {
+	(shape.counter)++
+	println(shape.counter)
+}
+fn form_field_default() ! {
+	println(Def{}.p.x + Def{}.n)
+}
+fn form_param_type() ! {
+	println(takes(shape.origin))
+}
+fn form_generic_body() ! {
+	println(gbody(3))
+}
+fn form_generic_body2() ! {
+	println(gbody('s'))
+}
+fn form_method_body() ! {
+	println(Def{}.meth())
+}
+fn form_g_infer() ! {
+	x := shape.counter
+	println(x + 1)
+}
+fn form_g_interp() ! {
+	println('${shape.counter} ${shape.pt.x} ${shape.arr[1]} ${shape.pt} ${shape.arr}')
+}
+fn form_g_str() ! {
+	println(shape.counter.str())
+}
+fn form_g_list() ! {
+	println([shape.counter, 2])
+}
+fn form_g_cmp() ! {
+	println(shape.counter == 10 && shape.counter < 11)
+}
+fn form_g_if() ! {
+	println(if shape.on { shape.counter } else { 0 })
+}
+fn form_g_ifval() ! {
+	x := if 1 == 1 { shape.counter } else { 0 }
+	println(x)
+}
+fn form_g_match() ! {
+	println(match shape.counter { 10 { 'ten' } else { 'other' } })
+}
+fn form_g_closure() ! {
+	f := fn () int { return shape.counter }
+	println(f())
+}
+fn form_g_map() ! {
+	println(shape.arr.map(it + shape.counter))
+}
+fn form_g_filter() ! {
+	println(shape.arr.filter(it < shape.counter - 8))
+}
+fn form_g_len() ! {
+	println(shape.arr.len)
+}
+fn form_g_first() ! {
+	println(shape.arr.first())
+}
+fn form_g_spawn() ! {
+	t := spawn shape.pt.sum()
+	println(t.wait())
+}
+fn form_g_arg() ! {
+	println(shape.id(shape.counter))
+}
+fn form_g_typeof() ! {
+	println(typeof(shape.counter).name)
+}
+fn form_g_dump() ! {
+	x := dump(shape.counter)
+	println(x)
+}
+fn form_g_copy() ! {
+	p := shape.pt
+	println(p.sum())
+}
+fn form_g_copy_mut() ! {
+	mut p := shape.pt
+	p.x = 40
+	println(p.sum() + shape.pt.x)
+}
+fn form_g_nested() ! {
+	println(shape.outer.inner.x)
+}
+fn form_g_nested_method() ! {
+	println(shape.outer.inner.sum())
+}
+fn form_g_nested_set() ! {
+	shape.outer.inner.x = 8
+	println(shape.outer.inner.x + shape.outer.n)
+}
+fn form_g_sum_is() ! {
+	println(shape.sm is int)
+}
+fn form_g_sum_match() ! {
+	println(match shape.sm { int { 'int' } else { 'other' } })
+}
+fn form_g_sum_as() ! {
+	println(shape.sm as int)
+}
+fn form_g_println() ! {
+	println(shape.pt)
+}
+fn form_g_neg() ! {
+	println(-shape.counter)
+}
+fn form_g_not() ! {
+	println(!shape.on)
+}
+fn form_g_index() ! {
+	println([5, 6, 7][shape.arr[0] % 3])
+}
+fn form_g_range() ! {
+	mut s := 0
+	for i in 0 .. shape.counter { s += i }
+	println(s)
+}
+fn form_g_slice() ! {
+	println(shape.arr[1..])
+}
+fn form_g_in() ! {
+	println(shape.counter in [10])
+}
+fn form_g_ret() ! {
+	println(ret_counter())
+}
+fn form_g_default() ! {
+	println(GDef{}.n)
+}
+fn form_g_generic() ! {
+	println(gglob(3))
+	println(gglob('s'))
+}
+fn form_g_lit() ! {
+	println(shape.Point{x: shape.counter, y: shape.pt.y}.sum())
+}
+fn form_g_assign_field() ! {
+	mut d := Def{}
+	d.p = shape.pt
+	println(d.p.x)
+}
+fn form_g_deref() ! {
+	p := &shape.pt
+	println(p.sum())
+}
+fn form_c_str() ! {
+	println('${shape.sides} ${shape.table} ${shape.origin}')
+}
+fn form_c_infer() ! {
+	x := shape.size
+	println(x + 1)
+}
+fn form_c_ifval() ! {
+	x := if 1 == 1 { shape.origin } else { shape.Point{} }
+	println(x.sum())
+}
+fn form_c_name_len() ! {
+	println(shape.name.len)
+}
+fn form_c_name_idx() ! {
+	println(shape.name[0])
+}
+fn form_c_name_cmp() ! {
+	println(shape.name == 'shp')
+}
+fn form_c_name_add() ! {
+	println(shape.name + 'x')
+}
+fn form_ct_for() ! {
+	$for f in shape.Point.fields { println(f.name) }
+}
+pub fn run() ! {
+	print('const_arg: ')
+	form_const_arg()!
+	print('const_len: ')
+	form_const_len()!
+	print('const_index: ')
+	form_const_index()!
+	print('const_int: ')
+	form_const_int()!
+	print('const_struct_field: ')
+	form_const_struct_field()!
+	print('const_method: ')
+	form_const_method()!
+	print('const_map: ')
+	form_const_map()!
+	print('const_slice: ')
+	form_const_slice()!
+	print('const_in: ')
+	form_const_in()!
+	print('const_for: ')
+	form_const_for()!
+	print('const_for_map: ')
+	form_const_for_map()!
+	print('const_map_method: ')
+	form_const_map_method()!
+	print('const_interp: ')
+	form_const_interp()!
+	print('const_match: ')
+	form_const_match()!
+	print('const_if: ')
+	form_const_if()!
+	print('const_ref: ')
+	form_const_ref()!
+	print('const_struct_init: ')
+	form_const_struct_init()!
+	print('const_update: ')
+	form_const_update()!
+	print('const_array_init: ')
+	form_const_array_init()!
+	print('const_map_lit: ')
+	form_const_map_lit()!
+	print('const_range: ')
+	form_const_range()!
+	print('const_cast: ')
+	form_const_cast()!
+	print('const_or: ')
+	form_const_or()!
+	print('const_const: ')
+	form_const_const()!
+	print('const_static: ')
+	form_const_static()!
+	print('const_str_method: ')
+	form_const_str_method()!
+	print('const_multi_ret: ')
+	form_const_multi_ret()!
+	print('const_spawn: ')
+	form_const_spawn()!
+	print('const_defer: ')
+	form_const_defer()!
+	print('const_closure: ')
+	form_const_closure()!
+	print('const_lambda: ')
+	form_const_lambda()!
+	print('const_sort: ')
+	form_const_sort()!
+	print('const_assert: ')
+	form_const_assert()!
+	print('const_sizeof: ')
+	form_const_sizeof()!
+	print('const_typeof: ')
+	form_const_typeof()!
+	print('typeof_type: ')
+	form_typeof_type()!
+	print('const_dump: ')
+	form_const_dump()!
+	print('const_isref: ')
+	form_const_isref()!
+	print('const_append: ')
+	form_const_append()!
+	print('const_enum_key: ')
+	form_const_enum_key()!
+	print('enum_int: ')
+	form_enum_int()!
+	print('enum_from: ')
+	form_enum_from()!
+	print('enum_match: ')
+	form_enum_match()!
+	print('enum_eq: ')
+	form_enum_eq()!
+	print('enum_cast: ')
+	form_enum_cast()!
+	print('fn_call: ')
+	form_fn_call()!
+	print('fn_value: ')
+	form_fn_value()!
+	print('fn_value_arg: ')
+	form_fn_value_arg()!
+	print('fn_try: ')
+	form_fn_try()!
+	print('fn_or: ')
+	form_fn_or()!
+	print('fn_ifguard: ')
+	form_fn_ifguard()!
+	print('fn_ifguard_else: ')
+	form_fn_ifguard_else()!
+	print('fn_generic: ')
+	form_fn_generic()!
+	print('fn_generic_infer: ')
+	form_fn_generic_infer()!
+	print('fn_generic_type: ')
+	form_fn_generic_type()!
+	print('fn_spawn: ')
+	form_fn_spawn()!
+	print('static_call: ')
+	form_static_call()!
+	print('static_value: ')
+	form_static_value()!
+	print('method_value: ')
+	form_method_value()!
+	print('method_bound: ')
+	form_method_bound()!
+	print('struct_init: ')
+	form_struct_init()!
+	print('struct_ref: ')
+	form_struct_ref()!
+	print('struct_arr: ')
+	form_struct_arr()!
+	print('struct_map: ')
+	form_struct_map()!
+	print('gen_struct: ')
+	form_gen_struct()!
+	print('sum_is: ')
+	form_sum_is()!
+	print('sum_is_mod: ')
+	form_sum_is_mod()!
+	print('sum_as: ')
+	form_sum_as()!
+	print('sum_match: ')
+	form_sum_match()!
+	print('alias_cast: ')
+	form_alias_cast()!
+	print('iface: ')
+	form_iface()!
+	print('iface_is: ')
+	form_iface_is()!
+	print('glob_read: ')
+	form_glob_read()!
+	print('glob_inc: ')
+	form_glob_inc()!
+	print('glob_assign: ')
+	form_glob_assign()!
+	print('glob_op: ')
+	form_glob_op()!
+	print('glob_field: ')
+	form_glob_field()!
+	print('glob_arr: ')
+	form_glob_arr()!
+	print('glob_append: ')
+	form_glob_append()!
+	print('glob_for_mut: ')
+	form_glob_for_mut()!
+	print('glob_ref: ')
+	form_glob_ref()!
+	print('glob_unsafe: ')
+	form_glob_unsafe()!
+	print('glob_multi: ')
+	form_glob_multi()!
+	print('glob_method: ')
+	form_glob_method()!
+	print('glob_paren: ')
+	form_glob_paren()!
+	print('field_default: ')
+	form_field_default()!
+	print('param_type: ')
+	form_param_type()!
+	print('generic_body: ')
+	form_generic_body()!
+	print('generic_body2: ')
+	form_generic_body2()!
+	print('method_body: ')
+	form_method_body()!
+	print('g_infer: ')
+	form_g_infer()!
+	print('g_interp: ')
+	form_g_interp()!
+	print('g_str: ')
+	form_g_str()!
+	print('g_list: ')
+	form_g_list()!
+	print('g_cmp: ')
+	form_g_cmp()!
+	print('g_if: ')
+	form_g_if()!
+	print('g_ifval: ')
+	form_g_ifval()!
+	print('g_match: ')
+	form_g_match()!
+	print('g_closure: ')
+	form_g_closure()!
+	print('g_map: ')
+	form_g_map()!
+	print('g_filter: ')
+	form_g_filter()!
+	print('g_len: ')
+	form_g_len()!
+	print('g_first: ')
+	form_g_first()!
+	print('g_spawn: ')
+	form_g_spawn()!
+	print('g_arg: ')
+	form_g_arg()!
+	print('g_typeof: ')
+	form_g_typeof()!
+	print('g_dump: ')
+	form_g_dump()!
+	print('g_copy: ')
+	form_g_copy()!
+	print('g_copy_mut: ')
+	form_g_copy_mut()!
+	print('g_nested: ')
+	form_g_nested()!
+	print('g_nested_method: ')
+	form_g_nested_method()!
+	print('g_nested_set: ')
+	form_g_nested_set()!
+	print('g_sum_is: ')
+	form_g_sum_is()!
+	print('g_sum_match: ')
+	form_g_sum_match()!
+	print('g_sum_as: ')
+	form_g_sum_as()!
+	print('g_println: ')
+	form_g_println()!
+	print('g_neg: ')
+	form_g_neg()!
+	print('g_not: ')
+	form_g_not()!
+	print('g_index: ')
+	form_g_index()!
+	print('g_range: ')
+	form_g_range()!
+	print('g_slice: ')
+	form_g_slice()!
+	print('g_in: ')
+	form_g_in()!
+	print('g_ret: ')
+	form_g_ret()!
+	print('g_default: ')
+	form_g_default()!
+	print('g_generic: ')
+	form_g_generic()!
+	print('g_lit: ')
+	form_g_lit()!
+	print('g_assign_field: ')
+	form_g_assign_field()!
+	print('g_deref: ')
+	form_g_deref()!
+	print('c_str: ')
+	form_c_str()!
+	print('c_infer: ')
+	form_c_infer()!
+	print('c_ifval: ')
+	form_c_ifval()!
+	print('c_name_len: ')
+	form_c_name_len()!
+	print('c_name_idx: ')
+	form_c_name_idx()!
+	print('c_name_cmp: ')
+	form_c_name_cmp()!
+	print('c_name_add: ')
+	form_c_name_add()!
+	print('ct_for: ')
+	form_ct_for()!
+}
+@@@ clash/a/sites/names.v
+module sites
+
+const shape = 'abc'
+pub fn local() int { return shape.len }
+@@@ clash/main.v
+module main
+
+import a.sites
+
+fn main() {
+	sites.run()!
+	println(sites.local())
+}
+@@@ ctl/v.mod
+Module { name: 'repro' }
+@@@ ctl/a/shape/shape.v
+@[has_globals]
+module shape
+
+pub const sides = [3, 4]
+pub const size = 5
+pub const name = 'shp'
+pub const origin = Point{x: 7, y: 8}
+pub const table = {'a': 1, 'b': 2}
+
+pub struct Point {
+pub mut:
+	x int
+	y int
+}
+pub fn (p Point) sum() int { return p.x + p.y }
+pub fn Point.new(x int) Point { return Point{x: x, y: 1} }
+pub enum Color { red green blue }
+pub type Sum = int | string | Point
+pub type Num = int
+pub interface Summer { sum() int }
+pub struct Gen[T] {
+pub:
+	v T
+}
+pub fn make(n int) Point { return Point{x: n, y: n} }
+pub fn try(n int) !int { if n < 0 { return error('neg') } return n }
+pub fn opt(n int) ?int { if n < 0 { return none } return n }
+pub fn id[T](x T) T { return x }
+pub fn apply(f fn (int) Point, n int) Point { return f(n) }
+pub __global counter = 10
+pub __global pt = Point{x: 1, y: 2}
+pub __global arr = [1, 2, 3]
+pub __global sm = Sum(3)
+pub __global on = true
+pub struct Outer {
+pub mut:
+	inner Point
+	n int = 6
+}
+pub __global outer = Outer{inner: Point{x: 4, y: 5}}
+@@@ ctl/a/sites/sites.v
+module sites
+
+import a.shape
+
+struct Def {
+mut:
+	p shape.Point = shape.origin
+	n int = shape.size
+}
+
+const own = shape.size * 2
+
+fn (d Def) meth() int { return shape.size + d.n }
+fn cnt(a []int) int { return a.len }
+fn two() (int, int) { return shape.size, shape.origin.x }
+fn bump(mut a []int) { a << 9 }
+fn takes(p shape.Point) int { return p.x }
+fn gbody[T](v T) string { f := shape.Point.new
+	return '${v} ${shape.size} ${shape.sides[0]} ${f(3).x} ${shape.Color.blue} ${shape.origin.sum()} ${shape.make(1).x}' }
+
+fn ret_counter() int { return shape.counter }
+struct GDef { n int = shape.counter }
+fn gglob[T](v T) string { x := shape.counter
+	p := shape.pt
+	return '${v} ${x} ${shape.counter} ${shape.counter + 1} ${shape.pt.sum()} ${p.sum()} ${shape.arr} ${shape.outer.inner.sum()} ${shape.arr.map(it + 1)} ${shape.sides} ${shape.name} ${shape.on}' }
+
+fn form_const_arg() ! {
+	println(cnt(shape.sides))
+}
+fn form_const_len() ! {
+	println(shape.sides.len)
+}
+fn form_const_index() ! {
+	println(shape.sides[1])
+}
+fn form_const_int() ! {
+	println(shape.size + 1)
+}
+fn form_const_struct_field() ! {
+	println(shape.origin.x)
+}
+fn form_const_method() ! {
+	println(shape.origin.sum())
+}
+fn form_const_map() ! {
+	println(shape.table['b'])
+}
+fn form_const_slice() ! {
+	println(shape.sides[..1])
+}
+fn form_const_in() ! {
+	println(3 in shape.sides)
+}
+fn form_const_for() ! {
+	mut s := 0
+	for x in shape.sides { s += x }
+	println(s)
+}
+fn form_const_for_map() ! {
+	mut s := 0
+	for _, x in shape.table { s += x }
+	println(s)
+}
+fn form_const_map_method() ! {
+	println(shape.sides.map(it * shape.size))
+}
+fn form_const_interp() ! {
+	println('${shape.size:3} ${shape.name} ${shape.origin.x}')
+}
+fn form_const_match() ! {
+	x := 5
+	r := match x { shape.size { 'eq' } else { 'ne' } }
+	println(r)
+}
+fn form_const_if() ! {
+	println(if shape.size == 5 { shape.name } else { 'no' })
+}
+fn form_const_ref() ! {
+	p := &shape.origin
+	println(p.x)
+}
+fn form_const_struct_init() ! {
+	println(shape.Point{x: shape.size, y: 1}.sum())
+}
+fn form_const_update() ! {
+	q := shape.Point{...shape.origin, y: 1}
+	println(q.sum())
+}
+fn form_const_array_init() ! {
+	a := []int{len: shape.size, init: shape.size}
+	println(a)
+}
+fn form_const_map_lit() ! {
+	m := {shape.name: shape.size}
+	println(m)
+}
+fn form_const_range() ! {
+	mut s := 0
+	for i in 0 .. shape.size { s += i }
+	println(s)
+}
+fn form_const_cast() ! {
+	println(f64(shape.size))
+}
+fn form_const_or() ! {
+	println(shape.table[shape.name] or { shape.size })
+}
+fn form_const_const() ! {
+	println(own)
+}
+fn form_const_static() ! {
+	println(shape.size.str())
+}
+fn form_const_str_method() ! {
+	println(shape.name.to_upper())
+}
+fn form_const_multi_ret() ! {
+	a, b := two()
+	println(a + b)
+}
+fn form_const_spawn() ! {
+	t := spawn cnt(shape.sides)
+	println(t.wait())
+}
+fn form_const_defer() ! {
+	defer { println(shape.size) }
+	println(1)
+}
+fn form_const_closure() ! {
+	f := fn () int { return shape.size }
+	println(f())
+}
+fn form_const_lambda() ! {
+	println(shape.sides.filter(it > shape.size - 2))
+}
+fn form_const_sort() ! {
+	mut a := shape.sides.clone()
+	a.sort(b < a)
+	println(a)
+}
+fn form_const_assert() ! {
+	assert shape.size == 5
+	println(1)
+}
+fn form_const_sizeof() ! {
+	println(sizeof(shape.Point))
+}
+fn form_const_typeof() ! {
+	println(typeof(shape.sides).name)
+}
+fn form_typeof_type() ! {
+	println(typeof[shape.Point]().name)
+}
+fn form_const_dump() ! {
+	x := dump(shape.size)
+	println(x)
+}
+fn form_const_isref() ! {
+	println(isreftype(shape.Point))
+}
+fn form_const_append() ! {
+	mut a := [1]
+	a << shape.sides
+	println(a)
+}
+fn form_const_enum_key() ! {
+	println(shape.Color.green)
+}
+fn form_enum_int() ! {
+	println(int(shape.Color.blue))
+}
+fn form_enum_from() ! {
+	println(shape.Color.from('green')!)
+}
+fn form_enum_match() ! {
+	c := shape.Color.red
+	println(match c { .red { 1 } else { 2 } })
+}
+fn form_enum_eq() ! {
+	c := shape.Color.red
+	println(c == shape.Color.red)
+}
+fn form_enum_cast() ! {
+	println(unsafe { shape.Color(1) })
+}
+fn form_fn_call() ! {
+	println(shape.make(2).x)
+}
+fn form_fn_value() ! {
+	f := shape.make
+	println(f(3).x)
+}
+fn form_fn_value_arg() ! {
+	println(shape.apply(shape.make, 4).x)
+}
+fn form_fn_try() ! {
+	println(shape.try(4)!)
+}
+fn form_fn_or() ! {
+	println(shape.try(-4) or { shape.size })
+}
+fn form_fn_ifguard() ! {
+	if x := shape.opt(3) { println(x) }
+}
+fn form_fn_ifguard_else() ! {
+	if x := shape.opt(-3) { println(x) } else { println(shape.size) }
+}
+fn form_fn_generic() ! {
+	println(shape.id[int](6))
+}
+fn form_fn_generic_infer() ! {
+	println(shape.id('s'))
+}
+fn form_fn_generic_type() ! {
+	println(shape.id[shape.Point](shape.origin).x)
+}
+fn form_fn_spawn() ! {
+	t := spawn shape.make(3)
+	println(t.wait().x)
+}
+fn form_static_call() ! {
+	println(shape.Point.new(5).x)
+}
+fn form_static_value() ! {
+	f := shape.Point.new
+	println(f(5).x)
+}
+fn form_method_value() ! {
+	f := shape.Point.sum
+	println(f(shape.origin))
+}
+fn form_method_bound() ! {
+	f := shape.origin.sum
+	println(f())
+}
+fn form_struct_init() ! {
+	println(shape.Point{x: 9}.x)
+}
+fn form_struct_ref() ! {
+	p := &shape.Point{x: 9}
+	println(p.x)
+}
+fn form_struct_arr() ! {
+	a := []shape.Point{len: 2}
+	println(a.len)
+}
+fn form_struct_map() ! {
+	a := map[string]shape.Point{}
+	println(a.len)
+}
+fn form_gen_struct() ! {
+	g := shape.Gen[int]{v: 3}
+	println(g.v)
+}
+fn form_sum_is() ! {
+	s := shape.Sum(3)
+	println(s is int)
+}
+fn form_sum_is_mod() ! {
+	s := shape.Sum(shape.origin)
+	if s is shape.Point { println(s.x) }
+}
+fn form_sum_as() ! {
+	s := shape.Sum(shape.origin)
+	println((s as shape.Point).x)
+}
+fn form_sum_match() ! {
+	s := shape.Sum(shape.origin)
+	match s { shape.Point { println(s.x) } else { println(0) } }
+}
+fn form_alias_cast() ! {
+	println(int(shape.Num(4)))
+}
+fn form_iface() ! {
+	i := shape.Summer(shape.origin)
+	println(i.sum())
+}
+fn form_iface_is() ! {
+	i := shape.Summer(shape.origin)
+	println(i is shape.Point)
+}
+fn form_glob_read() ! {
+	println(shape.counter)
+}
+fn form_glob_inc() ! {
+	shape.counter++
+	println(shape.counter)
+}
+fn form_glob_assign() ! {
+	shape.counter = 3
+	println(shape.counter)
+}
+fn form_glob_op() ! {
+	shape.counter += 3
+	println(shape.counter)
+}
+fn form_glob_field() ! {
+	shape.pt.x = 5
+	println(shape.pt.x)
+}
+fn form_glob_arr() ! {
+	shape.arr[0] = 5
+	println(shape.arr)
+}
+fn form_glob_append() ! {
+	shape.arr << 5
+	println(shape.arr)
+}
+fn form_glob_for_mut() ! {
+	for mut x in shape.arr { x *= 2 }
+	println(shape.arr)
+}
+fn form_glob_ref() ! {
+	mut p := &shape.counter
+	unsafe { *p = 4 }
+	println(shape.counter)
+}
+fn form_glob_unsafe() ! {
+	unsafe { shape.counter = 6 }
+	println(shape.counter)
+}
+fn form_glob_multi() ! {
+	mut z := 0
+	shape.counter, z = 3, 4
+	println(shape.counter + z)
+}
+fn form_glob_method() ! {
+	println(shape.pt.sum())
+}
+fn form_glob_paren() ! {
+	(shape.counter)++
+	println(shape.counter)
+}
+fn form_field_default() ! {
+	println(Def{}.p.x + Def{}.n)
+}
+fn form_param_type() ! {
+	println(takes(shape.origin))
+}
+fn form_generic_body() ! {
+	println(gbody(3))
+}
+fn form_generic_body2() ! {
+	println(gbody('s'))
+}
+fn form_method_body() ! {
+	println(Def{}.meth())
+}
+fn form_g_infer() ! {
+	x := shape.counter
+	println(x + 1)
+}
+fn form_g_interp() ! {
+	println('${shape.counter} ${shape.pt.x} ${shape.arr[1]} ${shape.pt} ${shape.arr}')
+}
+fn form_g_str() ! {
+	println(shape.counter.str())
+}
+fn form_g_list() ! {
+	println([shape.counter, 2])
+}
+fn form_g_cmp() ! {
+	println(shape.counter == 10 && shape.counter < 11)
+}
+fn form_g_if() ! {
+	println(if shape.on { shape.counter } else { 0 })
+}
+fn form_g_ifval() ! {
+	x := if 1 == 1 { shape.counter } else { 0 }
+	println(x)
+}
+fn form_g_match() ! {
+	println(match shape.counter { 10 { 'ten' } else { 'other' } })
+}
+fn form_g_closure() ! {
+	f := fn () int { return shape.counter }
+	println(f())
+}
+fn form_g_map() ! {
+	println(shape.arr.map(it + shape.counter))
+}
+fn form_g_filter() ! {
+	println(shape.arr.filter(it < shape.counter - 8))
+}
+fn form_g_len() ! {
+	println(shape.arr.len)
+}
+fn form_g_first() ! {
+	println(shape.arr.first())
+}
+fn form_g_spawn() ! {
+	t := spawn shape.pt.sum()
+	println(t.wait())
+}
+fn form_g_arg() ! {
+	println(shape.id(shape.counter))
+}
+fn form_g_typeof() ! {
+	println(typeof(shape.counter).name)
+}
+fn form_g_dump() ! {
+	x := dump(shape.counter)
+	println(x)
+}
+fn form_g_copy() ! {
+	p := shape.pt
+	println(p.sum())
+}
+fn form_g_copy_mut() ! {
+	mut p := shape.pt
+	p.x = 40
+	println(p.sum() + shape.pt.x)
+}
+fn form_g_nested() ! {
+	println(shape.outer.inner.x)
+}
+fn form_g_nested_method() ! {
+	println(shape.outer.inner.sum())
+}
+fn form_g_nested_set() ! {
+	shape.outer.inner.x = 8
+	println(shape.outer.inner.x + shape.outer.n)
+}
+fn form_g_sum_is() ! {
+	println(shape.sm is int)
+}
+fn form_g_sum_match() ! {
+	println(match shape.sm { int { 'int' } else { 'other' } })
+}
+fn form_g_sum_as() ! {
+	println(shape.sm as int)
+}
+fn form_g_println() ! {
+	println(shape.pt)
+}
+fn form_g_neg() ! {
+	println(-shape.counter)
+}
+fn form_g_not() ! {
+	println(!shape.on)
+}
+fn form_g_index() ! {
+	println([5, 6, 7][shape.arr[0] % 3])
+}
+fn form_g_range() ! {
+	mut s := 0
+	for i in 0 .. shape.counter { s += i }
+	println(s)
+}
+fn form_g_slice() ! {
+	println(shape.arr[1..])
+}
+fn form_g_in() ! {
+	println(shape.counter in [10])
+}
+fn form_g_ret() ! {
+	println(ret_counter())
+}
+fn form_g_default() ! {
+	println(GDef{}.n)
+}
+fn form_g_generic() ! {
+	println(gglob(3))
+	println(gglob('s'))
+}
+fn form_g_lit() ! {
+	println(shape.Point{x: shape.counter, y: shape.pt.y}.sum())
+}
+fn form_g_assign_field() ! {
+	mut d := Def{}
+	d.p = shape.pt
+	println(d.p.x)
+}
+fn form_g_deref() ! {
+	p := &shape.pt
+	println(p.sum())
+}
+fn form_c_str() ! {
+	println('${shape.sides} ${shape.table} ${shape.origin}')
+}
+fn form_c_infer() ! {
+	x := shape.size
+	println(x + 1)
+}
+fn form_c_ifval() ! {
+	x := if 1 == 1 { shape.origin } else { shape.Point{} }
+	println(x.sum())
+}
+fn form_c_name_len() ! {
+	println(shape.name.len)
+}
+fn form_c_name_idx() ! {
+	println(shape.name[0])
+}
+fn form_c_name_cmp() ! {
+	println(shape.name == 'shp')
+}
+fn form_c_name_add() ! {
+	println(shape.name + 'x')
+}
+fn form_ct_for() ! {
+	$for f in shape.Point.fields { println(f.name) }
+}
+pub fn run() ! {
+	print('const_arg: ')
+	form_const_arg()!
+	print('const_len: ')
+	form_const_len()!
+	print('const_index: ')
+	form_const_index()!
+	print('const_int: ')
+	form_const_int()!
+	print('const_struct_field: ')
+	form_const_struct_field()!
+	print('const_method: ')
+	form_const_method()!
+	print('const_map: ')
+	form_const_map()!
+	print('const_slice: ')
+	form_const_slice()!
+	print('const_in: ')
+	form_const_in()!
+	print('const_for: ')
+	form_const_for()!
+	print('const_for_map: ')
+	form_const_for_map()!
+	print('const_map_method: ')
+	form_const_map_method()!
+	print('const_interp: ')
+	form_const_interp()!
+	print('const_match: ')
+	form_const_match()!
+	print('const_if: ')
+	form_const_if()!
+	print('const_ref: ')
+	form_const_ref()!
+	print('const_struct_init: ')
+	form_const_struct_init()!
+	print('const_update: ')
+	form_const_update()!
+	print('const_array_init: ')
+	form_const_array_init()!
+	print('const_map_lit: ')
+	form_const_map_lit()!
+	print('const_range: ')
+	form_const_range()!
+	print('const_cast: ')
+	form_const_cast()!
+	print('const_or: ')
+	form_const_or()!
+	print('const_const: ')
+	form_const_const()!
+	print('const_static: ')
+	form_const_static()!
+	print('const_str_method: ')
+	form_const_str_method()!
+	print('const_multi_ret: ')
+	form_const_multi_ret()!
+	print('const_spawn: ')
+	form_const_spawn()!
+	print('const_defer: ')
+	form_const_defer()!
+	print('const_closure: ')
+	form_const_closure()!
+	print('const_lambda: ')
+	form_const_lambda()!
+	print('const_sort: ')
+	form_const_sort()!
+	print('const_assert: ')
+	form_const_assert()!
+	print('const_sizeof: ')
+	form_const_sizeof()!
+	print('const_typeof: ')
+	form_const_typeof()!
+	print('typeof_type: ')
+	form_typeof_type()!
+	print('const_dump: ')
+	form_const_dump()!
+	print('const_isref: ')
+	form_const_isref()!
+	print('const_append: ')
+	form_const_append()!
+	print('const_enum_key: ')
+	form_const_enum_key()!
+	print('enum_int: ')
+	form_enum_int()!
+	print('enum_from: ')
+	form_enum_from()!
+	print('enum_match: ')
+	form_enum_match()!
+	print('enum_eq: ')
+	form_enum_eq()!
+	print('enum_cast: ')
+	form_enum_cast()!
+	print('fn_call: ')
+	form_fn_call()!
+	print('fn_value: ')
+	form_fn_value()!
+	print('fn_value_arg: ')
+	form_fn_value_arg()!
+	print('fn_try: ')
+	form_fn_try()!
+	print('fn_or: ')
+	form_fn_or()!
+	print('fn_ifguard: ')
+	form_fn_ifguard()!
+	print('fn_ifguard_else: ')
+	form_fn_ifguard_else()!
+	print('fn_generic: ')
+	form_fn_generic()!
+	print('fn_generic_infer: ')
+	form_fn_generic_infer()!
+	print('fn_generic_type: ')
+	form_fn_generic_type()!
+	print('fn_spawn: ')
+	form_fn_spawn()!
+	print('static_call: ')
+	form_static_call()!
+	print('static_value: ')
+	form_static_value()!
+	print('method_value: ')
+	form_method_value()!
+	print('method_bound: ')
+	form_method_bound()!
+	print('struct_init: ')
+	form_struct_init()!
+	print('struct_ref: ')
+	form_struct_ref()!
+	print('struct_arr: ')
+	form_struct_arr()!
+	print('struct_map: ')
+	form_struct_map()!
+	print('gen_struct: ')
+	form_gen_struct()!
+	print('sum_is: ')
+	form_sum_is()!
+	print('sum_is_mod: ')
+	form_sum_is_mod()!
+	print('sum_as: ')
+	form_sum_as()!
+	print('sum_match: ')
+	form_sum_match()!
+	print('alias_cast: ')
+	form_alias_cast()!
+	print('iface: ')
+	form_iface()!
+	print('iface_is: ')
+	form_iface_is()!
+	print('glob_read: ')
+	form_glob_read()!
+	print('glob_inc: ')
+	form_glob_inc()!
+	print('glob_assign: ')
+	form_glob_assign()!
+	print('glob_op: ')
+	form_glob_op()!
+	print('glob_field: ')
+	form_glob_field()!
+	print('glob_arr: ')
+	form_glob_arr()!
+	print('glob_append: ')
+	form_glob_append()!
+	print('glob_for_mut: ')
+	form_glob_for_mut()!
+	print('glob_ref: ')
+	form_glob_ref()!
+	print('glob_unsafe: ')
+	form_glob_unsafe()!
+	print('glob_multi: ')
+	form_glob_multi()!
+	print('glob_method: ')
+	form_glob_method()!
+	print('glob_paren: ')
+	form_glob_paren()!
+	print('field_default: ')
+	form_field_default()!
+	print('param_type: ')
+	form_param_type()!
+	print('generic_body: ')
+	form_generic_body()!
+	print('generic_body2: ')
+	form_generic_body2()!
+	print('method_body: ')
+	form_method_body()!
+	print('g_infer: ')
+	form_g_infer()!
+	print('g_interp: ')
+	form_g_interp()!
+	print('g_str: ')
+	form_g_str()!
+	print('g_list: ')
+	form_g_list()!
+	print('g_cmp: ')
+	form_g_cmp()!
+	print('g_if: ')
+	form_g_if()!
+	print('g_ifval: ')
+	form_g_ifval()!
+	print('g_match: ')
+	form_g_match()!
+	print('g_closure: ')
+	form_g_closure()!
+	print('g_map: ')
+	form_g_map()!
+	print('g_filter: ')
+	form_g_filter()!
+	print('g_len: ')
+	form_g_len()!
+	print('g_first: ')
+	form_g_first()!
+	print('g_spawn: ')
+	form_g_spawn()!
+	print('g_arg: ')
+	form_g_arg()!
+	print('g_typeof: ')
+	form_g_typeof()!
+	print('g_dump: ')
+	form_g_dump()!
+	print('g_copy: ')
+	form_g_copy()!
+	print('g_copy_mut: ')
+	form_g_copy_mut()!
+	print('g_nested: ')
+	form_g_nested()!
+	print('g_nested_method: ')
+	form_g_nested_method()!
+	print('g_nested_set: ')
+	form_g_nested_set()!
+	print('g_sum_is: ')
+	form_g_sum_is()!
+	print('g_sum_match: ')
+	form_g_sum_match()!
+	print('g_sum_as: ')
+	form_g_sum_as()!
+	print('g_println: ')
+	form_g_println()!
+	print('g_neg: ')
+	form_g_neg()!
+	print('g_not: ')
+	form_g_not()!
+	print('g_index: ')
+	form_g_index()!
+	print('g_range: ')
+	form_g_range()!
+	print('g_slice: ')
+	form_g_slice()!
+	print('g_in: ')
+	form_g_in()!
+	print('g_ret: ')
+	form_g_ret()!
+	print('g_default: ')
+	form_g_default()!
+	print('g_generic: ')
+	form_g_generic()!
+	print('g_lit: ')
+	form_g_lit()!
+	print('g_assign_field: ')
+	form_g_assign_field()!
+	print('g_deref: ')
+	form_g_deref()!
+	print('c_str: ')
+	form_c_str()!
+	print('c_infer: ')
+	form_c_infer()!
+	print('c_ifval: ')
+	form_c_ifval()!
+	print('c_name_len: ')
+	form_c_name_len()!
+	print('c_name_idx: ')
+	form_c_name_idx()!
+	print('c_name_cmp: ')
+	form_c_name_cmp()!
+	print('c_name_add: ')
+	form_c_name_add()!
+	print('ct_for: ')
+	form_ct_for()!
+}
+@@@ ctl/a/sites/names.v
+module sites
+
+const shapx = 'abc'
+pub fn local() int { return shapx.len }
+@@@ ctl/main.v
+module main
+
+import a.sites
+
+fn main() {
+	sites.run()!
+	println(sites.local())
+}

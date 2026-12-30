@@ -1,0 +1,1 @@
+"$V" $F -nocolor -o prog . > log 2>&1; echo "rc=$?"; grep -o "error: .*" log | head -4

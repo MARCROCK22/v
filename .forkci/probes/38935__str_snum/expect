@@ -1,0 +1,16 @@
+SNum arr same=true [snum] / [snum]
+[snum]
+[snum]
+SNum map same=true {'k': snum} / {'k': snum}
+{'k': snum}
+{'k': snum}
+SNum opt same=true Option(snum) / Option(snum)
+Option(snum)
+Option(snum)
+SNum fix same=true [snum] / [snum]
+[snum]
+[snum]
+SNum arr2 same=true [[snum]] / [[snum]]
+[[snum]]
+[[snum]]
+SNum gen same=true [snum] / [snum]

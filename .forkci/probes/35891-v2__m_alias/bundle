@@ -1,0 +1,168 @@
+@@@ clash/v.mod
+Module { name: 'repro' }
+@@@ clash/a/shape/shape.v
+@[has_globals]
+module shape
+
+pub const sides = [3, 4]
+pub const size = 5
+pub const name = 'shp'
+pub const origin = Point{x: 7, y: 8}
+pub const table = {'a': 1, 'b': 2}
+
+pub struct Point {
+pub mut:
+	x int
+	y int
+}
+pub fn (p Point) sum() int { return p.x + p.y }
+pub fn Point.new(x int) Point { return Point{x: x, y: 1} }
+pub enum Color { red green blue }
+pub type Sum = int | string | Point
+pub type Num = int
+pub interface Summer { sum() int }
+pub struct Gen[T] {
+pub:
+	v T
+}
+pub fn make(n int) Point { return Point{x: n, y: n} }
+pub fn try(n int) !int { if n < 0 { return error('neg') } return n }
+pub fn opt(n int) ?int { if n < 0 { return none } return n }
+pub fn id[T](x T) T { return x }
+pub fn apply(f fn (int) Point, n int) Point { return f(n) }
+pub __global counter = 10
+pub __global pt = Point{x: 1, y: 2}
+pub __global arr = [1, 2, 3]
+pub __global sm = Sum(3)
+pub __global on = true
+pub struct Outer {
+pub mut:
+	inner Point
+	n int = 6
+}
+pub __global outer = Outer{inner: Point{x: 4, y: 5}}
+@@@ clash/a/sites/sites.v
+module sites
+
+import a.shape as figure
+
+pub fn run() ! { x := figure.counter
+	println(x)
+	println('${figure.pt.sum()} ${figure.arr} ${figure.size}')
+	figure.counter += 2
+	println(figure.counter) }
+@@@ clash/a/sites/names.v
+module sites
+
+struct Info {
+	size string = 'W'
+	sides map[string]int = {'q': 1}
+	origin f64 = 1.5
+	table int = 3
+	counter bool = true
+	arr string = 'W'
+	pt []string = ['W']
+	name int = 99
+	sm f64 = 2.5
+	on string = 'W'
+	outer int = 5
+	make int = 4
+	apply f64 = 0.5
+	try bool = true
+	id string = 'W'
+}
+const figure = Info{}
+pub fn local() string { return figure.size }
+@@@ clash/main.v
+module main
+
+import a.sites
+
+fn main() {
+	sites.run()!
+	println(sites.local())
+}
+@@@ ctl/v.mod
+Module { name: 'repro' }
+@@@ ctl/a/shape/shape.v
+@[has_globals]
+module shape
+
+pub const sides = [3, 4]
+pub const size = 5
+pub const name = 'shp'
+pub const origin = Point{x: 7, y: 8}
+pub const table = {'a': 1, 'b': 2}
+
+pub struct Point {
+pub mut:
+	x int
+	y int
+}
+pub fn (p Point) sum() int { return p.x + p.y }
+pub fn Point.new(x int) Point { return Point{x: x, y: 1} }
+pub enum Color { red green blue }
+pub type Sum = int | string | Point
+pub type Num = int
+pub interface Summer { sum() int }
+pub struct Gen[T] {
+pub:
+	v T
+}
+pub fn make(n int) Point { return Point{x: n, y: n} }
+pub fn try(n int) !int { if n < 0 { return error('neg') } return n }
+pub fn opt(n int) ?int { if n < 0 { return none } return n }
+pub fn id[T](x T) T { return x }
+pub fn apply(f fn (int) Point, n int) Point { return f(n) }
+pub __global counter = 10
+pub __global pt = Point{x: 1, y: 2}
+pub __global arr = [1, 2, 3]
+pub __global sm = Sum(3)
+pub __global on = true
+pub struct Outer {
+pub mut:
+	inner Point
+	n int = 6
+}
+pub __global outer = Outer{inner: Point{x: 4, y: 5}}
+@@@ ctl/a/sites/sites.v
+module sites
+
+import a.shape as figure
+
+pub fn run() ! { x := figure.counter
+	println(x)
+	println('${figure.pt.sum()} ${figure.arr} ${figure.size}')
+	figure.counter += 2
+	println(figure.counter) }
+@@@ ctl/a/sites/names.v
+module sites
+
+struct Info {
+	size string = 'W'
+	sides map[string]int = {'q': 1}
+	origin f64 = 1.5
+	table int = 3
+	counter bool = true
+	arr string = 'W'
+	pt []string = ['W']
+	name int = 99
+	sm f64 = 2.5
+	on string = 'W'
+	outer int = 5
+	make int = 4
+	apply f64 = 0.5
+	try bool = true
+	id string = 'W'
+}
+const figurx = Info{}
+pub fn local() string { return figurx.size }
+@@@ ctl/main.v
+module main
+
+import a.sites
+
+fn main() {
+	sites.run()!
+	println(sites.local())
+}

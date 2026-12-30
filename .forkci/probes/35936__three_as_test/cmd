@@ -1,0 +1,1 @@
+"$V" $F lib/app/sub/zone/zone_test.v; echo "cold $?"; "$V" $F lib/app/sub/zone/zone_test.v; echo "warm $?"; "$V" $F -nocache lib/app/sub/zone/zone_test.v; echo "nocache $?"

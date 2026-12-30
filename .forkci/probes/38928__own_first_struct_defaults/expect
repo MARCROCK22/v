@@ -1,0 +1,16 @@
+['a', 'b']
+{'x': 1}
+circle 7
+[1, 2, 3]
+false
+Sum(Rich{
+    tags: ['a', 'b']
+    names: {'x': 1}
+    item: Item{
+        n: 0
+        shape: Shape(Circle{
+            radius: 7
+        })
+    }
+    fixed: [1, 2, 3]
+})

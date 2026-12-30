@@ -1,0 +1,1 @@
+"$V" $F -d nop_dump run . 2>/dev/null ; "$V" $F -d nop_dump -o out.c . ; grep -cE "Version__str|Version_str" out.c; true

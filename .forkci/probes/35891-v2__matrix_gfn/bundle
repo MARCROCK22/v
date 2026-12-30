@@ -1,0 +1,440 @@
+@@@ clash/v.mod
+Module { name: 'repro' }
+@@@ clash/a/gadget/gadget.v
+module gadget
+
+pub const classes = [1, 2]
+pub const answer = 42
+pub const name = 'gname'
+pub const size = 3
+
+pub enum Color {
+	red
+	green
+}
+
+pub struct Box {
+pub mut:
+	x int
+}
+
+pub fn (b Box) twice() int {
+	return b.x * 2
+}
+
+pub fn (mut b Box) grow() {
+	b.x++
+}
+
+pub fn bump(mut b Box) {
+	b.x += 10
+}
+
+pub fn make(x int) Box {
+	return Box{
+		x: x
+	}
+}
+
+pub fn Box.new(x int) Box {
+	return Box{
+		x: x
+	}
+}
+
+pub fn id[T](x T) T {
+	return x
+}
+
+pub fn maybe(x int) ?int {
+	if x > 0 {
+		return x
+	}
+	return none
+}
+
+pub type Num = int
+
+pub const origin = Box{
+	x: 77
+}
+
+pub __global counter = 10
+pub __global gbox = Box{x: 5}
+pub __global garr = [1, 2, 3]
+pub __global gmap = {'a': 1}
+@@@ clash/a/sites/sites.v
+module sites
+
+import a.gadget
+
+const from_const = gadget.answer + 1
+
+struct Holder {
+	n int           = gadget.answer
+	c gadget.Color = gadget.Color.green
+	a []int         = gadget.classes
+}
+
+fn count(a []int) int {
+	return a.len
+}
+
+fn apply(f fn (int) gadget.Box, x int) int {
+	return f(x).x
+}
+
+fn gen[T](x T) string {
+	mut s := '${x}'
+	for c in gadget.classes {
+		s += '${c}'
+	}
+	return s + gadget.answer.str() + gadget.Color.green.str() + '${gadget.classes.len}'
+}
+
+pub fn all() {
+	println(count(gadget.classes))
+	println(gadget.classes.len)
+	println(gadget.classes[1])
+	println(gadget.answer)
+	println(gadget.name)
+	println(gadget.name.len)
+	println(gadget.origin.x)
+	println(gadget.origin.twice())
+	println(gadget.make(3).x)
+	println(gadget.make(3).twice())
+	println(gadget.Box{ x: 5 }.x)
+	println(gadget.Color.green)
+	println(int(gadget.Color.green))
+	println(gadget.Box.new(6).x)
+	println(gadget.id[int](7) + gadget.id(1))
+	f := gadget.make
+	println(f(4).x)
+	println(apply(gadget.make, 8))
+	println(int(gadget.Num(9)))
+	mut s := 0
+	for c in gadget.classes {
+		s += c
+	}
+	for i in 0 .. gadget.size {
+		s += i
+	}
+	println(s)
+	println('${gadget.answer} ${gadget.classes} ${gadget.name}')
+	g := fn () int {
+		return gadget.answer + gadget.classes[0]
+	}
+	println(g())
+	println(from_const)
+	println(Holder{}.n + Holder{}.a.len)
+	println(Holder{}.c)
+	println(gen(1))
+	println(gen('q'))
+	println(gadget.maybe(0) or { gadget.answer })
+	if v := gadget.maybe(5) {
+		println(v)
+	}
+	println(1 in gadget.classes)
+	println(gadget.classes.map(it * 2))
+	println(gadget.classes.filter(it > 1))
+	mut cl := gadget.classes.clone()
+	cl << gadget.classes
+	cl << gadget.answer
+	println(cl)
+	println(gadget.classes[..1])
+	fixed := [gadget.size]int{}
+	println(fixed.len)
+	col := gadget.Color.red
+	println(match col {
+		.red { 'is red' }
+		else { 'other' }
+	})
+	println(if gadget.answer == 42 { gadget.answer } else { -gadget.answer })
+	p := &gadget.origin
+	println(p.x)
+	t := spawn gadget.make(12)
+	println(t.wait().x)
+	x := gadget.origin
+	println(x)
+	mut mp := {
+		gadget.name: gadget.answer
+	}
+	mp[gadget.name]++
+	println(mp)
+	println(sizeof(gadget.Box))
+	println(typeof(gadget.answer).name)
+	assert gadget.answer == 42
+	gadget.counter++
+	gadget.counter += 2
+	gadget.counter = gadget.counter + 1
+	gadget.gbox.x = 6
+	println(gadget.counter)
+	println(gadget.gbox.x)
+	println(gadget.gbox.x)
+	gadget.garr << 4
+	gadget.garr[0] = 9
+	for mut e in gadget.garr {
+		e++
+	}
+	println(gadget.garr)
+	gadget.gmap['b'] = 2
+	println(gadget.gmap)
+	println(gadget.gmap['a'] or { 0 })
+	r := &gadget.gbox
+	println(r.x)
+	unsafe {
+		gadget.counter = 50
+	}
+	println(gadget.counter)
+	gadget.counter, gadget.gbox.x = 1, 2
+	println(gadget.counter + gadget.gbox.x)
+	println(gadget.gbox)
+	arr := [gadget.answer, gadget.size]
+	println(arr)
+	println(dump(gadget.answer))
+	defer {
+		println(gadget.answer)
+	}
+	anyv := gadget.Color.green
+	println(anyv == .green)
+}
+@@@ clash/a/sites/more.v
+module sites
+
+fn gadget[T](x T) T {
+	return x
+}
+
+pub fn other() {
+	println(gadget(5))
+	println(gadget[string]('z'))
+}
+@@@ clash/main.v
+module main
+
+import a.sites
+
+fn main() {
+	sites.all()
+	sites.other()
+}
+@@@ ctl/v.mod
+Module { name: 'repro' }
+@@@ ctl/a/gadget/gadget.v
+module gadget
+
+pub const classes = [1, 2]
+pub const answer = 42
+pub const name = 'gname'
+pub const size = 3
+
+pub enum Color {
+	red
+	green
+}
+
+pub struct Box {
+pub mut:
+	x int
+}
+
+pub fn (b Box) twice() int {
+	return b.x * 2
+}
+
+pub fn (mut b Box) grow() {
+	b.x++
+}
+
+pub fn bump(mut b Box) {
+	b.x += 10
+}
+
+pub fn make(x int) Box {
+	return Box{
+		x: x
+	}
+}
+
+pub fn Box.new(x int) Box {
+	return Box{
+		x: x
+	}
+}
+
+pub fn id[T](x T) T {
+	return x
+}
+
+pub fn maybe(x int) ?int {
+	if x > 0 {
+		return x
+	}
+	return none
+}
+
+pub type Num = int
+
+pub const origin = Box{
+	x: 77
+}
+
+pub __global counter = 10
+pub __global gbox = Box{x: 5}
+pub __global garr = [1, 2, 3]
+pub __global gmap = {'a': 1}
+@@@ ctl/a/sites/sites.v
+module sites
+
+import a.gadget
+
+const from_const = gadget.answer + 1
+
+struct Holder {
+	n int           = gadget.answer
+	c gadget.Color = gadget.Color.green
+	a []int         = gadget.classes
+}
+
+fn count(a []int) int {
+	return a.len
+}
+
+fn apply(f fn (int) gadget.Box, x int) int {
+	return f(x).x
+}
+
+fn gen[T](x T) string {
+	mut s := '${x}'
+	for c in gadget.classes {
+		s += '${c}'
+	}
+	return s + gadget.answer.str() + gadget.Color.green.str() + '${gadget.classes.len}'
+}
+
+pub fn all() {
+	println(count(gadget.classes))
+	println(gadget.classes.len)
+	println(gadget.classes[1])
+	println(gadget.answer)
+	println(gadget.name)
+	println(gadget.name.len)
+	println(gadget.origin.x)
+	println(gadget.origin.twice())
+	println(gadget.make(3).x)
+	println(gadget.make(3).twice())
+	println(gadget.Box{ x: 5 }.x)
+	println(gadget.Color.green)
+	println(int(gadget.Color.green))
+	println(gadget.Box.new(6).x)
+	println(gadget.id[int](7) + gadget.id(1))
+	f := gadget.make
+	println(f(4).x)
+	println(apply(gadget.make, 8))
+	println(int(gadget.Num(9)))
+	mut s := 0
+	for c in gadget.classes {
+		s += c
+	}
+	for i in 0 .. gadget.size {
+		s += i
+	}
+	println(s)
+	println('${gadget.answer} ${gadget.classes} ${gadget.name}')
+	g := fn () int {
+		return gadget.answer + gadget.classes[0]
+	}
+	println(g())
+	println(from_const)
+	println(Holder{}.n + Holder{}.a.len)
+	println(Holder{}.c)
+	println(gen(1))
+	println(gen('q'))
+	println(gadget.maybe(0) or { gadget.answer })
+	if v := gadget.maybe(5) {
+		println(v)
+	}
+	println(1 in gadget.classes)
+	println(gadget.classes.map(it * 2))
+	println(gadget.classes.filter(it > 1))
+	mut cl := gadget.classes.clone()
+	cl << gadget.classes
+	cl << gadget.answer
+	println(cl)
+	println(gadget.classes[..1])
+	fixed := [gadget.size]int{}
+	println(fixed.len)
+	col := gadget.Color.red
+	println(match col {
+		.red { 'is red' }
+		else { 'other' }
+	})
+	println(if gadget.answer == 42 { gadget.answer } else { -gadget.answer })
+	p := &gadget.origin
+	println(p.x)
+	t := spawn gadget.make(12)
+	println(t.wait().x)
+	x := gadget.origin
+	println(x)
+	mut mp := {
+		gadget.name: gadget.answer
+	}
+	mp[gadget.name]++
+	println(mp)
+	println(sizeof(gadget.Box))
+	println(typeof(gadget.answer).name)
+	assert gadget.answer == 42
+	gadget.counter++
+	gadget.counter += 2
+	gadget.counter = gadget.counter + 1
+	gadget.gbox.x = 6
+	println(gadget.counter)
+	println(gadget.gbox.x)
+	println(gadget.gbox.x)
+	gadget.garr << 4
+	gadget.garr[0] = 9
+	for mut e in gadget.garr {
+		e++
+	}
+	println(gadget.garr)
+	gadget.gmap['b'] = 2
+	println(gadget.gmap)
+	println(gadget.gmap['a'] or { 0 })
+	r := &gadget.gbox
+	println(r.x)
+	unsafe {
+		gadget.counter = 50
+	}
+	println(gadget.counter)
+	gadget.counter, gadget.gbox.x = 1, 2
+	println(gadget.counter + gadget.gbox.x)
+	println(gadget.gbox)
+	arr := [gadget.answer, gadget.size]
+	println(arr)
+	println(dump(gadget.answer))
+	defer {
+		println(gadget.answer)
+	}
+	anyv := gadget.Color.green
+	println(anyv == .green)
+}
+@@@ ctl/a/sites/more.v
+module sites
+
+fn zz_twin[T](x T) T {
+	return x
+}
+
+pub fn other() {
+	println(zz_twin(5))
+	println(zz_twin[string]('z'))
+}
+@@@ ctl/main.v
+module main
+
+import a.sites
+
+fn main() {
+	sites.all()
+	sites.other()
+}

@@ -1,0 +1,2 @@
+i() { k=$1; shift; o=$("$V" $F "$@" run . 2>> err.txt); echo "$k $o rc $?"; }
+i serial -no-parallel; i gcc -cc gcc; i gcc-serial -cc gcc -no-parallel

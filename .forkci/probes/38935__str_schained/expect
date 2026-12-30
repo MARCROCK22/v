@@ -1,0 +1,16 @@
+SChained arr same=true [snum] / [snum]
+[snum]
+[snum]
+SChained map same=true {'k': snum} / {'k': snum}
+{'k': snum}
+{'k': snum}
+SChained opt same=true Option(SChained(snum)) / Option(SChained(snum))
+Option(SChained(snum))
+Option(SChained(snum))
+SChained fix same=true [snum] / [snum]
+[snum]
+[snum]
+SChained arr2 same=true [[snum]] / [[snum]]
+[[snum]]
+[[snum]]
+SChained gen same=true [snum] / [snum]

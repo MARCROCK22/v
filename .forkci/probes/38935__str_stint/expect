@@ -1,0 +1,16 @@
+STint arr same=true [stint] / [stint]
+[stint]
+[stint]
+STint map same=true {'k': stint} / {'k': stint}
+{'k': stint}
+{'k': stint}
+STint opt same=true Option(stint) / Option(stint)
+Option(stint)
+Option(stint)
+STint fix same=true [stint] / [stint]
+[stint]
+[stint]
+STint arr2 same=true [[stint]] / [[stint]]
+[[stint]]
+[[stint]]
+STint gen same=true [stint] / [stint]

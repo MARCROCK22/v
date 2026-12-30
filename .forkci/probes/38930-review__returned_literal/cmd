@@ -1,0 +1,1 @@
+"$V" -ownership -gc none $F -o prog . && ./prog

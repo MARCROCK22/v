@@ -1,0 +1,9 @@
+module main
+
+import m
+import b.lib as other
+
+fn main() {
+	println(m.Box{}.f)
+	println(int(other.Kind.two))
+}

@@ -1,0 +1,96 @@
+@@@ clash/v.mod
+Module { name: 'repro' }
+@@@ clash/a/shape/shape.v
+@[has_globals]
+module shape
+pub const size = 5
+pub const sides = [3, 4]
+pub fn make(n int) int { return n }
+pub fn id[T](x T) T { return x }
+pub struct P { pub mut: x int }
+pub fn P.new(x int) P { return P{x: x} }
+pub fn (p P) twice() int { return p.x * 2 }
+pub __global counter = 10
+pub __global cfg = 10
+@@@ clash/a/sites/sites.v
+module sites
+
+import a.shape
+
+fn gen[T](v T) string { mut s := 0
+ for x in shape.sides { s += x }
+ shape.counter++
+ f := shape.P.new
+ return '${s} ${shape.counter} ${f(2).twice()} ${shape.id[T](v)} ${shape.sides.map(it * shape.size)}' }
+pub fn run() { println(zz()) }
+@@@ clash/a/sites/names.v
+module sites
+
+struct Info {
+mut:
+	size int = 77
+	sides []int = [70, 71, 72]
+	tab map[string]int = {'q': 1}
+	cb fn (int) int = plus
+}
+fn plus(n int) int { return n + 100 }
+fn (i Info) make(n int) int { return 1000 + n }
+fn (i Info) again() Info { return i }
+fn shape() Info { return Info{} }
+fn zz() string { return gen(1) + gen('a') + shape().size.str() }
+@@@ clash/main.v
+module main
+
+import a.sites
+
+fn main() {
+	sites.run()
+}
+@@@ ctl/v.mod
+Module { name: 'repro' }
+@@@ ctl/a/shape/shape.v
+@[has_globals]
+module shape
+pub const size = 5
+pub const sides = [3, 4]
+pub fn make(n int) int { return n }
+pub fn id[T](x T) T { return x }
+pub struct P { pub mut: x int }
+pub fn P.new(x int) P { return P{x: x} }
+pub fn (p P) twice() int { return p.x * 2 }
+pub __global counter = 10
+pub __global cfg = 10
+@@@ ctl/a/sites/sites.v
+module sites
+
+import a.shape
+
+fn gen[T](v T) string { mut s := 0
+ for x in shape.sides { s += x }
+ shape.counter++
+ f := shape.P.new
+ return '${s} ${shape.counter} ${f(2).twice()} ${shape.id[T](v)} ${shape.sides.map(it * shape.size)}' }
+pub fn run() { println(zz()) }
+@@@ ctl/a/sites/names.v
+module sites
+
+struct Info {
+mut:
+	size int = 77
+	sides []int = [70, 71, 72]
+	tab map[string]int = {'q': 1}
+	cb fn (int) int = plus
+}
+fn plus(n int) int { return n + 100 }
+fn (i Info) make(n int) int { return 1000 + n }
+fn (i Info) again() Info { return i }
+fn shapx() Info { return Info{} }
+fn zz() string { return gen(1) + gen('a') + shapx().size.str() }
+@@@ ctl/main.v
+module main
+
+import a.sites
+
+fn main() {
+	sites.run()
+}

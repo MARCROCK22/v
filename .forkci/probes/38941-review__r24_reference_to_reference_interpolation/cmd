@@ -1,0 +1,1 @@
+"$V" $F run . ; "$V" $F -o out.c . ; grep -cE "Plain__str|Plain_str" out.c; true

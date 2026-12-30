@@ -1,0 +1,8 @@
+BASE_SHA=778faceebf05b385216520f203c7c481586ed121
+OSES='ubuntu-24.04 windows-2025'
+FLAGS='default|-cc gcc|-no-parallel'
+SUITE_LINUX='vlib cmd/tools'
+SHARDS_LINUX=12
+SUITE_WINDOWS='vlib/v/tests vlib/v/gen/c vlib/v/transform vlib/v/markused vlib/v/compiler_errors_test.v'
+SHARDS_WINDOWS=8
+PROBE_FLAGS='default'

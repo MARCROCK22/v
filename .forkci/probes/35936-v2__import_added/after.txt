@@ -1,0 +1,18 @@
+module zone
+
+import lib.zone
+
+struct State {
+mut:
+	n ?int
+}
+
+const state = &State{}
+
+pub fn next() int {
+	mut s := unsafe { state }
+	return s.n or {
+		s.n = zone.number()
+		zone.number() + 1
+	}
+}
