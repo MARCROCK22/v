@@ -1,0 +1,1 @@
+export ASAN_OPTIONS=detect_leaks=0; "$V" $F -gc none -cflags "-fsanitize=address,undefined" -o prog . && ./prog

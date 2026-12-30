@@ -1,0 +1,7 @@
+import answers
+import lib
+
+fn main() {
+	a := lib.unused()
+	println(a.a + a.b + lib.used() + answers.answer())
+}

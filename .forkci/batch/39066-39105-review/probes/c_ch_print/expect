@@ -1,0 +1,3 @@
+chan int{
+    cap: 2, closed: false
+}

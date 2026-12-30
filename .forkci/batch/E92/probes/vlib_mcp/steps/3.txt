@@ -1,0 +1,9 @@
+import mcp
+
+fn main() {
+	r := mcp.decode_request('{"jsonrpc":"2.0","method":"ping","id":1}') or {
+		println(err)
+		return
+	}
+	println(r.method)
+}

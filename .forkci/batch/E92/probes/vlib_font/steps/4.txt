@@ -1,0 +1,6 @@
+import text.font
+
+fn main() {
+	println(font.textfont_dump([u8(1), 2]) or { err.msg() })
+	println(font.textfont_load('x') or { []u8{} })
+}

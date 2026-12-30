@@ -1,0 +1,14 @@
+struct User {
+	id   int
+	name string
+}
+
+fn main() {
+	$for field in User.fields {
+		$if field.name[0..1] != 'n' {
+			println('${field.name} then')
+		} $else {
+			println('${field.name} else')
+		}
+	}
+}

@@ -1,0 +1,6 @@
+import mcp
+
+fn main() {
+	println(mcp.new_response(1, 'ok', mcp.ResponseError{}).encode())
+	println(mcp.new_response(1, 'ok', mcp.ResponseError{ code: 7, message: 'no' }).encode())
+}

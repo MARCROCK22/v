@@ -1,0 +1,8 @@
+BASE_SHA=8b5595c7eeecc1e94fedbda81ae32bc64e9a4a28
+BASE_RUN_CFG=52624607664
+OSES='ubuntu-24.04'
+FLAGS='default|-cc gcc|-cc clang -no-parallel'
+NEW_PROD=0
+PROBE_JOBS=4
+NEAR='vlib/v/transform vlib/v/markused vlib/v/tests/generics vlib/v/tests/skip_unused vlib/v/tests/cached_declarations_test.v vlib/v/tests/program_executable_cache_test.v vlib/v/tests/usecache_interface_index_symbol_test.v vlib/math/fractions vlib/datatypes'
+

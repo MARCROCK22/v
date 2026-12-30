@@ -1,0 +1,9 @@
+import net.grpc
+
+fn main() {
+	mut c := grpc.Client{}
+	c.unary('/a.B/C', 'x'.bytes()) or {
+		println('failed')
+		return
+	}
+}

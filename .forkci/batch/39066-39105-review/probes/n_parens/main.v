@@ -1,0 +1,22 @@
+const a = u8(1)
+const b = i8(-128)
+const r0 = int(-(-b))
+const r1 = int(~(~a))
+const r2 = int((~a) >> 1)
+const r3 = int(~a & 0x0f)
+const r4 = int(~a ^ a)
+
+fn main() {
+	la := u8(1)
+	lb := i8(-128)
+	f0 := int(-(-lb))
+	println('${r0} ${f0}')
+	f1 := int(~(~la))
+	println('${r1} ${f1}')
+	f2 := int((~la) >> 1)
+	println('${r2} ${f2}')
+	f3 := int(~la & 0x0f)
+	println('${r3} ${f3}')
+	f4 := int(~la ^ la)
+	println('${r4} ${f4}')
+}

@@ -1,0 +1,115 @@
+diff --git a/vlib/v/modulecache/modulecache.v b/vlib/v/modulecache/modulecache.v
+index 962d8e58acea738937d15ea22cd1931fad796f62..4e12103ed3ea34eca89896f599d98a492ca02d1a 100644
+--- a/vlib/v/modulecache/modulecache.v
++++ b/vlib/v/modulecache/modulecache.v
+@@ -771,8 +771,8 @@ fn source_file_facts(path string) ?SourceFileFacts {
+ }
+ 
+ // source_file_facts_kind names the facts in the memo of file hashes; it changes
+-// with their encoding (encode_source_fact_names).
+-const source_file_facts_kind = 'facts4'
++// with their encoding (encode_source_fact_names), and with the rules that find them.
++const source_file_facts_kind = 'facts6'
+ 
+ fn source_file_facts_uncached(path string) string {
+ 	source := os.read_file(path) or { return '' }
+@@ -9591,8 +9591,9 @@ fn c_string_expr_text(value string) string {
+ 	return out.str()
+ }
+ 
+-// Conservative lexical detection: false positives merely disable caching.
+-// Declaration-only cache headers cannot yet carry inherited contract metadata.
++// source_contains_spec_contracts reports whether `source` declares a `spec fn` or a
++// `spec interface`. Such a module is not cached: declaration-only cache headers cannot
++// yet carry inherited contract metadata.
+ fn source_contains_spec_contracts(source string) bool {
+ 	mut offset := 0
+ 	for offset < source.len {
+@@ -9607,8 +9608,34 @@ fn source_contains_spec_contracts(source string) bool {
+ 		next := skip_signature_space_and_comments(source, offset)
+ 		if next < source.len && (source[next..].starts_with('fn')
+ 			|| source[next..].starts_with('interface')) {
++			// The words can also be in a comment (`// see the spec` above a function) or
++			// in a string. Only text that has them is read as tokens.
++			return tokens_contain_spec_contracts(source)
++		}
++	}
++	return false
++}
++
++fn tokens_contain_spec_contracts(source string) bool {
++	mut s := scanner.new_scanner(&pref.Preferences{}, .normal)
++	s.init(unsafe { nil }, source)
++	mut tok := s.scan()
++	for tok != .eof {
++		is_spec := tok == .name && s.lit == 'spec'
++		tok = s.scan()
++		if !is_spec {
++			continue
++		}
++		if tok == .key_interface {
+ 			return true
+ 		}
++		if tok == .key_fn {
++			// A function has a name here. `spec fn (int) int` is a field called `spec`.
++			tok = s.scan()
++			if tok == .name {
++				return true
++			}
++		}
+ 	}
+ 	return false
+ }
+diff --git a/vlib/v/modulecache/modulecache_test.v b/vlib/v/modulecache/modulecache_test.v
+index 2313bad05eb8a7577eff089bda16191223ff93da..a827447149b15054ce2d4e75d650bf659ff43296 100644
+--- a/vlib/v/modulecache/modulecache_test.v
++++ b/vlib/v/modulecache/modulecache_test.v
+@@ -1087,6 +1087,48 @@ fn test_source_uses_pseudo_in_quoted_compile_time_paths() {
+ 	assert source_uses_pseudo(r"module m\n\npub const root = 'root ${@VMODROOT}'", roots)
+ }
+ 
++fn test_source_contains_spec_contracts_reads_declarations_only() {
++	for declaration in [
++		'spec fn small(x int) bool { return x < 9 }',
++		'spec interface Stepper { step(x u32) u32 { ensures result == x } }',
++		'spec /* a comment */ fn small(x int) bool { return x < 9 }',
++		"const s = 'the spec'\n\n// it's the spec\nfn f() {}\n\nspec fn small(x int) bool { return x < 9 }",
++		"fn f(m map[string]int) string { return '\${m['spec']} fn' }\n\nspec fn small(x int) bool { return x < 9 }",
++	] {
++		assert source_contains_spec_contracts('module m\n\n${declaration}\n'), declaration
++	}
++	for declaration in [
++		'// f returns the number of the spec\nfn f() int { return 3 }',
++		'// f follows the spec\n// interface by interface\nfn f() int { return 3 }',
++		'/* see the spec */\ninterface Reader { read() int }',
++		"const s = 'spec fn small(x int) bool'",
++		'const s = "spec interface"',
++		"const s = r'spec fn small(x int) bool'",
++		"const s = 'n: \${n} spec fn small'",
++		'struct S {\n\tspec fn (int) int\n}',
++		'fn f(spec int) int {\n\tx := spec\n\tfn () {}()\n\treturn x\n}',
++		'fn special() {}\n\nfn inspec() {}\n\nfn f() {}',
++	] {
++		assert !source_contains_spec_contracts('module m\n\n${declaration}\n'), declaration
++	}
++}
++
++fn test_comment_that_ends_in_spec_leaves_its_module_cacheable() {
++	root := os.join_path(os.vtmp_dir(), 'v_modulecache_spec_comment_${os.getpid()}')
++	os.rmdir_all(root) or {}
++	os.mkdir_all(root) or { panic(err) }
++	defer {
++		os.rmdir_all(root) or {}
++	}
++	commented := os.join_path(root, 'commented.v')
++	os.write_file(commented, 'module m\n\n// f returns the number of the spec\nfn f() int { return 3 }\n')!
++	assert source_signature_details([commented], '', '').cacheable
++	contract := os.join_path(root, 'contract.v')
++	os.write_file(contract, 'module m\n\nspec fn small(x int) bool { return x < 9 }\n')!
++	assert !source_signature_details([contract], '', '').cacheable
++	assert !source_signature_details([commented, contract], '', '').cacheable
++}
++
+ fn test_declaration_source_lines_match_as_trimmed_lines() {
+ 	// Lines are compared without their surrounding space, as `trim_space` leaves them.
+ 	source := 'module m\n\n  pub const answer= 42 \t\nconst width \r\n\t__global counter = 0\nconst (\n\tcount = 1\n)\n'
