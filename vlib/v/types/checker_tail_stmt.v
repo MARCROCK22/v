@@ -12994,8 +12994,32 @@ fn type_implements_interface_guarded(tc &TypeChecker, actual &Type, expected Int
 		}
 		return true
 	}
-	concrete_name_id := method_type_name(clean)
+	concrete_name_id := tc.lock_main_homonym_name(method_type_name(clean))
 	return concrete_name_id != 0 && named_type_implements_interface_guarded(tc, concrete_name_id, expected.source_type_id(), visited)
+}
+
+// lock_main_homonym_name returns the bare name of a main type as `main.Name` when the
+// current module sees a type of the same name, which a lookup there would find instead.
+fn (tc &TypeChecker) lock_main_homonym_name(name_id u32) u32 {
+	if name_id == 0 || tc.cur_module in ['', 'main', 'builtin']
+		|| flat.source_type_shape(name_id).has(.dotted) || is_builtin_type_name_id(name_id) {
+		return name_id
+	}
+	syntax := flat.source_type_syntax(name_id)
+	decl_id := if syntax.generic_app_valid() { syntax.generic_app_base() } else { name_id }
+	homonym_id := tc.qualify_type_name(decl_id)
+	if homonym_id == decl_id || !tc.type_symbol_known(homonym_id) {
+		return name_id
+	}
+	owner := tc.struct_modules[decl_id] or {
+		tc.sum_modules[decl_id] or {
+			tc.enum_modules[decl_id] or { tc.type_alias_modules[decl_id] or { return name_id } }
+		}
+	}
+	if owner !in ['', 'main'] {
+		return name_id
+	}
+	return flat.source_type_composition_two(.qualified, checker_source_main_module, name_id)
 }
 
 fn (tc &TypeChecker) builtin_array_field_type(name string) ?Type {
@@ -14803,7 +14827,7 @@ fn (tc &TypeChecker) concrete_alias_targets(concrete_name_id u32, qualified_id u
 			alias_target_source_id
 		}
 		if alias_target_id != alias_id && alias_target_id != concrete_name_id {
-			targets << alias_target_id
+			targets << tc.lock_main_homonym_name(alias_target_id)
 		}
 	}
 	if !isnil(memo) {
@@ -16263,8 +16287,9 @@ pub fn (tc &TypeChecker) struct_fields_for_type(struct_name_id u32) []StructFiel
 	return tc.struct_fields_for_init(struct_name_id)
 }
 
+// struct_field_type returns the semantic type of a struct field.
 @[direct_array_access; inline]
-fn (tc &TypeChecker) struct_field_type(struct_name_id u32, field_name string) ?Type {
+pub fn (tc &TypeChecker) struct_field_type(struct_name_id u32, field_name string) ?Type {
 	if !isnil(tc.type_cache) {
 		cache := tc.type_cache
 		slot := struct_field_cache_slot(struct_name_id, field_name)

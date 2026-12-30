@@ -1258,6 +1258,12 @@ fn (t &Transformer) interface_concrete_impl_name(name_id u32) ?u32 {
 	if shape.has(.dotted) && interface_concrete_primitive_type(syntax.unqualified()) {
 		return syntax.unqualified()
 	}
+	// The dispatch tables spell a locked main type bare.
+	unlocked_id := syntax.main_unlocked()
+	if unlocked_id != name_id
+		&& (unlocked_id in t.tc.structs || t.tc.type_aliases.contains(unlocked_id) || unlocked_id in t.tc.enum_names) {
+		return unlocked_id
+	}
 	if syntax.generic_app_valid() && !t.generic_arg_is_unresolved(name_id) {
 		base := syntax.generic_app_base()
 		if base in t.tc.structs || t.tc.type_aliases.contains(base) { return name_id }
@@ -1267,7 +1273,13 @@ fn (t &Transformer) interface_concrete_impl_name(name_id u32) ?u32 {
 		] {
 			qualified := type_in_module(t.cur_module, base)
 			if qualified in t.tc.structs || t.tc.type_aliases.contains(qualified) {
-				return flat.source_type_composition_two(.concat, qualified, syntax.generic_app_legacy_suffix())
+				concrete_id := flat.source_type_composition_two(.concat, qualified, syntax.generic_app_legacy_suffix())
+				// A bare argument read here names this module's type, not its main homonym.
+				return if t.lock_colliding_main_generic_type_text(concrete_id, t.cur_module) == concrete_id {
+					concrete_id
+				} else {
+					t.normalize_type_in_module(name_id, t.cur_module)
+				}
 			}
 		}
 	}
