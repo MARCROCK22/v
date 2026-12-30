@@ -1,0 +1,10 @@
+BASE_SHA=8b5595c7eeecc1e94fedbda81ae32bc64e9a4a28
+BASE_RUN_CFG=52624607664
+OSES='ubuntu-24.04'
+FLAGS='default|-cc gcc -no-parallel'
+NEW_PROD=0
+PROBE_JOBS=6
+NEAR='vlib/v/transform vlib/v/tests/structs vlib/v/tests/options vlib/v/gen/c/cinit_global_nested_defaults_test.v vlib/v/gen/c/cinit_nested_defaults_test.v vlib/v/gen/c/fixed_array_map_defaults_test.v vlib/v/gen/c/heap_struct_allocation_test.v vlib/v/gen/c/large_fixed_array_default_loop_test.v vlib/v/gen/c/usable_expr_type_memo_test.v vlib/v/gen/c/current_module_global_test.v vlib/v/gen/c/expected_actual_type_test.v vlib/v/gen/c/block_expr_defer_test.v vlib/v/gen/c/shared_map_autolock_test.v vlib/v/gen/c/const_call_name_filter_test.v vlib/v/gen/c/map_test.v'
+CDIRS='vlib/flag vlib/cli'
+
+NEW_PROD=0

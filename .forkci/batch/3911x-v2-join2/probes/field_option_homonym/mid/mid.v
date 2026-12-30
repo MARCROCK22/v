@@ -1,0 +1,8 @@
+module mid
+
+import value { Box }
+
+pub struct G[T] {
+pub:
+	b ?Box[T]
+}

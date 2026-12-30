@@ -1,0 +1,8 @@
+vlib/v/gen/c/fn.v
+vlib/v/tests/consts/function_constant_named_like_main_fn/calc/calc.v
+vlib/v/tests/consts/function_constant_named_like_main_fn/function_constant_named_like_main_fn_test.v
+vlib/v/tests/consts/function_constant_named_like_main_fn/helper/helper.v
+vlib/v/tests/consts/function_constant_named_like_main_fn/tools/tools.v
+vlib/v/tests/consts/function_constant_named_like_main_fn/v.mod
+vlib/v/transform/fn.v
+vlib/v/transform/transform.v

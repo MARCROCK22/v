@@ -1,0 +1,233 @@
+diff --git a/vlib/v/gen/c/fn.v b/vlib/v/gen/c/fn.v
+index 8dd34187e40f12e157b486d2630626cc87982c02..ab79606734edfd5cbcc8551072e1dab647a6e135 100644
+--- a/vlib/v/gen/c/fn.v
++++ b/vlib/v/gen/c/fn.v
+@@ -12028,6 +12028,9 @@ fn (g &FlatGen) const_fn_call_target_name(node &flat.Node) ?string {
+ 			target := g.call_target_name(expr_id)
+ 			if target in g.tc.fn_ret_types || target in g.tc.fn_param_types
+ 				|| g.cname(target) in g.tc.fn_ret_types || g.cname(target) in g.tc.fn_param_types {
++				if !g.const_initializer_names_fn(key, expr_id, target) {
++					return none
++				}
+ 				return target
+ 			}
+ 			typ := g.const_fn_call_type(node, key, expr_id)
+@@ -12046,6 +12049,20 @@ fn (g &FlatGen) const_fn_call_target_name(node &flat.Node) ?string {
+ 	}
+ }
+ 
++// const_initializer_names_fn reports whether the function `target` is the one that `expr_id`,
++// the initializer of the constant `key`, names in its own module. `target` was found from the
++// module that calls the constant, where another function can have that name.
++fn (g &FlatGen) const_initializer_names_fn(key string, expr_id flat.NodeId, target string) bool {
++	target_module := g.tc.fn_type_modules[target] or { return true }
++	if name := g.tc.resolved_fn_value_name(expr_id) {
++		if module_name := g.tc.fn_type_modules[name] {
++			return module_name == target_module
++		}
++	}
++	// Only the code of `main` can name a function of `main`.
++	return !key.contains('.') || target_module !in ['', 'main']
++}
++
+ fn (g &FlatGen) const_fn_call_type(node flat.Node, key string, expr_id flat.NodeId) types.Type {
+ 	if node.kind == .selector {
+ 		if typ := g.tc.selector_const_type(node) {
+@@ -16260,6 +16277,17 @@ fn (g &FlatGen) fn_value_call_param_types(callee_id flat.NodeId) ?[]types.Type {
+ 		if ft := fn_type_from(g.body_resolve_type(callee_id)) {
+ 			return fn_type_effective_params(ft)
+ 		}
++		return none
++	}
++	// A constant that holds a function, named with its module. The function tables know that
++	// name only by its last part, which can be the name of an unrelated function.
++	if !node.value.contains('.') || g.const_call_name_is_absent(node)
++		|| node.value in g.tc.fn_ret_types {
++		return none
++	}
++	typ := g.tc.const_types[node.value] or { return none }
++	if ft := fn_type_from(typ) {
++		return fn_type_effective_params(ft)
+ 	}
+ 	return none
+ }
+diff --git a/vlib/v/tests/consts/function_constant_named_like_main_fn/calc/calc.v b/vlib/v/tests/consts/function_constant_named_like_main_fn/calc/calc.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..5c721c3d1f8f15b3f7f50bfe803304e29f54b3e4
+--- /dev/null
++++ b/vlib/v/tests/consts/function_constant_named_like_main_fn/calc/calc.v
+@@ -0,0 +1,37 @@
++module calc
++
++import helper
++
++// The main module declares a function with the name of each of these constants, and one with
++// the name of the function in `half`.
++const inc = add_thousand
++const describe = describe_number
++const again = inc
++const triple = fn (n int) int {
++	return n * 300
++}
++
++pub const half = halve
++pub const plus = helper.plus
++
++fn add_thousand(n int) int {
++	return n + 1000
++}
++
++fn describe_number(n int, unit string) string {
++	return '${n} ${unit}'
++}
++
++fn halve(n int) int {
++	return n / 2
++}
++
++// run calls the constants by their names.
++pub fn run() string {
++	return '${inc(1)} ${describe(2, 'm')} ${again(3)} ${triple(4)} ${half(10)} ${plus(6)}'
++}
++
++// apply calls a constant in a generic function.
++pub fn apply[T](value T) string {
++	return '${value} ${inc(1)} ${describe(2, 'm')}'
++}
+diff --git a/vlib/v/tests/consts/function_constant_named_like_main_fn/function_constant_named_like_main_fn_test.v b/vlib/v/tests/consts/function_constant_named_like_main_fn/function_constant_named_like_main_fn_test.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..1ae72c997f31f7d72dbee9aee592a99334f3038f
+--- /dev/null
++++ b/vlib/v/tests/consts/function_constant_named_like_main_fn/function_constant_named_like_main_fn_test.v
+@@ -0,0 +1,51 @@
++import calc
++import tools as helper
++
++fn inc(n int) int {
++	return n + 1
++}
++
++fn describe(text string) string {
++	return 'main ${text}'
++}
++
++fn again(n int) int {
++	return n + 2
++}
++
++fn triple(text string) string {
++	return text + text + text
++}
++
++fn half(n int) int {
++	return n + 3
++}
++
++fn halve(n int) int {
++	return n + 4
++}
++
++fn plus(n int) int {
++	return n + 5
++}
++
++fn test_module_calls_its_constants() {
++	assert calc.run() == '1001 2 m 1003 1200 5 1006'
++	assert calc.apply('x') == 'x 1001 2 m'
++}
++
++fn test_main_calls_constants_of_the_module() {
++	assert calc.half(10) == 5
++	assert calc.plus(6) == 1006
++}
++
++fn test_main_calls_its_own_functions() {
++	assert inc(1) == 2
++	assert describe('a') == 'main a'
++	assert again(1) == 3
++	assert triple('a') == 'aaa'
++	assert half(1) == 4
++	assert halve(1) == 5
++	assert plus(1) == 6
++	assert helper.plus(1) == 2
++}
+diff --git a/vlib/v/tests/consts/function_constant_named_like_main_fn/helper/helper.v b/vlib/v/tests/consts/function_constant_named_like_main_fn/helper/helper.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..22b25765cc63dfbc8db8ebe280019f646b0effe1
+--- /dev/null
++++ b/vlib/v/tests/consts/function_constant_named_like_main_fn/helper/helper.v
+@@ -0,0 +1,6 @@
++module helper
++
++// plus adds 1000.
++pub fn plus(n int) int {
++	return n + 1000
++}
+diff --git a/vlib/v/tests/consts/function_constant_named_like_main_fn/tools/tools.v b/vlib/v/tests/consts/function_constant_named_like_main_fn/tools/tools.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..bcb7b6d30e42589bc45e6f0a3e1f0e67af96b37a
+--- /dev/null
++++ b/vlib/v/tests/consts/function_constant_named_like_main_fn/tools/tools.v
+@@ -0,0 +1,6 @@
++module tools
++
++// plus adds 1.
++pub fn plus(n int) int {
++	return n + 1
++}
+diff --git a/vlib/v/tests/consts/function_constant_named_like_main_fn/v.mod b/vlib/v/tests/consts/function_constant_named_like_main_fn/v.mod
+new file mode 100644
+index 0000000000000000000000000000000000000000..0422526d643b67b87e6e90dc575daf243ee5cf06
+--- /dev/null
++++ b/vlib/v/tests/consts/function_constant_named_like_main_fn/v.mod
+@@ -0,0 +1,3 @@
++Module {
++	name: 'function_constant_named_like_main_fn'
++}
+diff --git a/vlib/v/transform/fn.v b/vlib/v/transform/fn.v
+index 7c728e6cccb5b4268a9e8d88ec749cfc7de8adde..a1096f25785f68bc07cbfa054450698cdb57de44 100644
+--- a/vlib/v/transform/fn.v
++++ b/vlib/v/transform/fn.v
+@@ -90,7 +90,9 @@ fn (t &Transformer) resolve_call_name(node Node) string {
+ 				}
+ 			}
+ 			// Try unqualified name after current-module authority.
+-			if t.is_known_fn_name(name) { return name }
++			if t.is_known_fn_name(name) && t.module_const_is_callee(name) {
++				return '${t.cur_module}.${name}'
++			}
+ 			return name
+ 		}
+ 		.selector {
+@@ -4714,6 +4716,18 @@ fn (t &Transformer) current_module_declares_const(name string) bool {
+ 	return name in t.tc.const_types
+ }
+ 
++// module_const_is_callee reports whether a call of the bare `name` calls the function that a
++// constant of the current module holds. As in the checker, that constant hides a function of
++// `main` or `builtin` with the same name.
++fn (t &Transformer) module_const_is_callee(name string) bool {
++	if isnil(t.tc) || !qualifies_names(t.cur_module) || name.contains('.')
++		|| !t.const_selector_may_match(name) {
++		return false
++	}
++	typ := t.tc.const_types[t.qualified_name_view(t.cur_module, name)] or { return false }
++	return transform_fn_type(typ) != none
++}
++
+ // ident_compiles_to_global_symbol: cgen emits a global's C symbol. A const of
+ // the declaring module owns the bare name and its C symbol (docs.md:3645-3653),
+ // so this must stay in lockstep with transform_ident_expr (it keeps the const's
+diff --git a/vlib/v/transform/transform.v b/vlib/v/transform/transform.v
+index f2536fff8d4d71e8fe44d39617ccbd64452ee718..e1e508dbf0ecb0bde39a46b41c82e72404cb48fc 100644
+--- a/vlib/v/transform/transform.v
++++ b/vlib/v/transform/transform.v
+@@ -29895,7 +29895,7 @@ fn (t &Transformer) ident_is_direct_function_callee(name string) bool {
+ 			return true
+ 		}
+ 	}
+-	return t.is_known_fn_name(name)
++	return t.is_known_fn_name(name) && !t.module_const_is_callee(name)
+ }
+ 
+ // --- helper methods ---

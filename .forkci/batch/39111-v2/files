@@ -1,0 +1,5 @@
+vlib/v/tests/generics/selective_generic_arguments/holders/holders.v
+vlib/v/tests/generics/selective_generic_arguments/labels/labels.v
+vlib/v/tests/generics/selective_generic_arguments/selected_field_type_homonym_test.v
+vlib/v/tests/generics/selective_generic_arguments/selected_field_type_test.v
+vlib/v/types/checker_tail_stmt.v
