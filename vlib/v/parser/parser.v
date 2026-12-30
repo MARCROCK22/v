@@ -148,6 +148,7 @@ mut:
 	comptime_const_values        map[string]string
 	comptime_string_consts       map[string]bool
 	comptime_string_imports      map[string]string
+	comptime_import_conditions   []ComptimeImportCondition
 	comptime_local_values        map[string]string
 	imported_module_names        map[string]bool   // import aliases in the current file; not captured by inlined template closures
 	imported_module_aliases      map[string]string // import alias -> full module path, for alias-aware intrinsics
@@ -357,6 +358,13 @@ struct DisabledFnRecord {
 	name   string
 	file   string
 	module string
+}
+
+// ComptimeImportCondition is a `$if` node that reads a constant of an imported module. The import
+// resolver splices nodes in between files, so it is found again from the first node of its file.
+struct ComptimeImportCondition {
+	file   int // the index of the first node of its file in FlatAst.file_node_ids
+	offset int // of the `$if` node from that node
 }
 
 // LocalBindingUndo keeps a source/AST-owned name for the current lexical scope.
@@ -5822,13 +5830,9 @@ fn (mut p Parser) parse_comptime_for(dollar_start int) flat.NodeId {
 	}
 	source_id := p.control_header_expr(.lowest)
 	source := p.a.nodes[int(source_id)]
-	is_string_source := source.kind == .call
 	mut kind := 'fields'
 	mut base_id := p.type_expr_name(source_id)
-	if is_string_source {
-		kind = 'strings'
-		base_id = 0
-	} else if source.kind == .selector && source.children_count == 1 {
+	if source.kind == .selector && source.children_count == 1 {
 		kind = source.value
 		base_id = p.type_expr_name(p.a.child(&source, 0))
 		if kind !in ['methods', 'fields', 'values', 'variants', 'attributes', 'params']
@@ -5837,7 +5841,15 @@ fn (mut p Parser) parse_comptime_for(dollar_start int) flat.NodeId {
 				source.pos.end - kind.len, source.pos.end)
 		}
 	}
-	if !is_string_source {
+	// A source without a name is a call on a string or an expression that `$for` cannot iterate,
+	// such as an array literal. The checker reads its nodes to tell them apart.
+	is_string_source := !p.comptime_for_source_has_name(source_id)
+	if is_string_source {
+		kind = 'strings'
+		base_id = 0
+	} else {
+		// The array types in the name of the source, as in `Box[[]int].fields`, are not values.
+		p.discard_generic_type_array_init_warnings(source.pos)
 		// Metadata headers are stored as spelling IDs; orphan selectors can otherwise
 		// look like unresolved method values to whole-AST runtime helper scans.
 		p.discard_comptime_branch(source_id)
@@ -5870,6 +5882,19 @@ fn (mut p Parser) parse_comptime_for(dollar_start int) flat.NodeId {
 		children_count: flat.child_count(children.len)
 		pos:            p.span_to(dollar_start)
 	})
+}
+
+// comptime_for_source_has_name reports whether a `$for` source starts with the name of a type or
+// a value, as `T.fields`, `field.typ.variants` and `[]int` do.
+fn (p &Parser) comptime_for_source_has_name(id flat.NodeId) bool {
+	mut root_id := id
+	mut root := p.a.node(root_id)
+	for root.kind == .selector && root.children_count == 1 {
+		root_id = p.a.child(root, 0)
+		root = p.a.node(root_id)
+	}
+	// Only the dynamic `value.$(name)` is still a selector here.
+	return root.kind != .selector && p.type_expr_name(root_id) != 0
 }
 
 fn (mut p Parser) parse_top_level_comptime_if() flat.NodeId {
@@ -6007,6 +6032,7 @@ fn (mut p Parser) parse_comptime_match(is_top_level bool, is_expr bool) flat.Nod
 	subject_is_pseudo := p.tok == .name && p.lit.starts_with('@')
 	subject_start := p.tok_pos
 	subject, subject_is_literal := p.parse_comptime_match_subject()
+	p.record_comptime_cond_imports(subject)
 	subject_end := p.prev_tok_end
 	for p.tok == .semicolon {
 		p.next()
@@ -6296,10 +6322,18 @@ fn (mut p Parser) comptime_if_node_at(cond string, then_block flat.NodeId, else_
 		children_start: start
 		children_count: flat.child_count(ids.len)
 	}
-	if source_start >= 0 {
-		return p.a.add_node(node.with_pos(p.span_to(source_start)))
+	id := if source_start >= 0 {
+		p.a.add_node(node.with_pos(p.span_to(source_start)))
+	} else {
+		p.add_node(node)
 	}
-	return p.add_node(node)
+	if p.comptime_cond_reads_imported_const(cond) && p.a.file_node_ids.len > 0 {
+		p.comptime_import_conditions << ComptimeImportCondition{
+			file:   p.a.file_node_ids.len - 1
+			offset: int(id) - int(p.a.file_node_ids.last())
+		}
+	}
+	return id
 }
 
 fn (mut p Parser) top_level_block_stmt() flat.NodeId {
@@ -6372,7 +6406,20 @@ fn (mut p Parser) parse_comptime_cond() string {
 		prev_and_starts_type = and_starts_type
 		p.next()
 	}
-	return cond.str()
+	result := cond.str()
+	p.record_comptime_cond_imports(result)
+	return result
+}
+
+// record_comptime_cond_imports keeps the imports that a condition reads from being reported as
+// unused: the tree has no trace of a condition that was decided.
+fn (mut p Parser) record_comptime_cond_imports(cond string) {
+	if p.prefs.is_fmt { return }
+	for constant in comptime_cond_qualified_consts(cond) {
+		if !p.comptime_name_is_import(constant.qualifier) { continue }
+		key := flat.comptime_skipped_decl_key(p.cur_file, constant.qualifier)
+		p.a.comptime_skipped_qualifiers[key] = true
+	}
 }
 
 fn (mut p Parser) resolve_comptime_at_values(cond string) string {
@@ -6816,7 +6863,7 @@ fn (p &Parser) comptime_cond_needs_loop_var(cond string) bool {
 }
 
 fn (p &Parser) comptime_cond_references_unresolved_local(cond string) bool {
-	if comptime_cond_has_string_operation(cond) {
+	if comptime_cond_has_string_operation(cond) || p.comptime_cond_reads_imported_const(cond) {
 		return true
 	}
 	mut i := 0
@@ -6965,9 +7012,11 @@ fn (mut p Parser) skip_comptime_else() {
 		}
 		p.next() // skip $
 		p.next() // skip if
+		cond_start := p.tok_pos
 		for p.tok != .lcbr && p.tok != .eof {
 			p.next()
 		}
+		p.record_comptime_cond_imports(p.s.src[cond_start..p.tok_pos])
 		p.skip_comptime_block()
 	}
 }
@@ -7798,7 +7847,9 @@ fn (p &Parser) resolve_comptime_cached_values_mode(cond string, preserve_flags b
 			}
 			is_protected_name := prev > 0 && (cond[prev - 1] == `.` || cond[prev - 1] == `$`)
 			is_comptime_flag := preserve_flags && p.comptime_cond_name_is_flag(cond, name, i)
-			if !is_protected_name && !is_comptime_flag && name !in p.comptime_for_vars
+			is_module := i + 1 < cond.len && cond[i] == `.` && cond[i + 1] != `.`
+				&& p.comptime_name_is_import(name)
+			if !is_protected_name && !is_comptime_flag && !is_module && name !in p.comptime_for_vars
 				&& !(preserve_locals && p.is_local_binding(name)) {
 				if value := p.comptime_value(name) {
 					out.write_string(value)
@@ -7934,7 +7985,7 @@ fn (p &Parser) comptime_selector_value(node flat.Node, depth int) ?string {
 		return none
 	}
 	base := p.a.child_node(&node, 0)
-	if node.value == 'len' {
+	if node.value == 'len' && !(base.kind == .ident && p.comptime_name_is_import(base.value)) {
 		value := p.comptime_node_value_depth(p.a.child(&node, 0), depth + 1)?
 		if comptime_value_is_string(value) { return comptime_cond_value(value).len.str() }
 	}
@@ -7990,6 +8041,10 @@ fn comptime_value_is_string(value string) bool {
 	return value.len >= 2 && value[0] in [`'`, `"`] && value[value.len - 1] == value[0]
 }
 
+fn comptime_value_is_float(value string) bool {
+	return value.len > 0 && value[0].is_digit() && value.contains('.')
+}
+
 // comptime_infix_value evaluates operations with proven literal operands.
 fn (p &Parser) comptime_infix_value(node flat.Node, depth int) ?string {
 	if node.children_count != 2 { return none }
@@ -8023,6 +8078,27 @@ fn (p &Parser) comptime_infix_value(node flat.Node, depth int) ?string {
 		return match node.op {
 			.eq { (left == right).str() }
 			.ne { (left != right).str() }
+			else { none }
+		}
+	}
+	if left.starts_with('`') && right.starts_with('`') {
+		equal := comptime_cond_value(left) == comptime_cond_value(right)
+		return match node.op {
+			.eq { equal.str() }
+			.ne { (!equal).str() }
+			else { none }
+		}
+	}
+	if comptime_value_is_float(left) || comptime_value_is_float(right) {
+		a := strconv.atof64(left) or { return none }
+		b := strconv.atof64(right) or { return none }
+		return match node.op {
+			.eq { (a == b).str() }
+			.ne { (a != b).str() }
+			.lt { (a < b).str() }
+			.le { (a <= b).str() }
+			.gt { (a > b).str() }
+			.ge { (a >= b).str() }
 			else { none }
 		}
 	}
@@ -8098,7 +8174,13 @@ fn (p &Parser) comptime_scalar_condition_literal(cond string) ?string {
 	probe.comptime_const_values = p.comptime_const_values.clone()
 	probe.comptime_local_values = p.comptime_local_values.clone()
 	probe.local_binding_counts = p.local_binding_counts.clone()
-	probe.comptime_string_imports = p.comptime_string_imports.clone()
+	probe.comptime_string_imports = if p.imported_module_aliases.len > 0 {
+		// While a file is parsed, a constant of `a.config` can only be found under the name
+		// `config`, which another module may have too. It waits for the resolver.
+		p.imported_module_aliases.clone()
+	} else {
+		p.comptime_string_imports.clone()
+	}
 	mut file_set := token.FileSet.new()
 	mut file := file_set.add_file('<comptime string condition>', cond.len)
 	file.index_line_starts(cond)
@@ -15142,6 +15224,11 @@ fn (mut p Parser) map_init_body(map_type_id u32, map_start int) flat.NodeId {
 	defer {
 		p.pending_children.trim(mark)
 	}
+	// The checker leaves the bodies of generic functions and methods to their instances, which
+	// do not report an entry without a value.
+	mut is_map := map_type_id != 0 || p.prefs.is_fmt || p.cur_fn_generic_params.len > 0
+		|| p.cur_struct.contains('[')
+	mut missing_colons := []int{}
 	for p.tok != .rcbr && p.tok != .eof {
 		if p.tok == .semicolon || p.tok == .comma {
 			p.next()
@@ -15150,6 +15237,7 @@ fn (mut p Parser) map_init_body(map_type_id u32, map_start int) flat.NodeId {
 		k := p.expr(.lowest)
 		key := p.a.node(k)
 		if key.kind == .prefix && key.value == '...' {
+			is_map = true
 			p.pending_children << k
 			p.pending_children << p.a.add_node(flat.Node{ kind: .empty })
 			if p.tok == .comma || p.tok == .semicolon {
@@ -15158,7 +15246,17 @@ fn (mut p Parser) map_init_body(map_type_id u32, map_start int) flat.NodeId {
 			continue
 		}
 		if p.tok == .colon {
+			is_map = true
 			p.next()
+		} else if p.current_token_is_newline_semicolon() {
+			// The entry ends with its line, so its value is empty. Without a `:` in any
+			// entry the braces can be another construct written in the wrong place, as in
+			// `items: {`. Only the checker knows that, and it reports the empty value.
+			missing_colons << p.tok_pos
+			p.pending_children << k
+			p.pending_children << p.a.add_node(flat.Node{ kind: .empty })
+			p.next()
+			continue
 		} else {
 			// Leave the value in place so recovery can parse the next entry.
 			p.record_diagnostic_span('expected `:` after map key', p.tok_pos, p.tok_end)
@@ -15170,6 +15268,11 @@ fn (mut p Parser) map_init_body(map_type_id u32, map_start int) flat.NodeId {
 		p.pending_children << v
 		if p.tok == .comma || p.tok == .semicolon {
 			p.next()
+		}
+	}
+	if is_map {
+		for pos in missing_colons {
+			p.record_diagnostic_span('expected `:` after map key', pos, pos + 1)
 		}
 	}
 	p.check(.rcbr)
@@ -15279,7 +15382,43 @@ fn (mut p Parser) pointer_cast_expr_from_current_depth(depth int, start int) ?fl
 	return none
 }
 
-fn (mut p Parser) selector_or_method(lhs flat.NodeId) flat.NodeId {
+// selector_base returns the base of `receiver.name`: `receiver` without the parentheses around
+// a name such as `mod` or `mod.Type`. The later passes look for a module, a type or a variable
+// in an identifier there, so `(mod).name` must be the same tree as `mod.name`.
+fn (mut p Parser) selector_base(receiver flat.NodeId) flat.NodeId {
+	if p.prefs.is_fmt || int(receiver) < 0 || p.a.nodes[int(receiver)].kind != .paren {
+		return receiver
+	}
+	mut base := receiver
+	for {
+		node := p.a.node(base)
+		if node.kind != .paren || node.children_count != 1 || node.value_text().len > 0 {
+			break
+		}
+		base = p.a.child(node, 0)
+	}
+	mut root := p.a.node(base)
+	for root.kind == .selector && root.children_count == 1 {
+		root = p.a.child_node(root, 0)
+	}
+	if root.kind != .ident {
+		return receiver
+	}
+	// The dropped nodes must not stay parents of the name.
+	mut paren := receiver
+	for paren != base {
+		inner := p.a.child(p.a.node(paren), 0)
+		p.a.nodes[int(paren)] = flat.Node{
+			kind: .empty
+			pos:  p.a.nodes[int(paren)].pos
+		}
+		paren = inner
+	}
+	return base
+}
+
+fn (mut p Parser) selector_or_method(receiver flat.NodeId) flat.NodeId {
+	lhs := p.selector_base(receiver)
 	p.next() // skip '.'
 	if p.tok != .name && !p.tok.is_keyword() && p.tok != .dollar {
 		p.record_diagnostic_span('unexpected token `${p.tok}`, expecting name', p.tok_pos,
@@ -15322,7 +15461,7 @@ fn (mut p Parser) selector_or_method(lhs flat.NodeId) flat.NodeId {
 			value:          selector_value
 			children_start: sel_start
 			children_count: 2
-		}, lhs)
+		}, receiver)
 		if formatter_shorthand.len > 0 {
 			p.a.formatter_sources[int(sel)] = formatter_shorthand
 		}
@@ -15335,19 +15474,19 @@ fn (mut p Parser) selector_or_method(lhs flat.NodeId) flat.NodeId {
 	field_name := p.expect_name_or_keyword()
 	if sum := p.named_variant_owner(lhs, field_name) {
 		if p.tok == .lpar {
-			return p.named_variant_constructor(sum, field_name, lhs)
+			return p.named_variant_constructor(sum, field_name, receiver)
 		}
-		return p.named_variant_value(sum, field_name, lhs)
+		return p.named_variant_value(sum, field_name, receiver)
 	}
 	sel_start := p.add_child(lhs)
-	// Anchor the selector at its receiver (lhs) so it spans `recv.field` rather
+	// Anchor the selector at its receiver so it spans `recv.field` rather
 	// than the `(`/`[` that follows; call/index nodes built on it inherit this.
 	sel := p.add_node_from(flat.Node{
 		kind:           .selector
 		value:          field_name
 		children_start: sel_start
 		children_count: 1
-	}, lhs)
+	}, receiver)
 	p.mark_formatter_local_selector(sel, lhs)
 	if p.tok == .lpar {
 		if field_name.starts_with('@') {
@@ -15357,7 +15496,11 @@ fn (mut p Parser) selector_or_method(lhs flat.NodeId) flat.NodeId {
 			p.a.nodes[int(sel)].value = field_name[1..]
 		}
 		lhs_node := p.a.nodes[int(lhs)]
-		if lhs_node.kind == .ident && lhs_node.value != 'C' && field_name.len > 0
+		// `(value).Name(arg)` calls a field, which can have such a name in a C struct. Only with
+		// the name of a module in the parentheses it is a cast.
+		may_be_cast := lhs == receiver || (p.imported_module_names[lhs_node.value]
+			&& !p.is_local_binding(lhs_node.value))
+		if may_be_cast && lhs_node.kind == .ident && lhs_node.value != 'C' && field_name.len > 0
 			&& field_name[0] >= `A` && field_name[0] <= `Z` {
 			full_name := '${lhs_node.value}.${field_name}'
 			p.next() // skip (
@@ -15369,7 +15512,7 @@ fn (mut p Parser) selector_or_method(lhs flat.NodeId) flat.NodeId {
 				source_value:   flat.source_type_id(full_name)
 				children_start: cstart
 				children_count: 1
-			}, lhs)
+			}, receiver)
 		}
 		return p.call_args(sel)
 	}
@@ -20845,14 +20988,7 @@ pub fn (mut p Parser) resolve_comptime_string_declarations() map[int]bool {
 		for file_id in file_ids {
 			node := p.a.nodes[file_id]
 			if node.kind != .file || node.children_count == 0 { continue }
-			p.cur_file = node.value
-			p.cur_module = 'main'
-			p.comptime_string_imports = map[string]string{}
-			for child in p.a.children_of(&node) {
-				decl := p.a.nodes[int(child)]
-				if decl.kind == .module_decl { p.cur_module = decl.value }
-				p.collect_comptime_string_import_aliases(child)
-			}
+			p.enter_comptime_string_file(node)
 			for child in p.a.children_of(&node) {
 				values_changed, guards_changed := p.resolve_comptime_string_declaration(child)
 				changed = changed || values_changed || guards_changed
@@ -20869,6 +21005,191 @@ pub fn (mut p Parser) resolve_comptime_string_declarations() map[int]bool {
 		}
 	}
 	return deferred_imports
+}
+
+// enter_comptime_string_file sets the module and the imports that the conditions of a parsed
+// file see, in place of those of the last file that was parsed.
+fn (mut p Parser) enter_comptime_string_file(node flat.Node) {
+	p.cur_file = node.value
+	p.cur_module = 'main'
+	p.imported_module_names.clear()
+	p.imported_module_aliases.clear()
+	p.comptime_string_imports = map[string]string{}
+	for child in p.a.children_of(&node) {
+		decl := p.a.nodes[int(child)]
+		if decl.kind == .module_decl { p.cur_module = decl.value }
+		p.collect_comptime_string_import_aliases(child)
+	}
+}
+
+// resolve_comptime_import_conditions writes the constants of imported modules into the `$if`
+// conditions that were parsed before those modules. Call it once every module is parsed and
+// resolve_comptime_string_declarations has found the constants. Both branches stay in the tree,
+// as they do for a type test: the checker and the transformer select one.
+pub fn (mut p Parser) resolve_comptime_import_conditions() {
+	conditions := p.comptime_import_conditions
+	p.comptime_import_conditions = []ComptimeImportCondition{}
+	if conditions.len == 0 || p.prefs.is_fmt || p.prefs.preserve_comptime_conditionals { return }
+	saved_module := p.cur_module
+	saved_file := p.cur_file
+	saved_bindings := p.local_binding_counts
+	saved_imports := p.comptime_string_imports
+	defer {
+		p.cur_module = saved_module
+		p.cur_file = saved_file
+		p.local_binding_counts = saved_bindings
+		p.comptime_string_imports = saved_imports
+	}
+	p.local_binding_counts = map[string]int{}
+	mut entered := -1
+	for condition in conditions {
+		// The second node of a file lists its declarations. A file that could not be read has none.
+		if condition.file + 1 >= p.a.file_node_ids.len { break }
+		if entered != condition.file {
+			p.enter_comptime_string_file(p.a.nodes[p.a.file_node_ids[condition.file + 1]])
+			entered = condition.file
+		}
+		id := int(p.a.file_node_ids[condition.file]) + condition.offset
+		// A guard of declarations can be gone already, replaced by its selected branch.
+		if p.a.nodes[id].kind != .comptime_if { continue }
+		_, cond := p.a.intern_text(p.resolve_comptime_imported_consts(p.a.nodes[id].value))
+		p.a.nodes[id].value = cond
+	}
+}
+
+// resolve_comptime_imported_consts returns `cond` with the values of the constants of imported
+// modules, and without the parts that those values decide. Other names stay: the text does not
+// tell a local from a constant.
+fn (p &Parser) resolve_comptime_imported_consts(cond string) string {
+	clean := comptime_cond_strip_outer_parens(cond.trim_space())
+	for op in ['||', '&&'] {
+		left_cond, right_cond, has_op := comptime_cond_split_top_level(clean, op)
+		if !has_op { continue }
+		left := p.resolve_comptime_imported_consts(left_cond)
+		right := p.resolve_comptime_imported_consts(right_cond)
+		decisive := if op == '||' { 'true' } else { 'false' }
+		if left == decisive || right == decisive { return decisive }
+		if left in ['true', 'false'] { return right }
+		if right in ['true', 'false'] { return left }
+		return '(${left}) ${op} (${right})'
+	}
+	if clean.starts_with('!') {
+		operand := clean[1..].trim_space()
+		if comptime_cond_strip_outer_parens(operand).len < operand.len {
+			inner := p.resolve_comptime_imported_consts(operand)
+			return match inner {
+				'true' { 'false' }
+				'false' { 'true' }
+				else { '!(${inner})' }
+			}
+		}
+	}
+	// A type test asks for the type of an operand, not for its value.
+	for op in [' is ', ' !is '] {
+		_, _, is_type_test := comptime_cond_split_top_level(clean, op)
+		if is_type_test { return clean }
+	}
+	mut out := strings.new_builder(clean.len)
+	mut copied := 0
+	for constant in comptime_cond_qualified_consts(clean) {
+		if !p.comptime_name_is_import(constant.qualifier) { continue }
+		module_name := p.comptime_string_imports[constant.qualifier]
+		value := p.comptime_const_values[comptime_const_value_key(module_name, constant.name)] or {
+			return clean
+		}
+		out.write_string(clean[copied..constant.start])
+		out.write_string(value)
+		copied = constant.end
+	}
+	if copied == 0 { return clean }
+	out.write_string(clean[copied..])
+	resolved := out.str()
+	for name in comptime_cond_names(resolved) {
+		if !name.is_member && name.text !in ['true', 'false', 'in'] { return resolved }
+	}
+	return p.comptime_scalar_condition_literal(resolved) or { resolved }
+}
+
+// ComptimeCondName is a name in the text of a condition, at `start..end` of it.
+struct ComptimeCondName {
+	text      string
+	start     int
+	end       int
+	is_member bool // it follows a dot
+}
+
+// comptime_cond_names lists the names outside of the strings of a condition. A name with a sigil,
+// like `$int` or `@FN`, keeps it.
+fn comptime_cond_names(cond string) []ComptimeCondName {
+	mut names := []ComptimeCondName{}
+	mut i := 0
+	for i < cond.len {
+		start := i
+		c := cond[i]
+		i++
+		if c in [`'`, `"`, `\``] {
+			for i < cond.len && cond[i] != c {
+				i += if cond[i] == `\\` { 2 } else { 1 }
+			}
+			i++
+			continue
+		}
+		if !(c.is_letter() || c.is_digit() || c in [`_`, `$`, `@`]) { continue }
+		for i < cond.len && (cond[i].is_letter() || cond[i].is_digit() || cond[i] == `_`) {
+			i++
+		}
+		if c.is_digit() { continue }
+		names << ComptimeCondName{
+			text:      cond[start..i]
+			start:     start
+			end:       i
+			is_member: start > 0 && cond[start - 1] == `.` && (start == 1 || cond[start - 2] != `.`)
+		}
+	}
+	return names
+}
+
+// ComptimeCondConst is `qualifier.name` in the text of a condition, at `start..end` of it.
+struct ComptimeCondConst {
+	qualifier string
+	name      string
+	start     int
+	end       int
+}
+
+// comptime_cond_qualified_consts lists what can be a constant of another module in a condition,
+// like `config.size` in `config.size == 5`. Types and enums, which are no values, are capitalized.
+fn comptime_cond_qualified_consts(cond string) []ComptimeCondConst {
+	mut constants := []ComptimeCondConst{}
+	if cond.index_u8(`.`) < 0 { return constants }
+	names := comptime_cond_names(cond)
+	for i := 1; i < names.len; i++ {
+		qualifier := names[i - 1]
+		name := names[i]
+		if name.is_member && !qualifier.is_member && name.start == qualifier.end + 1
+			&& !name.text[0].is_capital() {
+			constants << ComptimeCondConst{
+				qualifier: qualifier.text
+				name:      name.text
+				start:     qualifier.start
+				end:       name.end
+			}
+		}
+	}
+	return constants
+}
+
+// comptime_name_is_import reports whether `name` is the module in `name.member`. An import of
+// the file comes before a constant that another file of the module declares with that name.
+fn (p &Parser) comptime_name_is_import(name string) bool {
+	return (name in p.imported_module_names || name in p.comptime_string_imports)
+		&& !p.is_local_binding(name) && name !in p.comptime_for_vars
+}
+
+// comptime_cond_reads_imported_const reports whether a condition has a constant of an imported
+// module. Its value is known only once that module is parsed, so the text cannot decide it yet.
+fn (p &Parser) comptime_cond_reads_imported_const(cond string) bool {
+	return comptime_cond_qualified_consts(cond).any(p.comptime_name_is_import(it.qualifier))
 }
 
 fn (mut p Parser) collect_comptime_string_import_aliases(id flat.NodeId) {
@@ -21037,7 +21358,13 @@ fn (p &Parser) type_expr_name_bytes(id flat.NodeId) string {
 			if node.value_text().len == 0 {
 				return ''
 			}
-			return '[]${p.resolve_local_type_name(node.value_text())}'
+			name := p.resolve_local_type_name(node.value_text())
+			// A fixed array stores its whole type, a dynamic array only the type of its elements.
+			return if node.typ == node.source_value_id() { name } else { '[]${name}' }
+		}
+		.map_init {
+			// A literal without a type, as `{'a': 1}`, has no name.
+			return p.resolve_local_type_name(node.value_text())
 		}
 		.prefix {
 			if node.children_count == 0 {

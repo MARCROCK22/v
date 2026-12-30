@@ -16588,6 +16588,7 @@ pub fn run(args []string) {
 		}
 	}
 	p.resolve_comptime_string_declarations()
+	p.resolve_comptime_import_conditions()
 	p.release_source_storage()
 	diagnostic_root := if is_selfhost {
 		diagnostic_root_for_input(input_file, user_files)

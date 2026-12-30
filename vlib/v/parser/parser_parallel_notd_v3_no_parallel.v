@@ -1217,7 +1217,10 @@ fn (mut p Parser) parallel_comptime_branch_enabled(mut s scanner.Scanner, src st
 	} else {
 		p.comptime_string_consts.clone()
 	}
-	if resolver.comptime_cond_references_unresolved_local(resolved) { return none }
+	if resolver.comptime_cond_references_unresolved_local(resolved)
+		|| comptime_cond_qualified_consts(resolved).len > 0 {
+		return none
+	}
 	return p.eval_comptime_cond(resolved)
 }
 
@@ -2037,6 +2040,12 @@ fn (mut p Parser) merge_parsed_worker_bookkeeping(mut w Parser, mut starts []int
 	// Per-file region starts move by the merge offset.
 	for i in chunk_start .. chunk_end {
 		starts[i] += node_shift
+	}
+	for condition in w.comptime_import_conditions {
+		p.comptime_import_conditions << ComptimeImportCondition{
+			file:   p.a.file_node_ids.len + condition.file
+			offset: condition.offset
+		}
 	}
 	for fid in w.a.file_node_ids {
 		p.a.file_node_ids << fid + node_shift

@@ -529,6 +529,77 @@ fn test_parallel_guard_names_survive_prepass_scopes_and_thread_fallback() {
 	}
 }
 
+struct ImportedCondition {
+	source   string // the condition in the file
+	parsed   string // what the parser keeps while the imported module is unknown
+	resolved string // what is left once that module is parsed
+}
+
+fn test_conditions_on_imported_constants_wait_for_their_module() {
+	conditions := [
+		ImportedCondition{'dep.size == 5', 'dep.size == 5', 'true'},
+		ImportedCondition{'5 != dep.size', '5 != dep.size', 'false'},
+		ImportedCondition{'dep.size < 5', 'dep.size < 5', 'false'},
+		ImportedCondition{'dep.size >= 5', 'dep.size >= 5', 'true'},
+		ImportedCondition{'dep.on', 'dep.on', 'true'},
+		ImportedCondition{'!dep.on', '!(dep.on)', 'false'},
+		ImportedCondition{'!(dep.size > 5)', '!(dep.size > 5)', 'true'},
+		ImportedCondition{"dep.name == 'this is it'", "dep.name == 'this is it'", 'true'},
+		ImportedCondition{'dep.name.len == 10', 'dep.name.len == 10', 'true'},
+		ImportedCondition{'dep.ratio == 1.50', 'dep.ratio == 1.50', 'true'},
+		ImportedCondition{'dep.ratio > 2', 'dep.ratio > 2', 'false'},
+		ImportedCondition{'dep.letter != `a`', 'dep.letter != `a`', 'false'},
+		ImportedCondition{'dep.size == 5 && true', 'dep.size == 5', 'true'},
+		ImportedCondition{'dep.size == 5 && dep.Num is int', '(dep.size == 5) && (dep.Num is int)', 'dep.Num is int'},
+		ImportedCondition{'dep.Num is string || dep.size == 6', '(dep.Num is string) || (dep.size == 6)', 'dep.Num is string'},
+		ImportedCondition{'dep.Num is int', 'dep.Num is int', 'dep.Num is int'},
+		ImportedCondition{'dep.Num !is int', 'dep.Num !is int', 'dep.Num !is int'},
+		ImportedCondition{'dep.missing == 5', 'dep.missing == 5', 'dep.missing == 5'},
+	]
+	mut body := strings.new_builder(1000)
+	for condition in conditions {
+		body.write_string('\t\$if ${condition.source} {}\n')
+	}
+	// A constant of the module is known here already, and `dep` of a parameter is no module.
+	body.write_string('\t\$if dep == 44 {}\n}\nfn local(dep Local) {\n\t\$if dep.size == 5 {}\n')
+	root := os.join_path(os.vtmp_dir(), 'comptime_imported_conditions_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	contents := [
+		'module main\nconst dep = 44\nstruct Local { size int }\n',
+		'module main\nimport dep\nfn use() {\n${body.str()}}\n',
+		'module main\nimport dep\n\$if dep.size == 5 { const chosen = 1 } \$else { const chosen = 2 }\n\$if chosen == 1 { fn selected() {} } \$else { fn rejected() {} }\n',
+		"module dep\npub type Num = int\npub const size = 5\npub const on = true\npub const name = 'this is it'\npub const ratio = 1.5\npub const letter = `a`\n",
+	]
+	mut paths := []string{}
+	for i, content in contents {
+		path := os.join_path(root, '${i}.v')
+		write_comptime_guard_source(path, content)!
+		paths << path
+	}
+	for parallel in [false, true] {
+		mut p := Parser.new(pref.new_preferences())
+		if parallel { p.a.worker_pool = workers.new(3) }
+		_, used_parallel := p.parse_files_dispatch(paths, parallel)
+		assert used_parallel == parallel
+		assert p.diagnostics.len == 0, p.diagnostics.str()
+		mut parsed := conditions.map(it.parsed)
+		parsed << 'dep.size == 5' // of the parameter
+		parsed << ['dep.size == 5', 'chosen == 1'] // of the declarations
+		assert p.a.nodes.filter(it.kind == .comptime_if).map(it.value) == parsed
+		assert p.a.comptime_skipped_qualifiers[flat.comptime_skipped_decl_key(paths[1], 'dep')]
+		assert p.resolve_comptime_string_declarations().len == 0
+		p.resolve_comptime_import_conditions()
+		mut resolved := conditions.map(it.resolved)
+		resolved << 'dep.size == 5'
+		assert p.a.nodes.filter(it.kind == .comptime_if).map(it.value) == resolved
+		assert p.comptime_const_values[comptime_const_value_key('main', 'chosen')] == '1'
+		assert p.a.nodes.filter(it.kind == .fn_decl).map(it.value) == ['use', 'local', 'selected']
+		p.release_source_storage()
+		assert p.batch_source_buffers.len == 0
+	}
+}
+
 fn test_comptime_metadata_headers_do_not_leave_orphan_selectors() {
 	mut p := Parser.new(pref.new_preferences())
 	p.parse_text('comptime_metadata_headers.v',

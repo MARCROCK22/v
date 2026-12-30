@@ -1120,7 +1120,8 @@ pub mut:
 	comptime_skipped_decl_names map[string]bool
 	// Every name that qualifies another (`name.`) in such a skipped body, keyed by
 	// comptime_skipped_decl_key. An import used only on another target, as in
-	// `$if prealloc { platform.enter_persistent() }`, is not unused.
+	// `$if prealloc { platform.enter_persistent() }`, is not unused. Neither is one
+	// that only a `$if` condition reads, as in `$if config.size == 5`.
 	comptime_skipped_qualifiers map[string]bool
 	// Goto label operands use the same key format, but are not local-name uses.
 	comptime_skipped_goto_labels map[string]bool
