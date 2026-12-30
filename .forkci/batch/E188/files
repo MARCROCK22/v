@@ -1,0 +1,7 @@
+vlib/v/tests/generics/generic_literal_named_like_another_module/imported_test.v
+vlib/v/tests/generics/generic_literal_named_like_another_module/mid/mid.v
+vlib/v/tests/generics/generic_literal_named_like_another_module/other/other.v
+vlib/v/tests/generics/generic_literal_named_like_another_module/own_test.v
+vlib/v/tests/generics/generic_literal_named_like_another_module/v.mod
+vlib/v/tests/generics/generic_literal_named_like_another_module/value/value.v
+vlib/v/types/checker_tail_stmt.v

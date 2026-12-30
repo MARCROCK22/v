@@ -1,0 +1,6 @@
+vlib/v/tests/generics/generic_struct_of_main_named_like_import/main_test.v
+vlib/v/tests/generics/generic_struct_of_main_named_like_import/mid/mid.v
+vlib/v/tests/generics/generic_struct_of_main_named_like_import/v.mod
+vlib/v/tests/generics/generic_struct_of_main_named_like_import/value/value.v
+vlib/v/types/checker.v
+vlib/v/types/checker_tail_stmt.v

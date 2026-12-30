@@ -1,0 +1,146 @@
+diff --git a/vlib/v/tests/generics/generic_struct_of_main_named_like_import/main_test.v b/vlib/v/tests/generics/generic_struct_of_main_named_like_import/main_test.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..7448e087afdf862be527424bcd7b1e18766fb812
+--- /dev/null
++++ b/vlib/v/tests/generics/generic_struct_of_main_named_like_import/main_test.v
+@@ -0,0 +1,40 @@
++import mid
++
++struct Box[T] {
++	q T
++}
++
++struct Item {
++	n int
++}
++
++fn outer[T](b Box[T]) T {
++	return mid.wrap(b).v.q
++}
++
++fn test_result_of_a_generic_function_of_a_module() {
++	b := Box[int]{
++		q: 3
++	}
++	assert mid.same(b).q == 3
++	assert mid.list(b)[0].q == 3
++	o := mid.opt(b) or { Box[int]{} }
++	assert o.q == 3
++	assert mid.wrap(b).v.q == 3
++	assert mid.own() == 9
++}
++
++fn test_in_a_generic_function() {
++	assert outer(Box[int]{ q: 3 }) == 3
++	assert outer(Box[string]{ q: 'a' }) == 'a'
++}
++
++fn test_type_argument_of_main() {
++	b := Box[Item]{
++		q: Item{
++			n: 5
++		}
++	}
++	assert mid.list(b)[0].q.n == 5
++	assert mid.wrap(b).v.q.n == 5
++}
+diff --git a/vlib/v/tests/generics/generic_struct_of_main_named_like_import/mid/mid.v b/vlib/v/tests/generics/generic_struct_of_main_named_like_import/mid/mid.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..70cf68f724e1a8575e2d146c6b2740a58b813b07
+--- /dev/null
++++ b/vlib/v/tests/generics/generic_struct_of_main_named_like_import/mid/mid.v
+@@ -0,0 +1,32 @@
++module mid
++
++import value { Box }
++
++pub struct Holder[T] {
++pub:
++	v T
++}
++
++pub fn own() int {
++	return Box[int]{
++		v: 1
++	}.k
++}
++
++pub fn same[T](x T) T {
++	return x
++}
++
++pub fn list[T](x T) []T {
++	return [x]
++}
++
++pub fn opt[T](x T) ?T {
++	return x
++}
++
++pub fn wrap[T](x T) Holder[T] {
++	return Holder[T]{
++		v: x
++	}
++}
+diff --git a/vlib/v/tests/generics/generic_struct_of_main_named_like_import/v.mod b/vlib/v/tests/generics/generic_struct_of_main_named_like_import/v.mod
+new file mode 100644
+index 0000000000000000000000000000000000000000..5be289f618deea06b9bb9508ba775a25a5503fe7
+--- /dev/null
++++ b/vlib/v/tests/generics/generic_struct_of_main_named_like_import/v.mod
+@@ -0,0 +1,3 @@
++Module {
++	name: 'generic_struct_of_main_named_like_import'
++}
+diff --git a/vlib/v/tests/generics/generic_struct_of_main_named_like_import/value/value.v b/vlib/v/tests/generics/generic_struct_of_main_named_like_import/value/value.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..c64b80d21f3e5ff55a222c0c115bed77dee2e8e1
+--- /dev/null
++++ b/vlib/v/tests/generics/generic_struct_of_main_named_like_import/value/value.v
+@@ -0,0 +1,7 @@
++module value
++
++pub struct Box[T] {
++pub:
++	k int = 9
++	v T
++}
+diff --git a/vlib/v/types/checker.v b/vlib/v/types/checker.v
+index c2f90368a2aa491c8c6a672b4494d0acbeabe767..63a9489f8993f92184d5713dbef1884004cecec3 100644
+--- a/vlib/v/types/checker.v
++++ b/vlib/v/types/checker.v
+@@ -7854,6 +7854,9 @@ fn (tc &TypeChecker) qualify_type_text_impl(typ_id u32, resolution bool, generic
+ 				&& base_id !in tc.interface_generic_params && base_id !in tc.type_alias_generic_params
+ 				&& tc.qualify_candidate_type_exists(base_id) {
+ 				return clean_id
++			} else if _ := tc.resolve_selective_import_type_symbol_id(base_id) {
++				// Without `main.`, `Box` would be the one that this file imports.
++				if tc.qualify_candidate_type_exists(base_id) { return clean_id }
+ 			}
+ 		}
+ 		resolved := tc.resolve_imported_type_text(clean_id)
+diff --git a/vlib/v/types/checker_tail_stmt.v b/vlib/v/types/checker_tail_stmt.v
+index 6dd8416c15be7ae6814c208821d0bb46750b5f99..7c52cdb86e90a5dabe9caeea84f0eb9fbc61cc02 100644
+--- a/vlib/v/types/checker_tail_stmt.v
++++ b/vlib/v/types/checker_tail_stmt.v
+@@ -19309,7 +19309,7 @@ fn (tc &TypeChecker) parse_type_uncached(source_id u32) Type {
+ 	// program symbol so the resulting type name matches the struct/method tables,
+ 	// unless `main` is an actual import alias in this file.
+ 	if flat.source_type_query(source_id).has(.main_prefix)
+-		&& !flat.source_type_shape(syntax.main_base()).has(.dotted) {
++		&& !flat.source_type_shape(generic_type_base_id(syntax.main_base())).has(.dotted) {
+ 		if _ := tc.resolve_import_alias('main') {
+ 		} else {
+ 			rest_id := syntax.main_base()
+@@ -19829,6 +19829,12 @@ fn (tc &TypeChecker) type_from_simple_expr_id(expr_id u32) ?Type {
+ 	return none
+ }
+ 
++// generic_type_base_id returns `Box` for `Box[value.Item]`, and any other type as it is.
++fn generic_type_base_id(type_id u32) u32 {
++	syntax := flat.source_type_syntax(type_id)
++	return if syntax.application_valid() { syntax.application_base() } else { type_id }
++}
++
+ // qualified_generic_suffix reuses an argument-ID sequence after resolution qualification.
+ fn (tc &TypeChecker) qualified_generic_suffix(args []u32) u32 {
+ 	mut parts := []u32{cap: args.len + 1}

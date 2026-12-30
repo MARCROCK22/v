@@ -1,0 +1,132 @@
+diff --git a/vlib/v/tests/generics/generic_literal_named_like_another_module/imported_test.v b/vlib/v/tests/generics/generic_literal_named_like_another_module/imported_test.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..29dc7369c415bf8200a4903f62375b4fec4ef300
+--- /dev/null
++++ b/vlib/v/tests/generics/generic_literal_named_like_another_module/imported_test.v
+@@ -0,0 +1,9 @@
++import mid
++import other
++
++fn test_literal_of_an_imported_struct() {
++	assert other.first() == 1
++	box := mid.wrap(3)
++	assert box.v == 3
++	assert box.k == 9
++}
+diff --git a/vlib/v/tests/generics/generic_literal_named_like_another_module/mid/mid.v b/vlib/v/tests/generics/generic_literal_named_like_another_module/mid/mid.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..310958dcf89fa39059cdedb88f05ae671b63ce8c
+--- /dev/null
++++ b/vlib/v/tests/generics/generic_literal_named_like_another_module/mid/mid.v
+@@ -0,0 +1,9 @@
++module mid
++
++import value { Box }
++
++pub fn wrap[T](v T) Box[T] {
++	return Box[T]{
++		v: v
++	}
++}
+diff --git a/vlib/v/tests/generics/generic_literal_named_like_another_module/other/other.v b/vlib/v/tests/generics/generic_literal_named_like_another_module/other/other.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..f4ecb1781b55d85cca497e670beea6b035079ec0
+--- /dev/null
++++ b/vlib/v/tests/generics/generic_literal_named_like_another_module/other/other.v
+@@ -0,0 +1,13 @@
++module other
++
++pub struct Box[T] {
++pub:
++	a T
++}
++
++// It makes `other.Box[int]` before the functions of the test need their own `Box[int]`.
++pub fn first() int {
++	return Box[int]{
++		a: 1
++	}.a
++}
+diff --git a/vlib/v/tests/generics/generic_literal_named_like_another_module/own_test.v b/vlib/v/tests/generics/generic_literal_named_like_another_module/own_test.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..6d7ea3415d5acf636b48231a18bf63c88b32d599
+--- /dev/null
++++ b/vlib/v/tests/generics/generic_literal_named_like_another_module/own_test.v
+@@ -0,0 +1,23 @@
++import other
++
++struct Box[T] {
++	q T
++}
++
++fn wrap[T](v T) Box[T] {
++	return Box[T]{
++		q: v
++	}
++}
++
++fn test_literal_of_a_struct_of_main() {
++	assert other.first() == 1
++	assert wrap(3).q == 3
++}
++
++fn test_the_type_of_the_other_module() {
++	boxes := [other.Box[int]{
++		a: 2
++	}]
++	assert boxes[0].a == 2
++}
+diff --git a/vlib/v/tests/generics/generic_literal_named_like_another_module/v.mod b/vlib/v/tests/generics/generic_literal_named_like_another_module/v.mod
+new file mode 100644
+index 0000000000000000000000000000000000000000..686d462bf9d3f82b4f0ca7e2399b5b4ef2d854de
+--- /dev/null
++++ b/vlib/v/tests/generics/generic_literal_named_like_another_module/v.mod
+@@ -0,0 +1,3 @@
++Module {
++	name: 'generic_literal_named_like_another_module'
++}
+diff --git a/vlib/v/tests/generics/generic_literal_named_like_another_module/value/value.v b/vlib/v/tests/generics/generic_literal_named_like_another_module/value/value.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..c64b80d21f3e5ff55a222c0c115bed77dee2e8e1
+--- /dev/null
++++ b/vlib/v/tests/generics/generic_literal_named_like_another_module/value/value.v
+@@ -0,0 +1,7 @@
++module value
++
++pub struct Box[T] {
++pub:
++	k int = 9
++	v T
++}
+diff --git a/vlib/v/types/checker_tail_stmt.v b/vlib/v/types/checker_tail_stmt.v
+index 6dd8416c15be7ae6814c208821d0bb46750b5f99..bc4e5b567b922c8ecc3b65e5086fb208cc35d506 100644
+--- a/vlib/v/types/checker_tail_stmt.v
++++ b/vlib/v/types/checker_tail_stmt.v
+@@ -19272,6 +19272,16 @@ fn enum_symbol_id(names map[u32]bool, qualified u32, source u32, allow_bare bool
+ 	return none
+ }
+ 
++// generic_base_is_in_scope reports whether this file imports the generic type `base_id` by
++// name, or the current module declares it.
++fn (tc &TypeChecker) generic_base_is_in_scope(base_id u32) bool {
++	if flat.source_type_shape(base_id).has(.dotted) { return false }
++	if _ := tc.resolve_selective_import_type_symbol_id(base_id) { return true }
++	qualified_id := tc.qualify_type_name(base_id)
++	return (qualified_id != base_id || tc.cur_module in ['', 'main'])
++		&& tc.type_symbol_known(qualified_id)
++}
++
+ // parse_type_uncached reads parse type uncached input for types.
+ fn (tc &TypeChecker) parse_type_uncached(source_id u32) Type {
+ 	if source_id == 0 {
+@@ -19502,7 +19512,9 @@ fn (tc &TypeChecker) parse_type_uncached(source_id u32) Type {
+ 			}
+ 		}
+ 	}
+-	if allow_bare_symbol && !shape.has(.dotted) {
++	// `Box[int]` belongs to its `Box`. Another module can have the only `Box[int]` so far.
++	if allow_bare_symbol && !shape.has(.dotted) && !(syntax.application_valid()
++		&& tc.generic_base_is_in_scope(syntax.application_base())) {
+ 		if resolved_source_id := tc.unique_qualified_type_name(source_id) {
+ 			if tc.type_aliases.contains(resolved_source_id) {
+ 				return Type(Alias{

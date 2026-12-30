@@ -1,0 +1,16 @@
+vlib/v/tests/generics/generic_literal_named_like_another_module/imported_test.v
+vlib/v/tests/generics/generic_literal_named_like_another_module/mid/mid.v
+vlib/v/tests/generics/generic_literal_named_like_another_module/other/other.v
+vlib/v/tests/generics/generic_literal_named_like_another_module/own_test.v
+vlib/v/tests/generics/generic_literal_named_like_another_module/v.mod
+vlib/v/tests/generics/generic_literal_named_like_another_module/value/value.v
+vlib/v/tests/generics/generic_struct_of_main_named_like_import/main_test.v
+vlib/v/tests/generics/generic_struct_of_main_named_like_import/mid/mid.v
+vlib/v/tests/generics/generic_struct_of_main_named_like_import/v.mod
+vlib/v/tests/generics/generic_struct_of_main_named_like_import/value/value.v
+vlib/v/tests/generics/selective_generic_arguments/holders/holders.v
+vlib/v/tests/generics/selective_generic_arguments/labels/labels.v
+vlib/v/tests/generics/selective_generic_arguments/selected_field_type_homonym_test.v
+vlib/v/tests/generics/selective_generic_arguments/selected_field_type_test.v
+vlib/v/types/checker.v
+vlib/v/types/checker_tail_stmt.v

@@ -1,0 +1,6 @@
+"$V" $F run . > out.log 2> err.log
+rc=$?
+grep -aE -A4 'error:|panic|signal|Address' err.log | head -40 >&2
+if [ $rc = 0 ]; then echo ran; cat out.log
+elif grep -qE 'main\.v:[0-9]+:[0-9]+: error:' err.log; then echo 'V error'
+else echo 'other error'; fi
