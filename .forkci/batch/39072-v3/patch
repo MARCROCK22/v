@@ -1,0 +1,304 @@
+diff --git a/vlib/v/checker/tests/modules/array_alias_same_name_method_err.out b/vlib/v/checker/tests/modules/array_alias_same_name_method_err.out
+new file mode 100644
+index 0000000000000000000000000000000000000000..4b3967231a7aa154c3cd5ebe96b290d78d337290
+--- /dev/null
++++ b/vlib/v/checker/tests/modules/array_alias_same_name_method_err.out
+@@ -0,0 +1,7 @@
++vlib/v/checker/tests/modules/array_alias_same_name_method_err/main.v:9:10: error: operator `+` cannot concatenate `int` and `string`
++    7 | fn main() {
++    8 |     items := Items([1, 2])
++    9 |     println(items.last() + '!')
++      |             ~~~~~~~~~~~~~~~~~~
++   10 |     println(names.make().last() + '!')
++   11 | }
+diff --git a/vlib/v/checker/tests/modules/array_alias_same_name_method_err/main.v b/vlib/v/checker/tests/modules/array_alias_same_name_method_err/main.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..d396599fb2b6039b952598093a56cd7c5f377441
+--- /dev/null
++++ b/vlib/v/checker/tests/modules/array_alias_same_name_method_err/main.v
+@@ -0,0 +1,11 @@
++module main
++
++import names
++
++type Items = []int
++
++fn main() {
++	items := Items([1, 2])
++	println(items.last() + '!')
++	println(names.make().last() + '!')
++}
+diff --git a/vlib/v/checker/tests/modules/array_alias_same_name_method_err/names/names.v b/vlib/v/checker/tests/modules/array_alias_same_name_method_err/names/names.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..452dc97a1bc6066a66c91b3d17f73fb962c5b492
+--- /dev/null
++++ b/vlib/v/checker/tests/modules/array_alias_same_name_method_err/names/names.v
+@@ -0,0 +1,11 @@
++module names
++
++pub type Items = []string
++
++pub fn (items Items) last() string {
++	return items[0]
++}
++
++pub fn make() Items {
++	return Items(['a'])
++}
+diff --git a/vlib/v/tests/aliases/alias_array_built_in_methods_test.v b/vlib/v/tests/aliases/alias_array_built_in_methods_test.v
+index dfb796aa205e6ae27b2f9fe229e94e96fd26b10f..e5fb307542930f7ffb03de7c09d4edc415b8f544 100644
+--- a/vlib/v/tests/aliases/alias_array_built_in_methods_test.v
++++ b/vlib/v/tests/aliases/alias_array_built_in_methods_test.v
+@@ -1,3 +1,5 @@
++import alias_same_name
++
+ type IntArray = []int
+ 
+ fn test_alias_array_method() {
+@@ -23,3 +25,81 @@ fn test_alias_array_method() {
+ 
+ 	assert arr.contains(1)
+ }
++
++type Words = []string
++type NestedInts = IntArray
++
++struct Item {
++	size int
++}
++
++type Items = []Item
++
++// The results have the type of the elements inside an expression too, not the erased type of
++// the builtin method (`voidptr`, `array`). An `assert` does not check that: a function does.
++fn last_plus_one(items &IntArray) int {
++	return items.last() + 1
++}
++
++fn first_twice(items IntArray) int {
++	return items.first() * 2
++}
++
++fn popped_plus_one(mut items IntArray) int {
++	return items.pop() + 1
++}
++
++fn left_popped_plus_one(mut items IntArray) int {
++	return items.pop_left() + 1
++}
++
++fn cloned_plus_one(items IntArray) int {
++	return items.clone()[0] + 1
++}
++
++fn reversed_plus_one(items IntArray) int {
++	return items.reverse()[0] + 1
++}
++
++fn filtered_plus_one(items IntArray) int {
++	return items.filter(it > 5)[0] + 1
++}
++
++fn nested_sum(items NestedInts) int {
++	return items.last() + items.first()
++}
++
++fn joined_ends(words Words) string {
++	return words.last() + words.first()
++}
++
++fn last_size_plus_one(items Items) int {
++	return items.last().size + 1
++}
++
++fn test_alias_array_method_results_in_expressions() {
++	mut arr := IntArray([4, 5, 6, 7])
++	assert last_plus_one(&arr) == 8
++	assert first_twice(arr) == 8
++	assert cloned_plus_one(arr) == 5
++	assert reversed_plus_one(arr) == 8
++	assert filtered_plus_one(arr) == 7
++	assert popped_plus_one(mut arr) == 8
++	assert left_popped_plus_one(mut arr) == 5
++	assert arr == IntArray([5, 6])
++	assert nested_sum(NestedInts([1, 2])) == 3
++	assert joined_ends(Words(['a', 'b'])) == 'ba'
++	assert last_size_plus_one(Items([Item{3}, Item{4}])) == 5
++}
++
++type Ints = []int
++
++// `alias_same_name.Ints` has its own `last()`, which returns a `string`.
++fn last_of_same_name(items Ints) int {
++	return items.last() + 1
++}
++
++fn test_alias_with_the_name_of_an_alias_in_another_module() {
++	assert last_of_same_name(Ints([1, 2])) == 3
++	assert alias_same_name.make_ints().last() + '!' == 'last of 2!'
++}
+diff --git a/vlib/v/tests/aliases/alias_map_keys_test.v b/vlib/v/tests/aliases/alias_map_keys_test.v
+index 9a8518d802556080885757bf71e944016fa99656..be10cf38eb2ce77bb6f8b90587dbd3fbdbe29792 100644
+--- a/vlib/v/tests/aliases/alias_map_keys_test.v
++++ b/vlib/v/tests/aliases/alias_map_keys_test.v
+@@ -1,3 +1,5 @@
++import alias_same_name
++
+ type Foo = map[string]string
+ 
+ fn test_alias_map_keys() {
+@@ -10,3 +12,37 @@ fn test_alias_map_keys() {
+ 	println(keys_list)
+ 	assert keys_list == ['foo1', 'foo2', 'foo3']
+ }
++
++type Counts = map[string]int
++
++// `keys()` and `values()` have the types of the map inside an expression too.
++fn first_key_marked(counts Counts) string {
++	return counts.keys()[0] + '!'
++}
++
++fn last_value_plus_one(counts Counts) int {
++	return counts.values().last() + 1
++}
++
++fn test_alias_map_keys_and_values_in_expressions() {
++	counts := Counts({
++		'a': 1
++		'b': 2
++	})
++	assert first_key_marked(counts) == 'a!'
++	assert last_value_plus_one(counts) == 3
++}
++
++type Ages = map[string]int
++
++// `alias_same_name.Ages` has its own `keys()`, which returns an `int`.
++fn first_key_of_same_name(ages Ages) string {
++	return ages.keys()[0] + '!'
++}
++
++fn test_alias_map_keys_with_the_name_of_an_alias_in_another_module() {
++	assert first_key_of_same_name(Ages({
++		'a': 1
++	})) == 'a!'
++	assert alias_same_name.make_ages().keys() + 1 == 2
++}
+diff --git a/vlib/v/tests/aliases/alias_same_name/alias_same_name.v b/vlib/v/tests/aliases/alias_same_name/alias_same_name.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..0ed79628dba4091df318b4cac56bd075a9811684
+--- /dev/null
++++ b/vlib/v/tests/aliases/alias_same_name/alias_same_name.v
+@@ -0,0 +1,26 @@
++module alias_same_name
++
++// used by alias_array_built_in_methods_test.v and alias_map_keys_test.v: their aliases have
++// these names too, but not these methods.
++
++pub type Ints = []string
++
++pub fn (items Ints) last() string {
++	return 'last of ${items.len}'
++}
++
++pub fn make_ints() Ints {
++	return Ints(['a', 'b'])
++}
++
++pub type Ages = map[string]string
++
++pub fn (ages Ages) keys() int {
++	return ages.len
++}
++
++pub fn make_ages() Ages {
++	return Ages({
++		'a': 'b'
++	})
++}
+diff --git a/vlib/v/types/checker_tail_stmt.v b/vlib/v/types/checker_tail_stmt.v
+index 6dd8416c15be7ae6814c208821d0bb46750b5f99..44e8f3b6bd0e3aa5a6060c235ada9d31a6961d41 100644
+--- a/vlib/v/types/checker_tail_stmt.v
++++ b/vlib/v/types/checker_tail_stmt.v
+@@ -21131,15 +21131,30 @@ fn (tc &TypeChecker) infer_unannotated_expr_type(id flat.NodeId, node &flat.Node
+ 					return make_array_type(clean_type.elem_type)
+ 				}
+ 				if clean_type is Alias {
+-					candidates := receiver_method_name_candidates(clean_type_raw, fn_node.value, tc.cur_module)
++					// The declared results of the builtin collection methods are erased (`voidptr`,
++					// `array`); the branches below give them the types of the elements.
++					mut has_builtin_method := false
++					mut candidates := []string{}
++					for mname in receiver_method_name_candidates(clean_type_raw, fn_node.value, tc.cur_module) {
++						if checker_is_raw_collection_method_name(mname, 'array.')
++							|| checker_is_raw_collection_method_name(mname, 'map.') {
++							has_builtin_method = has_builtin_method || mname in tc.fn_ret_types
++						} else {
++							candidates << mname
++						}
++					}
+ 					for mname in candidates {
+ 						ret := tc.fn_ret_types[mname] or { continue }
+ 						return tc.alias_return_type_from_text(mname) or { ret }
+ 					}
+-					if mname := tc.unique_receiver_method_suffix_match(clean_type_raw, candidates) {
+-						return tc.alias_return_type_from_text(mname) or {
+-							tc.fn_ret_types[mname] or {
+-								unknown_type_quoting('unknown return type for', mname)
++					// The suffix index drops the module. A builtin method wins over the method of
++					// an alias with the same name in another module, as in a direct call.
++					if !has_builtin_method {
++						if mname := tc.unique_receiver_method_suffix_match(clean_type_raw, candidates) {
++							return tc.alias_return_type_from_text(mname) or {
++								tc.fn_ret_types[mname] or {
++									unknown_type_quoting('unknown return type for', mname)
++								}
+ 							}
+ 						}
+ 					}
+@@ -21194,7 +21209,7 @@ fn (tc &TypeChecker) infer_unannotated_expr_type(id flat.NodeId, node &flat.Node
+ 						}
+ 						5 {
+ 							match fn_node.value {
+-								'clone' { return clean_type }
++								'clone' { return Type(clean_array) }
+ 								'first' { return array_elem_type(clean_array) }
+ 								'count', 'index' { return builtin_int_type }
+ 								else {}
+@@ -21207,6 +21222,9 @@ fn (tc &TypeChecker) infer_unannotated_expr_type(id flat.NodeId, node &flat.Node
+ 									if receiver_is_fixed_array(clean_type) {
+ 										return make_array_type(clean_array.elem_type)
+ 									}
++									if fn_node.value == 'filter' {
++										return Type(clean_array)
++									}
+ 									return clean_type
+ 								}
+ 								'repeat' { return base_type }
+@@ -21215,7 +21233,7 @@ fn (tc &TypeChecker) infer_unannotated_expr_type(id flat.NodeId, node &flat.Node
+ 						}
+ 						7, 8, 15 {
+ 							match fn_node.value {
+-								'reverse' { return clean_type }
++								'reverse' { return Type(clean_array) }
+ 								'pop_left' { return array_elem_type(clean_array) }
+ 								'contains' { return builtin_bool_type }
+ 								'repeat_to_depth' { return base_type }
+@@ -21245,13 +21263,13 @@ fn (tc &TypeChecker) infer_unannotated_expr_type(id flat.NodeId, node &flat.Node
+ 					array_mname := 'array.${fn_node.value}'
+ 					return tc.fn_ret_types[array_mname] or { unknown_type_quoting('unknown array method', fn_node.value) }
+ 				}
+-				if clean_type is Map {
++				if clean_map := map_type_from_receiver(clean_type) {
+ 					match fn_node.value {
+ 						// Both return the map itself, also for a `&map` receiver.
+ 						'clone', 'move' { return clean_type }
+ 						'delete', 'clear', 'free' { return builtin_void_type }
+-						'keys' { return make_array_type(clean_type.key_type) }
+-						'values' { return make_array_type(clean_type.value_type) }
++						'keys' { return make_array_type(clean_map.key_type) }
++						'values' { return make_array_type(clean_map.value_type) }
+ 						else {}
+ 					}
+ 					for mname in receiver_method_name_candidates(clean_type_raw, fn_node.value, tc.cur_module) {

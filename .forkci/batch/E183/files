@@ -1,0 +1,2 @@
+vlib/v/gen/c/cleanc.v
+vlib/v/tests/concurrency/chan_fixed_test.v

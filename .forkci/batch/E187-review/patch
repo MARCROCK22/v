@@ -1,0 +1,114 @@
+diff --git a/vlib/v/transform/monomorphize.v b/vlib/v/transform/monomorphize.v
+index f745a6e6d8882cf746b99bd4c5fb5e1524fedc34..61a9bfa477986ee9259526c511f20d389647fe06 100644
+--- a/vlib/v/transform/monomorphize.v
++++ b/vlib/v/transform/monomorphize.v
+@@ -3746,6 +3746,39 @@ fn (mut t Transformer) collect_generic_struct_specs(decls map[u32]GenericStructD
+ 		}
+ 	}
+ 	t.collect_generic_struct_specs_range(decls, mut specs, 0, t.a.nodes.len)
++	t.collect_default_literal_specs(decls, mut specs)
++}
++
++// collect_default_literal_specs requests the instances of the generic struct literals in field
++// defaults. C generation writes an omitted default from the declaration, where `Box{value: 4}`
++// does not spell its type `Box[int]`: only the checker knows it.
++fn (mut t Transformer) collect_default_literal_specs(decls map[u32]GenericStructDecl, mut specs map[u32]u32) {
++	mut literals := []NodeId{}
++	for _, info in t.structs {
++		for field in info.fields {
++			t.collect_untyped_struct_literals(field.default_expr, mut literals)
++		}
++	}
++	for id in literals {
++		literal_type := t.raw_checker_node_type(id)
++		if !has_shape(literal_type, .bracketed) { continue }
++		t.generic_spec_scan_node = int(id)
++		t.collect_generic_struct_spec_from_type(literal_type, t.node_module_or(int(id), ''), t.node_file_or(int(id), ''), decls, mut specs)
++		t.generic_spec_scan_node = -1
++	}
++}
++
++// collect_untyped_struct_literals adds the struct literals of a default that have no type
++// arguments. Function literals become functions of their own, which the node scan reads.
++fn (t &Transformer) collect_untyped_struct_literals(id NodeId, mut literals []NodeId) {
++	node := t.checked_node(id) or { return }
++	if node.kind in [.fn_literal, .lambda_expr] { return }
++	if node.kind == .struct_init && !has_shape(node.source_value_id(), .bracketed) {
++		literals << id
++	}
++	for i in 0 .. node.children_count {
++		t.collect_untyped_struct_literals(t.child(node, i), mut literals)
++	}
+ }
+ 
+ // type_text_has_unqualified_generic_arg reports whether `typ` applies generic
+diff --git a/vlib/v/tests/generics/generic_default_modules/domainmain/domainmain.v b/vlib/v/tests/generics/generic_default_modules/domainmain/domainmain.v
+index 038d62410d8e1a0958218a94b7e3813399e85d02..444e4a9379b9e149b66664664281af2b336c9fd2 100644
+--- a/vlib/v/tests/generics/generic_default_modules/domainmain/domainmain.v
++++ b/vlib/v/tests/generics/generic_default_modules/domainmain/domainmain.v
+@@ -21,3 +21,16 @@ pub:
+ 	tname string = typeof[T]().name
+ 	n     int    = 3
+ }
++
++pub struct Slot[T] {
++pub:
++	value T
++}
++
++// Only this literal asks for `Slot[u16]`, and it does not spell the type.
++pub struct Limits {
++pub:
++	size u16 = Slot{
++		value: u16(300)
++	}.value
++}
+diff --git a/vlib/v/tests/generics/generic_struct_default_expr_cross_module_test.v b/vlib/v/tests/generics/generic_struct_default_expr_cross_module_test.v
+index 95f44bbe5045139309c89ac12af7c5cfec4c4593..66fa30d0013594f16ec6b6005b32a4f37a9051cd 100644
+--- a/vlib/v/tests/generics/generic_struct_default_expr_cross_module_test.v
++++ b/vlib/v/tests/generics/generic_struct_default_expr_cross_module_test.v
+@@ -73,6 +73,28 @@ struct Local {
+ 	z i64
+ }
+ 
++struct Cell[T] {
++	value T
++}
++
++// Only these literals ask for `Cell[u16]` and `Cell[i64]`, and they do not spell the types.
++struct Row {
++	size u16 = Cell{
++		value: u16(4)
++	}.value
++}
++
++@[params]
++struct Options {
++	limit i64 = Cell{
++		value: i64(9)
++	}.value
++}
++
++fn limit_of(options Options) i64 {
++	return options.limit
++}
++
+ fn test_generic_defaults_use_main_source_under_imported_collision() {
+ 	imported := domainmain.GenericBox[int]{}
+ 	assert imported.x == 7
+@@ -134,6 +156,15 @@ fn test_map_zero_value_uses_generic_source_defaults() {
+ 	assert received == 65535
+ }
+ 
++fn test_generic_literal_without_type_arguments_in_a_default() {
++	rows := map[string]Row{}
++	assert rows['missing'].size == 4
++	assert limit_of() == 9
++	assert domainmain.Limits{}.size == 300
++	limits := map[string]domainmain.Limits{}
++	assert limits['missing'].size == 300
++}
++
+ fn test_recovered_generic_default_struct_literal_uses_concrete_argument() {
+ 	mut m := map[string]WrappedPair[f64]{}
+ 	w := m['missing']

@@ -1,0 +1,6 @@
+f64,f64
+f64,[]f64
+f64,map[string]f64
+string,string
+string,[]string
+string,map[string]string

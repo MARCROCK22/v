@@ -1,0 +1,52 @@
+diff --git a/vlib/v/tests/builtin_arrays/fixed_array_const_size_test.v b/vlib/v/tests/builtin_arrays/fixed_array_const_size_test.v
+index d6c3724d7456f7e77cc64a815c5a7102b71c22a2..4757b7baa33916f71e81be1c70db2e344e2cca5b 100644
+--- a/vlib/v/tests/builtin_arrays/fixed_array_const_size_test.v
++++ b/vlib/v/tests/builtin_arrays/fixed_array_const_size_test.v
+@@ -111,3 +111,33 @@ fn test_int_sizeof_size() {
+ 	arr_fixed := [int_sizeof_cast_size]int{}
+ 	assert arr_fixed.len == 25
+ }
++
++struct SizedThing {
++	n int
++}
++
++struct SizedBox[T] {
++	value T
++}
++
++struct SizedPair[A, B] {
++	first  A
++	second B
++}
++
++// https://github.com/vlang/v/issues/ISSUE_E171
++fn test_init_of_a_generic_struct_with_a_const_size() {
++	ints := [size]SizedBox[int]{init: SizedBox[int]{index}}
++	assert ints.len == 5
++	assert ints[0].value == 0
++	assert ints[4].value == 4
++	same := [rows]SizedBox[string]{init: SizedBox[string]{'a'}}
++	assert same[0].value == 'a'
++	assert same[1].value == 'a'
++	things := [rows * cols]SizedBox[SizedThing]{init: SizedBox[SizedThing]{SizedThing{index}}}
++	assert things.len == 6
++	assert things[5].value.n == 5
++	pairs := [rows]SizedPair[int, string]{init: SizedPair[int, string]{index, 'b'}}
++	assert pairs[1].first == 1
++	assert pairs[1].second == 'b'
++}
+diff --git a/vlib/v/transform/expr.v b/vlib/v/transform/expr.v
+index b9f412a8457b4dca912e5fd3793c5d3eac4fb07b..13860fe8071de17acd2925162ceaa4515a9b95aa 100644
+--- a/vlib/v/transform/expr.v
++++ b/vlib/v/transform/expr.v
+@@ -4718,7 +4718,8 @@ fn (t &Transformer) is_postfix_fixed_array_type(type_id u32) bool {
+ 		// lengths too, so avoid resolving the generic base before this result.
+ 		return true
+ 	}
+-	if !isnil(t.tc) && syntax.generic_app_valid()
++	// Only one bracket can hold type arguments: `Box[Thing][size]` is an array of `Box[Thing]`.
++	if syntax.postfix_dims().len < 2 && !isnil(t.tc) && syntax.generic_app_valid()
+ 		&& t.type_name_is_known_generic_app_base(syntax.generic_app_base()) {
+ 		return false
+ 	}
