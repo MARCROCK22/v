@@ -1,0 +1,6 @@
+rx
+cd
+{'a': 'rx', 'b': 'cd'}
+rxx
+cd
+{'a': 'rxx', 'b': 'cd'}
