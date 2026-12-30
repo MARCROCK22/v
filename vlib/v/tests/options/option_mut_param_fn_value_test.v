@@ -162,3 +162,38 @@ fn test_fn_typed_fields() {
 	ops.f(mut none_pt)
 	assert none_pt == none
 }
+
+fn test_closure_captures_param_of_fn_literal() {
+	bump := fn (mut a ?Point) int {
+		read := fn [a] () int {
+			return point_of(a).x
+		}
+		if mut p := a {
+			p.x++
+		}
+		return read()
+	}
+	mut pt := ?Point(Point{1, 2})
+	assert bump(mut pt) == 1
+	assert point_of(pt) == Point{2, 2}
+	mut none_pt := ?Point(none)
+	assert bump(mut none_pt) == -1
+	sum := fn (mut a ?[]int) int {
+		add := fn [a] (n int) int {
+			v := a or { return -1 }
+			return v[0] + n
+		}
+		return add(5)
+	}
+	mut ints := ?[]int([1, 2])
+	assert sum(mut ints) == 6
+	ref_x := fn (mut a ?&Point) int {
+		read := fn [a] () int {
+			p := a or { return -1 }
+			return p.x
+		}
+		return read()
+	}
+	mut ref := ?&Point(&Point{3, 4})
+	assert ref_x(mut ref) == 3
+}

@@ -845,7 +845,7 @@ fn (mut g FlatGen) gen_struct_init(id flat.NodeId) {
 		raw_init_value
 	}
 	if flat.source_type_shape(init_value).has(.channel_type) {
-		g.gen_channel_init(node)
+		g.gen_channel_init(node, g.tc.parse_type(flat.source_type_id(node.value_text()[5..])))
 		return
 	}
 	// A generic `T{}` can specialize to `&Struct`. The literal must then escape
@@ -856,6 +856,11 @@ fn (mut g FlatGen) gen_struct_init(id flat.NodeId) {
 	}
 	init_semantic_type := g.tc.parse_type(init_value)
 	effective_type := unalias_type(types.unwrap_pointer(init_semantic_type))
+	if effective_type is types.Channel {
+		// `Jobs{cap: 1}` with `type Jobs = chan int`.
+		g.gen_channel_init(node, effective_type.elem_type)
+		return
+	}
 	if effective_type is types.ArrayFixed && node.children_count == 0 {
 		name := g.struct_init_c_type_name(init_value)
 		initializer := g.empty_fixed_array_initializer_string(effective_type)
@@ -1988,8 +1993,7 @@ fn (g &FlatGen) lowered_sum_c_field_name(sum_name_id u32, field &flat.Node) stri
 }
 
 // gen_channel_init emits channel init output for c.
-fn (mut g FlatGen) gen_channel_init(node flat.Node) {
-	elem_type := g.tc.parse_type(flat.source_type_id(node.value_text()[5..]))
+fn (mut g FlatGen) gen_channel_init(node flat.Node, elem_type &types.Type) {
 	elem_ct := g.value_sizeof_target(elem_type)
 	g.write('sync__new_channel_st((u32)(')
 	if cap_id := channel_init_field(node, g.a, 'cap') {
@@ -4058,7 +4062,7 @@ fn (mut g FlatGen) collect_shared_type_names() {
 	old_module := g.tc.cur_module
 	for _, info in g.struct_decl_infos {
 		g.tc.cur_module = info.module
-		if info.node.generic_params().len > 0 || flat.source_type_query(info.node.typ).has(.generic_word) {
+		if info.node.generic_params().len > 0 || struct_decl_is_generic(info.node) {
 			g.collect_generic_shared_type_names(info)
 			continue
 		}
@@ -8547,13 +8551,19 @@ fn (g &FlatGen) struct_decl_pack_for_name(type_name_id u32) string {
 fn (g &FlatGen) is_generic_struct(name string) bool {
 	name_id := flat.source_type_id(name)
 	if info := g.struct_decl_infos[name_id] {
-		return flat.source_type_id('generic') in flat.source_type_syntax(info.node.typ).plain_comma_parts()
+		return struct_decl_is_generic(info.node)
 	}
 	short_name_id := flat.source_type_syntax(name_id).unqualified()
 	if info := g.struct_decl_short_infos[short_name_id] {
-		return info.full_name == name_id && flat.source_type_id('generic') in flat.source_type_syntax(info.node.typ).plain_comma_parts()
+		return info.full_name == name_id && struct_decl_is_generic(info.node)
 	}
 	return false
+}
+
+// struct_decl_is_generic reads the flag that the parser sets. The word can also be a part of
+// another flag, as in `implements=generics.Counter`.
+fn struct_decl_is_generic(node flat.Node) bool {
+	return flat.source_type_generic in flat.source_type_syntax(node.typ).plain_comma_parts()
 }
 
 fn (mut g FlatGen) soa_companion_decls() {

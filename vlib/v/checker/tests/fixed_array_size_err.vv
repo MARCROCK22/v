@@ -3,6 +3,13 @@ const size = -1
 fn main() {
 	a := [size]int{}
 	b := [0]u8{}
+	c := [half + half]u8{}
+	d := [small - 6]u8{}
 	println(a)
 	println(b)
+	println(c)
+	println(d)
 }
+
+const half = u8(128)
+const small = u32(5)

@@ -72,6 +72,8 @@ fn test_typed_nonzero_addresses_stay_allowed() {
 	assert u64(e) == u64(1) << 32
 	f := &Node(u64(~u32(5)) + 6)
 	assert u64(f) == u64(1) << 32
+	g := &Node(u64(~u8(0)) + 1)
+	assert u64(g) == 256
 }
 
 const offset = 1

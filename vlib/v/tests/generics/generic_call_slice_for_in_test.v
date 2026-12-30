@@ -104,3 +104,16 @@ fn test_for_in_slice_of_generic_call_in_generic_function() {
 	assert tail_strings(['a', 'b']) == ['b']
 	assert tail_strings([1, 2]) == ['2']
 }
+
+fn identity[B](x B) B {
+	return x
+}
+
+fn test_method_on_a_slice_of_a_generic_call() {
+	names := ['a', 'b', 'c']
+	assert identity(names)[0..2].join('-') == 'a-b'
+	joined := conv(names)[1..].join('-')
+	assert joined == 'b-c'
+	assert identity(names)[1..][1..].join('-') == 'c'
+	assert identity('hello')[1..3].to_upper() == 'EL'
+}

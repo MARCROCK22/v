@@ -1440,7 +1440,14 @@ fn (mut tc TypeChecker) check_lvalue_mutability(id flat.NodeId) {
 		tc.record_value_error(.assignment_mismatch, '`${root.value}` is `shared` and needs explicit lock for `v.ast.SelectorExpr`', root_id)
 		return
 	}
+	if const_id := tc.lvalue_module_constant(id, root_id) {
+		tc.record_error_at(.assignment_mismatch, 'cannot modify constant `${tc.source_text_for_node(const_id)}`', const_id, tc.a.node(const_id).pos)
+		return
+	}
 	if tc.ident_is_mutable_lvalue(root.value) {
+		return
+	}
+	if root_id != id && tc.selector_base_names_import(root_id) {
 		return
 	}
 	// A local shadows a function of the same name (C translated by c2v declares a
@@ -1581,12 +1588,43 @@ fn (tc &TypeChecker) lvalue_root_ident(id flat.NodeId) ?flat.NodeId {
 	return root
 }
 
+// lvalue_module_constant returns the selector `mod.name` at the root of an lvalue, such as
+// `mod.name.field[0]`, when it names a constant of the module `mod`. The ident `mod` is `root_id`.
+fn (tc &TypeChecker) lvalue_module_constant(id flat.NodeId, root_id flat.NodeId) ?flat.NodeId {
+	root_name := tc.a.node(root_id).value
+	if (tc.resolve_import_alias(root_name) == none && root_name != short_name_view(tc.cur_module))
+		|| tc.ident_resolves_to_value(root_name) {
+		return none
+	}
+	mut current := id
+	for {
+		node := tc.checked_node(current)?
+		base_id := tc.first_child_id(node)?
+		if base_id == root_id {
+			// A constant of another module with the same short name can match a global.
+			return if tc.global_type_for_selector(*node) == none
+				&& tc.const_type_for_selector(*node) != none {
+				current
+			} else {
+				none
+			}
+		}
+		current = base_id
+	}
+	return none
+}
+
 // compound_assignment_lvalue_type is the type a compound assignment (`x += 1`)
 // operates on. A sum type value narrowed by `is` or `match` reads and writes its
-// variant there, as `x++` and `x = x + 1` do, so the operator is checked on the
-// variant. A plain `=` keeps the declared type: it may store another variant.
+// variant there, and an option narrowed by `x != none` its payload, as `x++` and
+// `x = x + 1` do, so the operator is checked on the variant or the payload. A plain
+// `=` keeps the declared type: it may store another variant or `none`.
 fn (tc &TypeChecker) compound_assignment_lvalue_type(lhs_id flat.NodeId, op flat.Op, lhs_type Type) Type {
-	if op == .assign || unalias_and_unwrap_pointer_type(lhs_type) !is SumType {
+	if op == .assign {
+		return lhs_type
+	}
+	declared := unalias_and_unwrap_pointer_type(lhs_type)
+	if declared !is SumType && declared !is OptionType {
 		return lhs_type
 	}
 	return tc.smartcast_type(lhs_id) or { lhs_type }
@@ -4812,6 +4850,27 @@ fn (tc &TypeChecker) mut_param_expr_base(expr_id flat.NodeId, typ Type) ?Type {
 	return none
 }
 
+// mutable_value_type returns the type of the value that `id` reads when it names a mutable
+// variable, also in `dump()`. Its own type `typ` can be the pointer that stores the variable:
+// `x` is a `&int` in `for mut x in [1, 2]`, but its value is an `int`.
+fn (tc &TypeChecker) mutable_value_type(id flat.NodeId, typ Type) Type {
+	if typ !is Pointer || tc.fn_context.mut_param_base_types.len == 0 {
+		return typ
+	}
+	mut value_id := tc.unwrap_value_expr_id(id)
+	for {
+		dumped := tc.nonempty_node_of_kind(value_id, .dump_expr) or { break }
+		value_id = tc.unwrap_value_expr_id(tc.a.child(dumped, 0))
+	}
+	variable := tc.node_of_kind(value_id, .ident) or { return typ }
+	if owner := tc.fn_context.mut_local_owners[variable.value] {
+		if owner.is_reference_element {
+			return typ
+		}
+	}
+	return tc.mut_param_base_for_current_ident(variable.value, typ) or { return typ }
+}
+
 fn (tc &TypeChecker) current_checked_fn_qname() ?string {
 	if tc.fn_context.node_id < 0 || tc.fn_context.node_id >= tc.a.nodes.len {
 		return none
@@ -6557,7 +6616,7 @@ fn (mut tc TypeChecker) record_uninferred_generic_method_type(id flat.NodeId, no
 		arg_id := tc.call_arg_value(tc.a.child(&node, arg_idx))
 		arg_node := tc.a.node(arg_id)
 		mut actual := tc.short_struct_call_arg_type(raw_arg) or {
-			tc.resolve_generic_call_arg_type(arg_id)
+			tc.generic_call_arg_value_type(arg_id)
 		}
 		if arg_node.kind == .lambda_expr && param_idx < info.params.len {
 			actual = tc.contextual_generic_lambda_type(arg_id, info.params[param_idx], generic_params, inferred_types) or { actual }
@@ -9642,6 +9701,22 @@ fn (mut tc TypeChecker) resolve_call_info(id flat.NodeId, node flat.Node) ?CallI
 	return tc.resolve_call_info_uncached(id, node)
 }
 
+// index_base_call_is_open reports whether the index or slice `id` reads the result of a generic
+// call that has not been checked yet, so that its type still names the type parameters.
+fn (tc &TypeChecker) index_base_call_is_open(id flat.NodeId) bool {
+	mut base_id := id
+	mut base := tc.a.node(base_id)
+	for base.kind in [.index, .paren] && base.children_count > 0 {
+		base_id = tc.a.child(base, 0)
+		base = tc.a.node(base_id)
+	}
+	if base.kind != .call {
+		return false
+	}
+	typ := tc.resolve_type(base_id)
+	return unresolved_generic_receiver_type(typ) || generic_semantic_type_has_placeholder(typ)
+}
+
 fn (tc &TypeChecker) call_has_smartcast_receiver(node flat.Node) bool {
 	fn_node := tc.nonempty_child_of_kind(&node, 0, .selector) or { return false }
 	return tc.smartcast_type(tc.a.child(fn_node, 0)) != none
@@ -9800,6 +9875,11 @@ fn (mut tc TypeChecker) resolve_call_info_uncached(id flat.NodeId, node flat.Nod
 				tc.check_node(base_id)
 				tc.receiver_checked_by_resolve[int(base_id)] = true
 			}
+		} else if base_node.kind == .index && tc.index_base_call_is_open(base_id) {
+			// `same(a)[0..1].join('-')`: the type of the slice is only known after the
+			// check of the generic call that it slices.
+			tc.check_node(base_id)
+			tc.receiver_checked_by_resolve[int(base_id)] = true
 		}
 		callee_id := tc.a.child(&node, 0)
 		if tc.integer_literal_source(base_id) != none {
@@ -10889,10 +10969,14 @@ fn (mut tc TypeChecker) resolve_generic_call_info(id flat.NodeId, fn_node flat.N
 			call_name := '${flat.source_type_name(type_name)}.${base_node.value}'
 			if call_name in tc.fn_ret_types
 				&& tc.method_can_be_called_on_receiver(base_type, base_node.value, call_name) {
-				if tc.explicit_generic_arg_count_mismatch(call_name, type_args_source_ids, id) {
+				// A receiver spelled like the one of the declaration, `Holder[T]` in a generic
+				// function with its own `T`, is found here too.
+				method_type_args_source_ids := tc.explicit_generic_receiver_method_args(type_name, call_name, type_args_source_ids).clone()
+
+				if tc.explicit_generic_arg_count_mismatch(call_name, method_type_args_source_ids, id) {
 					return tc.call_info(call_name, true)
 				}
-				return tc.explicit_generic_call_info(call_name, true, type_args_source_ids) or { return tc.call_info(call_name, true) }
+				return tc.explicit_generic_call_info(call_name, true, method_type_args_source_ids) or { return tc.call_info(call_name, true) }
 			}
 			if receiver_info := tc.resolve_generic_struct_method(type_name, base_node.value) {
 				method_type_args_source_ids := tc.explicit_generic_receiver_method_args(type_name, receiver_info.name, type_args_source_ids).clone()
@@ -11944,9 +12028,30 @@ fn (tc &TypeChecker) expr_root_constant_name(id flat.NodeId) ?string {
 	root := tc.lvalue_root_ident(id) or { return none }
 	name := tc.a.node(root).value
 	if tc.qualify_const_name(name) in tc.const_types || name in tc.const_types {
-		return name
+		return if tc.selector_base_names_import(root) { none } else { name }
 	}
 	return none
+}
+
+// expr_root_module_constant returns the selector `mod.name` at the root of an expression, when it
+// names a constant of the module `mod`.
+fn (tc &TypeChecker) expr_root_module_constant(id flat.NodeId) ?flat.NodeId {
+	return tc.lvalue_module_constant(id, tc.lvalue_root_ident(id)?)
+}
+
+// mut_arg_constant returns the constant that the `mut` argument `id` is a part of: `items` for
+// `mut items[0]`. The value of a pointer stored in a constant is not a part of the constant.
+fn (tc &TypeChecker) mut_arg_constant(id flat.NodeId) ?flat.NodeId {
+	root_id := tc.lvalue_root_ident(id)?
+	const_id := tc.lvalue_module_constant(id, root_id) or {
+		name := tc.a.node(root_id).value
+		if tc.const_key_for_name(name) == none || tc.non_file_scope_type(name) != none
+			|| tc.resolve_import_alias(name) != none {
+			return none
+		}
+		root_id
+	}
+	return if tc.mut_receiver_expr_is_mutable_lvalue(id) { none } else { const_id }
 }
 
 fn (tc &TypeChecker) ident_is_mutable_lvalue(name string) bool {
@@ -15498,6 +15603,8 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 			&& !tc.mut_receiver_expr_is_mutable_lvalue(recv_id) && tc.should_diagnose(id) {
 			if const_name := tc.expr_root_constant_name(recv_id) {
 				tc.record_error(.call_arg_mismatch, 'cannot modify constant `${const_name}`', id)
+			} else if const_id := tc.expr_root_module_constant(recv_id) {
+				tc.record_error(.call_arg_mismatch, 'cannot modify constant `${tc.source_text_for_node(const_id)}`', id)
 			} else {
 				receiver := tc.a.node(recv_id)
 				if receiver.kind == .ident {
@@ -16035,6 +16142,20 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 			tc.record_value_error(.call_arg_mismatch, '`${mut_arg_node.value}` is immutable, declare it with `mut` to make it mutable', arg_id)
 			continue
 		}
+		if mut_arg_node.is_mut && mut_arg_node.kind == .selector && param_is_mut
+			&& (tc.expr_root_module_constant(arg_id) or { flat.empty_node }) == arg_id {
+			tc.pop_array_dsl_scope(has_dsl_scope)
+			tc.record_argument_error(.call_arg_mismatch, '`${tc.source_text_for_node(arg_id)}` is immutable, declare it with `mut` to make it mutable', arg_id)
+			continue
+		}
+		if mut_arg_node.is_mut && mut_arg_node.kind in [.selector, .index, .paren] && param_is_mut
+			&& tc.unsafe_depth == 0 && !tc.expr_is_inside_unsafe_block(id) {
+			if const_id := tc.mut_arg_constant(arg_id) {
+				tc.pop_array_dsl_scope(has_dsl_scope)
+				tc.record_error_at(.call_arg_mismatch, 'cannot modify constant `${tc.source_text_for_node(const_id)}`', const_id, tc.a.node(const_id).pos)
+				continue
+			}
+		}
 		if mut_arg_node.is_mut && mut_arg_node.kind == .struct_init
 			&& (tc.call_param_is_mut_hinted(info, param_idx, mut param_hint)
 				|| tc.call_literal_param_is_mut(node, param_idx))
@@ -16441,7 +16562,8 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 			continue
 		}
 		if expected_value is OptionType && actual is Pointer
-			&& unalias_type(expected_value.base_type) !is Pointer && !compatible_interface_value_arg {
+			&& unalias_type(expected_value.base_type) !is Pointer && !compatible_interface_value_arg
+			&& tc.mutable_value_type(arg_id, actual) is Pointer {
 			tc.record_argument_error(.call_arg_mismatch, 'cannot use `&${actual.base_type.name()}` as `?${expected_value.base_type.name()}` in argument ${argument_number} to `${tc.call_argument_target_name(node, info)}`', arg_id)
 			continue
 		}
@@ -18374,7 +18496,7 @@ fn (mut tc TypeChecker) specialize_plain_generic_call_info(node flat.Node, info 
 					tc.infer_generic_type_text_from_type(param_texts[param_idx], actual, generic_params, mut inferred)
 					continue
 				}
-				actual := tc.resolve_generic_call_arg_type(arg_id)
+				actual := tc.generic_call_arg_value_type(arg_id)
 				tc.infer_generic_type_text_from_type(elem_text, actual, generic_params, mut inferred)
 			}
 			break
@@ -18383,7 +18505,7 @@ fn (mut tc TypeChecker) specialize_plain_generic_call_info(node flat.Node, info 
 		arg_id := tc.call_arg_value(tc.a.child(&node, arg_idx))
 		arg_node := tc.a.node(arg_id)
 		mut actual := tc.short_struct_call_arg_type(raw_arg) or {
-			tc.resolve_generic_call_arg_type(arg_id)
+			tc.generic_call_arg_value_type(arg_id)
 		}
 		if arg_node.kind == .lambda_expr && param_idx < info.params.len {
 			actual = tc.contextual_generic_lambda_type(arg_id, info.params[param_idx], generic_params, inferred_types) or { actual }
@@ -18413,7 +18535,7 @@ fn (mut tc TypeChecker) specialize_plain_generic_call_info(node flat.Node, info 
 					// A shorthand with a literal value is parsed as an anonymous
 					// aggregate. The initialized field takes its type from the
 					// value, not from that aggregate type.
-					actual = tc.resolve_generic_call_arg_type(arg_id)
+					actual = tc.generic_call_arg_value_type(arg_id)
 				}
 				param_type_id = field_type_id
 			}
@@ -18552,6 +18674,12 @@ fn (tc &TypeChecker) generic_signature_arg_text(fn_name string, arg_id u32, arg_
 		return locked_id
 	}
 	return arg_id
+}
+
+// generic_call_arg_value_type returns the type from which a generic call infers a type
+// parameter: the type of the argument's value, not of the pointer that stores a variable.
+fn (mut tc TypeChecker) generic_call_arg_value_type(id flat.NodeId) Type {
+	return tc.mutable_value_type(id, tc.resolve_generic_call_arg_type(id))
 }
 
 fn (mut tc TypeChecker) resolve_generic_call_arg_type(id flat.NodeId) Type {

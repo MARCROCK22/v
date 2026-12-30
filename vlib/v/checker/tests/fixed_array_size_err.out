@@ -4,11 +4,25 @@ vlib/v/checker/tests/fixed_array_size_err.vv:4:8: error: fixed size cannot be ze
     4 |     a := [size]int{}
       |           ~~~~
     5 |     b := [0]u8{}
-    6 |     println(a)
+    6 |     c := [half + half]u8{}
 vlib/v/checker/tests/fixed_array_size_err.vv:5:8: error: fixed size cannot be zero or negative (fixed_size: 0)
     3 | fn main() {
     4 |     a := [size]int{}
     5 |     b := [0]u8{}
       |           ^
-    6 |     println(a)
-    7 |     println(b)
+    6 |     c := [half + half]u8{}
+    7 |     d := [small - 6]u8{}
+vlib/v/checker/tests/fixed_array_size_err.vv:6:8: error: fixed size cannot be zero or negative (fixed_size: 0)
+    4 |     a := [size]int{}
+    5 |     b := [0]u8{}
+    6 |     c := [half + half]u8{}
+      |           ~~~~~~~~~~~
+    7 |     d := [small - 6]u8{}
+    8 |     println(a)
+vlib/v/checker/tests/fixed_array_size_err.vv:7:8: error: fixed size cannot be zero or negative (fixed_size: -1)
+    5 |     b := [0]u8{}
+    6 |     c := [half + half]u8{}
+    7 |     d := [small - 6]u8{}
+      |           ~~~~~~~~~
+    8 |     println(a)
+    9 |     println(b)

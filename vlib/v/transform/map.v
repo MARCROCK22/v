@@ -37,12 +37,7 @@ fn (t &Transformer) collection_const_expr_for_ident(id NodeId) ?NodeId {
 	node := t.node_value(id)
 	if node.kind != .ident || node.value.len == 0 { return none }
 	if _ := t.local_binding_before(node.value, id) { return none }
-	if qualifies_names(t.cur_module) {
-		if expr_id := t.const_expr_for_name('${t.cur_module}.${node.value}') {
-			return expr_id
-		}
-	}
-	return t.const_expr_for_name(node.value)
+	return t.const_expr_for_ident_node(node)
 }
 
 // returned_const_map recognizes direct reads of a constant map, including a
@@ -230,7 +225,13 @@ fn (mut t Transformer) map_index_info(index_id NodeId) ?MapIndexInfo {
 	mut base_type := t.node_type(base_id)
 	base_node := t.node_value(base_id)
 	if base_node.kind == .ident {
-		local_type := t.var_type(base_node.value)
+		mut local_type := t.var_type(base_node.value)
+		if sc := t.find_smartcast_for_expr(base_id) {
+			if sc.sum_type_name == option_unwrap_marker_id {
+				// A narrowed option reads as its payload, also where a pointer stores the option.
+				local_type = sc.variant_name
+			}
+		}
 		local_map_type := t.clean_map_type(local_type)
 		if is_map_type(local_map_type)
 			&& !flat.source_type_query(local_map_type).has(.unknown_fragment)
@@ -632,17 +633,22 @@ fn (t &Transformer) const_expr_for_ident(id NodeId) ?NodeId {
 	if id < 0 || isnil(t.tc) { return none }
 	node := t.node_value(id)
 	if node.kind != .ident || node.value.len == 0 || t.var_type(node.value) != 0 { return none }
-	if qualifies_names(t.cur_module) {
-		qname := '${t.cur_module}.${node.value}'
-		if expr_id := t.tc.const_exprs[qname] { return expr_id }
+	return t.const_expr_for_ident_node(node)
+}
+
+// const_expr_for_ident_node returns the initializer of the constant that an identifier names
+// in the module that it was written in, whatever locals are in scope.
+fn (t &Transformer) const_expr_for_ident_node(node &Node) ?NodeId {
+	mut file := t.cur_file
+	mut module_name := t.cur_module
+	if source_file := t.tc.source_file_at(node.pos) {
+		file = source_file
+		module_name = t.tc.module_of_file(file)
 	}
-	if key := t.tc.shadowed_builtin_const_key_in_module(node.value, t.cur_module) {
-		return t.tc.const_exprs[key] or { return none }
+	if qualifies_names(module_name) {
+		if expr_id := t.tc.const_exprs['${module_name}.${node.value}'] { return expr_id }
 	}
-	if expr_id := t.tc.const_exprs[node.value] {
-		if t.tc.bare_const_key_is_visible_in_module(node.value, t.cur_module) { return expr_id }
-	}
-	return none
+	return t.const_expr_for_name_in_context(node.value, module_name, file)
 }
 
 // const_map_source_for_ident picks the container a `const` map identifier should
@@ -2181,7 +2187,7 @@ fn (t &Transformer) fixed_array_map_value_type_text(value_type_id u32) u32 {
 		if syntax.postfix_dims().len > 0 {
 			length_id := syntax.postfix_dims()[0]
 			if source_type_syntax(length_id).decimal() || (!isnil(t.tc)
-				&& t.tc.const_int_value_in_module(source_type_name(length_id), t.cur_module, []string{}) != none) {
+				&& t.const_length_value(length_id) != none) {
 				return flat.source_type_composition_two(.fixed_array, length_id, syntax.postfix_base())
 			}
 		}
@@ -2224,7 +2230,8 @@ fn (t &Transformer) resolve_type_text_import_aliases(typ_id u32) u32 {
 		return typ_id
 	}
 	if shape.has(.leading_bracket) && syntax.first_bracket_closed() {
-		return flat.source_type_composition_two(.concat, syntax.first_bracket_prefix(),
+		return flat.source_type_composition_two(.fixed_array,
+			t.tc.module_length_text_in_file(syntax.first_bracket_length(), t.cur_file),
 			t.resolve_type_text_import_aliases(syntax.first_bracket_base()))
 	}
 	return t.tc.resolve_imported_type_text_in_file(typ_id, t.cur_file)

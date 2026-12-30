@@ -127,6 +127,10 @@ fn (mut t Transformer) array_index_info_from_parts(base_id NodeId, index_expr_id
 	mut base_type := t.resolve_expr_type(base_id)
 	if base_type == 0 || base_type in [flat.source_type_void, flat.source_type_unknown] {
 		base_type = t.array_literal_index_base_type(base_id)
+	} else if t.generic_arg_is_unresolved(base_type) {
+		// `same(a)[7]`: the declared return type of the generic call is open, `T`, until
+		// the call names its specialization. The checker recorded the concrete one.
+		base_type = t.node_type(base_id)
 	}
 	literal_base_type := t.array_literal_index_base_type(base_id)
 	if literal_base_type != 0 && !is_array_type(base_type)

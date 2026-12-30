@@ -30,6 +30,53 @@ fn test_printing_of_channels() {
 	assert fch.str() == 'chan f64{\n    cap: 100, closed: true\n}'
 }
 
+type Jobs = chan int
+type SharedJobs = Jobs
+
+struct Worker {
+	jobs    Jobs
+	results Jobs = Jobs{
+		cap: 3
+	}
+}
+
+fn capacity(ch chan int) int {
+	return ch.cap
+}
+
+fn new_jobs(size int) Jobs {
+	return Jobs{
+		cap: size
+	}
+}
+
+// https://github.com/vlang/v/issues/39117
+fn test_literal_of_an_alias_of_a_channel() {
+	jobs := Jobs{
+		cap: 1
+	}
+	jobs <- 5
+	first := <-jobs
+	assert first == 5
+	assert capacity(jobs) == 1
+	assert capacity(Jobs{}) == 0
+	assert capacity(new_jobs(2)) == 2
+	shared_jobs := SharedJobs{
+		cap: 4
+	}
+	assert capacity(shared_jobs) == 4
+	worker := Worker{
+		jobs: Jobs{
+			cap: 6
+		}
+	}
+	assert capacity(worker.jobs) == 6
+	assert capacity(worker.results) == 3
+	list := [new_jobs(7), Jobs{}]
+	assert capacity(list[0]) == 7
+	assert capacity(list[1]) == 0
+}
+
 struct Aa {}
 
 struct Ab {}
@@ -81,4 +128,41 @@ fn test_closed_channel_returns_zero_value_struct() {
 	got := <-ch
 	assert got == time.Time{}
 	assert got.str() == '0000-00-00 00:00:00'
+}
+
+struct ChannelOwner {
+	jobs chan int
+}
+
+const buffered_channel = chan int{cap: 2}
+const unbuffered_channel = chan string{}
+const channel_owner = ChannelOwner{
+	jobs: chan int{cap: 1}
+}
+const channel_list = [chan int{cap: 1}, chan int{cap: 3}]!
+
+// https://github.com/vlang/v/issues/39066
+fn test_channels_in_constants() {
+	buffered_channel <- 1
+	buffered_channel <- 2
+	assert buffered_channel.cap == 2
+	assert buffered_channel.len == 2
+	first := <-buffered_channel
+	second := <-buffered_channel
+	assert first == 1
+	assert second == 2
+
+	sender := spawn fn () {
+		unbuffered_channel <- 'text'
+	}()
+	text := <-unbuffered_channel
+	sender.wait()
+	assert text == 'text'
+
+	jobs := channel_owner.jobs
+	jobs <- 3
+	job := <-jobs
+	assert job == 3
+	assert channel_list[0].cap == 1
+	assert channel_list[1].cap == 3
 }

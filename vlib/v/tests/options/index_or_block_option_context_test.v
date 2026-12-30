@@ -76,3 +76,38 @@ fn test_index_or_none_in_option_argument() {
 	integrations := []Integration{}
 	assert accepts_option(integrations[0] or { none })
 }
+
+fn same[T](x T) T {
+	return x
+}
+
+fn listed[T](x T) []T {
+	return [x]
+}
+
+fn last_or[T](list []T, other T) T {
+	return same(list)[9] or { other }
+}
+
+fn test_or_block_of_an_index_on_the_result_of_a_generic_call() {
+	names := ['a', 'b']
+	missing := same(names)[7] or { 'none' }
+	assert missing == 'none'
+	present := same(names)[1] or { 'none' }
+	assert present == 'b'
+	assert listed(3)[4] or { -1 } == -1
+	if name := same(names)[7] {
+		assert false, name
+	}
+	if name := same(names)[0] {
+		assert name == 'a'
+	} else {
+		assert false
+	}
+	index := 5
+	fixed := same([1, 2, 3]!)[index] or { 0 }
+	assert fixed == 0
+	letter := same('abc')[index] or { `x` }
+	assert letter == `x`
+	assert last_or([1, 2], 8) == 8
+}

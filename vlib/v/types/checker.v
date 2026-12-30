@@ -7044,6 +7044,61 @@ pub fn (tc &TypeChecker) bare_const_key_is_visible_in_module(key string, module_
 	return owner == 'builtin'
 }
 
+// const_key_in_module returns the key of the constant that the bare `name` names in the
+// code of `module_name`: one of that module or of builtin, never one of another module.
+pub fn (tc &TypeChecker) const_key_in_module(name string, module_name string) ?string {
+	if module_name != 'builtin' && !is_main_module_name(module_name) {
+		key := '${module_name}.${name}'
+		if key in tc.const_types { return key }
+	}
+	if key := tc.shadowed_builtin_const_key_in_module(name, module_name) { return key }
+	if name in tc.const_types && tc.bare_const_key_is_visible_in_module(name, module_name) {
+		return name
+	}
+	return none
+}
+
+// const_key_for_ident returns the key of the constant that an identifier names. The module
+// that the identifier was written in decides: a field default, a constant initializer or a
+// generic body can be lowered while another module is current.
+pub fn (tc &TypeChecker) const_key_for_ident(node &flat.Node) ?string {
+	name := node.value
+	if name.contains('.') {
+		if name in tc.const_types { return name }
+		return none
+	}
+	if tc.const_suffix_key_count == tc.const_types.len && name !in tc.const_suffixes
+		&& name !in tc.const_types {
+		return none
+	}
+	mut file := tc.cur_file
+	mut module_name := tc.cur_module
+	if source_file := tc.source_file_at(node.pos) {
+		file = source_file
+		module_name = tc.module_of_file(file)
+	}
+	if key := tc.const_key_in_module(name, module_name) { return key }
+	return tc.vsh_os_const_key_in_file(name, file)
+}
+
+// module_of_file returns the module that the source file `file` declares.
+pub fn (tc &TypeChecker) module_of_file(file string) string {
+	return tc.file_modules[file] or { 'main' }
+}
+
+// source_file_at returns the name of the file with the code at `pos`, or none for a
+// synthesized position. The code of a template belongs to the file that expands it.
+pub fn (tc &TypeChecker) source_file_at(pos token.Pos) ?string {
+	if !pos.is_valid() { return none }
+	mut file_id := int(pos.id)
+	for _ in 0 .. 8 {
+		call_site := tc.a.template_call_sites[file_id] or { break }
+		file_id = int(call_site.id)
+	}
+	file := tc.a.source_files[file_id] or { return none }
+	return file.name
+}
+
 // main_const_key returns the bare key of a const of `main` that a later stage names `main.name`.
 fn (tc &TypeChecker) main_const_key(name string) ?string {
 	if !name.starts_with('main.') || name in tc.const_types { return none }
@@ -7817,7 +7872,12 @@ fn (tc &TypeChecker) qualify_type_text_impl(typ_id u32, resolution bool, generic
 		return flat.source_type_composition_two(.map, key, value)
 	}
 	if shape.has(.leading_bracket) && syntax.bracket_closed() {
-		return flat.source_type_composition_two(.concat, syntax.bracket_prefix(), tc.qualify_type_text_impl(syntax.bracket_suffix(), resolution, generic_params))
+		elem := tc.qualify_type_text_impl(syntax.bracket_suffix(), resolution, generic_params)
+		length := tc.module_length_text_in_file(syntax.bracket_inner(), tc.cur_file)
+		if length != syntax.bracket_inner() {
+			return flat.source_type_composition_two(.fixed_array, length, elem)
+		}
+		return flat.source_type_composition_two(.concat, syntax.bracket_prefix(), elem)
 	}
 	if syntax.tuple_like() && syntax.tuple_contains_comma() {
 		mut parts := []u32{cap: syntax.checker_raw_tuple_components().len}
@@ -9265,7 +9325,12 @@ fn (tc &TypeChecker) vsh_os_fn_key(name string) ?string {
 // vsh_os_const_key resolves an unqualified constant name inside a `.vsh` script
 // to its `os` declaration, under the same last-resort rule as `os` functions.
 fn (tc &TypeChecker) vsh_os_const_key(name string) ?string {
-	if !tc.vsh_script_file() || name == '' || name.contains('.') {
+	return tc.vsh_os_const_key_in_file(name, tc.cur_file)
+}
+
+// vsh_os_const_key_in_file is vsh_os_const_key for a name written in `file`.
+pub fn (tc &TypeChecker) vsh_os_const_key_in_file(name string, file string) ?string {
+	if !tc.is_vsh_script_file(file) || name == '' || name.contains('.') {
 		return none
 	}
 	key := 'os.${name}'
@@ -9280,8 +9345,12 @@ fn (tc &TypeChecker) vsh_os_const_key(name string) ?string {
 // AST-wide flag so non-script compilations never pay for it.
 @[inline]
 fn (tc &TypeChecker) vsh_script_file() bool {
-	return tc.a.has_vsh_source
-		&& (tc.cur_file.ends_with('.vsh') || tc.cur_file == tc.a.raw_vsh_file)
+	return tc.is_vsh_script_file(tc.cur_file)
+}
+
+@[inline]
+fn (tc &TypeChecker) is_vsh_script_file(file string) bool {
+	return tc.a.has_vsh_source && (file.ends_with('.vsh') || file == tc.a.raw_vsh_file)
 }
 
 // selective_import_candidates returns the spelling IDs of the declarations that
@@ -11789,8 +11858,10 @@ fn (mut tc TypeChecker) annotate_for_in(_id flat.NodeId, node flat.Node) {
 		yields_ref := node.op == .amp || source_yields_ref
 		if array_elem := for_in_array_element(clean) {
 			tc.insert_for_in_bindings(key_id, val_id, builtin_int_type, for_in_ref_binding_type(array_elem, yields_ref), node.op == .amp, source_yields_ref)
+			tc.mark_reference_element(&node, array_elem)
 		} else if clean is Map {
 			tc.insert_for_in_bindings(key_id, val_id, clean.key_type, for_in_ref_binding_type(clean.value_type, yields_ref), node.op == .amp, source_yields_ref)
+			tc.mark_reference_element(&node, clean.value_type)
 		} else if clean is String {
 			tc.insert_for_in_bindings(key_id, val_id, builtin_int_type, builtin_u8_type, false, false)
 		} else if elem_type := tc.iterator_for_in_elem_type(clean) {
@@ -12151,6 +12222,24 @@ fn (mut tc TypeChecker) insert_mut_loop_var_with_source(id flat.NodeId, typ Type
 		tc.fn_context.mut_param_base_types[v.value] = typ.base_type
 	} else {
 		tc.fn_context.mut_param_base_types.delete(v.value)
+	}
+}
+
+// mark_reference_element records that the element which the `for mut` variable of `node` holds,
+// with type `elem_type`, is itself a reference.
+fn (mut tc TypeChecker) mark_reference_element(node &flat.Node, elem_type &Type) {
+	if node.op != .amp || unalias_type(elem_type) !is Pointer {
+		return
+	}
+	val_id := tc.a.child(node, 1)
+	binding := tc.binding_ident(if int(val_id) >= 0 { val_id } else { tc.a.child(node, 0) }) or {
+		return
+	}
+	owner := tc.fn_context.mut_local_owners[binding.value] or { return }
+	tc.prepare_mut_local_owner_write()
+	tc.fn_context.mut_local_owners[binding.value] = ScopeBindingOwner{
+		...owner
+		is_reference_element: true
 	}
 }
 
@@ -19469,10 +19558,10 @@ fn (tc &TypeChecker) attribute_schema_default_raw(field AttributeSchemaField, de
 }
 
 // attribute_schema_int_default_is_faithful reports whether const_int_expr can
-// fold an integer default without losing information. The evaluator carries a
-// plain int and ignores cast widths, so `~u32(0)` folds as `-1` instead of
-// `4294967295`. A default that mentions a cast, directly or through a constant
-// initializer, is rejected instead of folded wrongly.
+// fold an integer default without losing information. The evaluator returns a
+// plain int, which cannot hold every `u64`. A default that mentions a cast,
+// directly or through a constant initializer, is rejected instead of folded
+// wrongly.
 fn (tc &TypeChecker) attribute_schema_int_default_is_faithful(id flat.NodeId, module string, seen []string) bool {
 	if !tc.valid_node_id(id) {
 		return false
@@ -19482,7 +19571,7 @@ fn (tc &TypeChecker) attribute_schema_int_default_is_faithful(id flat.NodeId, mo
 		return false
 	}
 	if node.kind in [.ident, .selector] {
-		const_name := if node.kind == .ident { node.value } else { tc.source_text_for_node(id) }
+		const_name := tc.expr_key(id)
 		if const_name in seen {
 			return false
 		}
@@ -23053,7 +23142,8 @@ fn (mut tc TypeChecker) check_comptime_for_members(_id flat.NodeId, node flat.No
 		}
 		if callee.kind != .selector || callee.value !in ['split', 'split_any', 'fields']
 			|| !tc.comptime_initializer_is_static(source_id) {
-			tc.record_error_at(.condition_mismatch, '`\$for` string source must use `split`, `split_any` or `fields` on a compile-time-known string', source_id, source.pos)
+			pos := if source.kind == .range { tc.range_expr_pos(*source) } else { source.pos }
+			tc.record_error_at(.condition_mismatch, '`\$for` string source must use `split`, `split_any` or `fields` on a compile-time-known string', source_id, pos)
 			return
 		}
 		tc.push_scope()
@@ -23084,7 +23174,8 @@ fn (mut tc TypeChecker) check_comptime_for_members(_id flat.NodeId, node flat.No
 		return
 	}
 	if !source_is_type && !source_is_value && !source_is_fn && node.typ != 0
-		&& flat.source_type_syntax(node.typ).first_capital() {
+		&& (flat.source_type_syntax(node.typ).first_capital()
+			|| tc.comptime_for_source_is_constant(node.typ_text())) {
 		tc.record_error_at(.unknown_type, '\$for expects a type name or variable name to be used here, but ${node.typ_text()} is not a type or variable name', _id, tc.comptime_for_source_pos(node))
 		return
 	}
@@ -23434,6 +23525,22 @@ fn (tc &TypeChecker) source_part_pos(pos token.Pos, prefix string, part string) 
 	relative := text.index(needle) or { return pos }
 	offset := start + relative + prefix.len
 	return token.new_span(pos.id, offset, offset + part.len)
+}
+
+// comptime_for_source_is_constant reports whether a `$for` source is a constant or a field of one,
+// from this module or an imported one. Neither a type nor a variable, its loop is never unrolled.
+fn (tc &TypeChecker) comptime_for_source_is_constant(source string) bool {
+	parts := source.split_nth('.', 3)
+	if tc.ident_resolves_to_value(parts[0]) {
+		return false
+	}
+	module_name := if parts.len > 1 { tc.resolve_import_alias(parts[0]) or { '' } } else { '' }
+	if module_name == '' {
+		return tc.const_key_for_name(parts[0]) != none
+	}
+	name := '${module_name}.${parts[1]}'
+	return name in tc.const_types
+		|| (name !in tc.global_names && tc.const_key_for_suffix(name) != none)
 }
 
 fn (tc &TypeChecker) comptime_for_source_pos(node flat.Node) token.Pos {
@@ -24312,6 +24419,7 @@ fn (mut tc TypeChecker) check_comptime_static_body(id flat.NodeId, var_name stri
 		val_id := tc.a.child(&node, 1)
 		mut key_type := unknown_type('runtime loop variable in static comptime body')
 		mut value_type := key_type
+		mut elem_type := Type(Unknown{})
 		// Metadata collections such as field.attrs have a known element type even
 		// before the enclosing reflection loop is unrolled against a concrete type.
 		if container_type := tc.comptime_static_metadata_expr_type(tc.a.child(&node, 2), var_name, loop_kind) {
@@ -24326,7 +24434,6 @@ fn (mut tc TypeChecker) check_comptime_static_body(id flat.NodeId, var_name stri
 			// `for v in obj.$(field.name)` iterates the reflected field itself; when
 			// every field the loop can reach has the same type, so do its bindings.
 			has_val := int(val_id) >= 0
-			mut elem_type := Type(Unknown{})
 			mut index_type := Type(int_)
 			clean := unalias_type(unwrap_pointer(container_type))
 			if clean is Array {
@@ -24351,6 +24458,7 @@ fn (mut tc TypeChecker) check_comptime_static_body(id flat.NodeId, var_name stri
 			} else {
 				tc.insert_mut_loop_var(key_id, key_type)
 			}
+			tc.mark_reference_element(&node, elem_type)
 		} else {
 			tc.insert_loop_var(key_id, key_type)
 			tc.insert_loop_var(val_id, value_type)

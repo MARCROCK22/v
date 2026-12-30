@@ -457,13 +457,13 @@ fn (mut t Transformer) lower_array_init_to_runtime(id NodeId, node Node) NodeId 
 	if t.is_fixed_array_type(clean_value_id) && !is_array_type(node.typ) {
 		return id
 	}
-	elem_type := (if is_array_type(node.typ) {
+	elem_type := t.written_type_name(id, (if is_array_type(node.typ) {
 		raw_base(node.typ)
 	} else if !elem_value_shape.has(.array_type) && clean_value_shape.has(.array_type) {
 		raw_base(clean_value_id)
 	} else {
 		elem_value_id
-	})
+	}))
 	mut len_expr := t.make_int_literal(0)
 	mut cap_expr := t.make_int_literal(0)
 	mut init_expr := flat.empty_node
@@ -1192,7 +1192,7 @@ fn (mut t Transformer) fixed_array_len_value(fixed_type_id u32) ?int {
 	syntax := source_type_syntax(length_id)
 	if syntax.decimal() { return syntax.decimal_value() }
 	if !isnil(t.tc) {
-		return t.tc.const_int_value_in_module(source_type_name(length_id), t.cur_module, []string{}) or { none }
+		return t.const_length_value(length_id) or { none }
 	}
 	return none
 }
@@ -7077,7 +7077,7 @@ fn (t &Transformer) array_sort_alias_less(elem_type_id u32, raw_elem_type_id u32
 		|| !t.is_type_alias_name(t.trim_pointer_type(raw_elem_type_id)) {
 		return none
 	}
-	return t.struct_operator_call_info_any(t.trim_pointer_type(raw_elem_type_id), .lt)
+	return t.struct_operator_call_info(t.trim_pointer_type(raw_elem_type_id), .lt)
 }
 
 // struct_operator_call calls the operator `info` on `lhs` and `rhs`.
@@ -7115,7 +7115,7 @@ fn (mut t Transformer) array_sort_simple_operator_expr(node Node, cur NodeId, pr
 	} else if raw_elem_type_id != 0 && raw_elem_type_id != elem_type_id
 		&& t.is_type_alias_name(t.trim_pointer_type(raw_elem_type_id)) {
 		// The elements are an alias, lowered as its base type: `UUID` as `[16]u8`.
-		t.struct_operator_call_info_any(t.trim_pointer_type(raw_elem_type_id), node.op) or {
+		t.struct_operator_call_info(t.trim_pointer_type(raw_elem_type_id), node.op) or {
 			return none
 		}
 	} else {

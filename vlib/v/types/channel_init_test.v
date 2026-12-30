@@ -34,6 +34,26 @@ fn main() {
 	}
 }
 
+fn test_initializer_of_a_channel_alias_checks_fields_and_capacity() {
+	for field, expected in {
+		'len: 3':    'wrong field `len`, expecting `cap`'
+		'cap: -1':   'channel cap can not be negative'
+		'cap: true': 'channel cap must be an integer'
+	} {
+		errors := channel_init_errors('module main
+type Jobs = chan int
+type SharedJobs = Jobs
+fn main() {
+ _ = Jobs{}
+ _ = SharedJobs{cap: 2}
+ _ = SharedJobs{${field}}
+}
+')
+		assert errors.len == 1, errors.str()
+		assert errors[0].msg.contains(expected), errors.str()
+	}
+}
+
 fn test_channel_initializer_accepts_integer_capacities() {
 	errors := channel_init_errors('module main
 type Capacity = int

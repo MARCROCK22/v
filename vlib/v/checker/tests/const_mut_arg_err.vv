@@ -1,0 +1,37 @@
+struct Item {
+mut:
+	n int
+}
+
+struct Limits {
+mut:
+	item  Item
+	sides []int
+}
+
+const items = [Item{}]
+const limits = Limits{
+	sides: [1, 2]
+}
+
+fn grow(mut item Item) {
+	item.n++
+}
+
+fn fill(mut sides []int) {
+	sides[0] = 3
+}
+
+fn (i Item) add_to(mut item Item) {
+	item.n += i.n
+}
+
+fn main() {
+	grow(mut items[0])
+	grow(mut limits.item)
+	fill(mut limits.sides)
+	items[0].add_to(mut items[0])
+	unsafe { grow(mut items[0]) }
+	println(items)
+	println(limits)
+}
