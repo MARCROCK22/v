@@ -1,0 +1,87 @@
+module shapes
+
+const size = 3
+const name = 'x'
+const flag = false
+const nums = [4, 5]
+const table = {
+	'a': 1
+}
+const maker = Maker{}
+
+pub interface HasArea {
+	area() int
+}
+
+pub struct Pen {
+pub:
+	r int = 7
+}
+
+pub fn (p Pen) area() int {
+	return p.r
+}
+
+pub type Look = Pen | int
+
+pub struct Maker {
+pub:
+	n int = 7
+}
+
+fn Maker.new(n int) Maker {
+	return Maker{
+		n: n
+	}
+}
+
+fn (m Maker) make(k int) int {
+	return m.n + k
+}
+
+fn twice(n int) int {
+	return n * 2
+}
+
+fn find(n int) ?int {
+	if n > 0 {
+		return n
+	}
+	return none
+}
+
+fn measure(h HasArea) int {
+	return h.area()
+}
+
+fn or_zero(n ?int) int {
+	return n or { 0 }
+}
+
+fn apply(n int, f fn (int) int) int {
+	return f(n)
+}
+
+@[params]
+struct Opts {
+	n int = 4
+}
+
+fn with(o Opts) int {
+	return o.n
+}
+
+pub struct Circle {
+pub:
+	v HasArea = HasArea(Pen{})
+}
+
+pub struct Square {}
+
+pub type Shape = Circle | Square
+
+pub struct Item {
+pub mut:
+	n     int
+	shape Shape = Shape{}
+}
