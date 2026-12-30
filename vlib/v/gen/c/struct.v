@@ -862,6 +862,12 @@ fn (mut g FlatGen) gen_struct_init(id flat.NodeId) {
 		g.write('(${name})${initializer}')
 		return
 	}
+	if effective_type is types.SumType && node.children_count == 0 {
+		// The transformer lowers `Sum{}` to its first variant in a function body, but a field
+		// default that is emitted from its declaration still has the literal as it was written.
+		g.gen_default_value_for_type(effective_type)
+		return
+	}
 	if init_semantic_type !is types.OptionType && init_semantic_type !is types.ResultType
 		&& (effective_type !is types.Struct || g.struct_init_is_lowered_sum_literal(node))
 		&& g.gen_lowered_sum_init(node) {
@@ -2071,6 +2077,13 @@ fn (mut g FlatGen) gen_heap_struct_init(node flat.Node) {
 	// struct, it took another module's struct of that name, v.reflection's `SumType`
 	// for the program's own, and dropped the tag and variant as unknown fields.
 	if clean_init_type is types.SumType {
+		if node.children_count == 0 {
+			// `&Sum{}` in a field default, see gen_struct_init.
+			g.gen_default_value_for_type(types.Type(types.Pointer{
+				base_type: types.new_type_reference(clean_init_type)
+			}))
+			return
+		}
 		sum_ct := g.value_c_type(clean_init_type)
 		sum_name := g.resolve_sum_name(clean_init_type.source_type_id())
 		g.write('(${sum_ct}*)${g.heap_copy_fn(clean_init_type)}(&(${sum_ct}){')
@@ -4058,7 +4071,7 @@ fn (mut g FlatGen) collect_shared_type_names() {
 	old_module := g.tc.cur_module
 	for _, info in g.struct_decl_infos {
 		g.tc.cur_module = info.module
-		if info.node.generic_params().len > 0 || flat.source_type_query(info.node.typ).has(.generic_word) {
+		if info.node.generic_params().len > 0 || struct_decl_is_generic(info.node) {
 			g.collect_generic_shared_type_names(info)
 			continue
 		}
@@ -8547,13 +8560,19 @@ fn (g &FlatGen) struct_decl_pack_for_name(type_name_id u32) string {
 fn (g &FlatGen) is_generic_struct(name string) bool {
 	name_id := flat.source_type_id(name)
 	if info := g.struct_decl_infos[name_id] {
-		return flat.source_type_id('generic') in flat.source_type_syntax(info.node.typ).plain_comma_parts()
+		return struct_decl_is_generic(info.node)
 	}
 	short_name_id := flat.source_type_syntax(name_id).unqualified()
 	if info := g.struct_decl_short_infos[short_name_id] {
-		return info.full_name == name_id && flat.source_type_id('generic') in flat.source_type_syntax(info.node.typ).plain_comma_parts()
+		return info.full_name == name_id && struct_decl_is_generic(info.node)
 	}
 	return false
+}
+
+// struct_decl_is_generic reads the flag that the parser sets. The word can also be a part of
+// another flag, as in `implements=generics.Counter`.
+fn struct_decl_is_generic(node flat.Node) bool {
+	return flat.source_type_generic in flat.source_type_syntax(node.typ).plain_comma_parts()
 }
 
 fn (mut g FlatGen) soa_companion_decls() {

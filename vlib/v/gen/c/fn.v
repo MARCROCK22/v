@@ -2432,6 +2432,13 @@ fn (mut g FlatGen) direct_call_name_for_call_node(id flat.NodeId, node &flat.Nod
 			if node.call_type_args().len > 0 {
 				return g.direct_call_name(specialized)
 			}
+			// The type that the context expects can be the one of an outer expression: in
+			// `println(same(x).str())`, `same(x)` is not a `string`.
+			old_expected := g.expected_expr_type
+			g.expected_expr_type = cgen_void_type
+			defer {
+				g.expected_expr_type = old_expected
+			}
 			call_ret := g.call_default_return_type(id)
 			if declared_ret := g.tc.fn_ret_types[specialized] {
 				// Transformed explicit generic calls already carry the correct concrete
@@ -2775,6 +2782,24 @@ fn (g &FlatGen) selector_base_is_local_value(name string) bool {
 		return true
 	}
 	return false
+}
+
+// selector_base_names_import reports whether the ident is the module in `mod.name`, although a
+// constant may have that name too. As in gen_selector, the imports of the file come first.
+fn (g &FlatGen) selector_base_names_import(id flat.NodeId, node &flat.Node) bool {
+	if g.const_call_name_is_absent(node) {
+		return false
+	}
+	if g.import_alias_module_for_file(node.value, g.cur_fn_source_file) == none
+		&& g.import_alias_module_for_file(node.value, g.tc.cur_file) == none {
+		return false
+	}
+	parent_id := g.a.parent(id)
+	if int(parent_id) < 0 {
+		return false
+	}
+	parent := g.a.node(parent_id)
+	return parent.kind == .selector && g.a.child(parent, 0) == id
 }
 
 fn (g &FlatGen) has_import_alias(alias string) bool {
@@ -4206,7 +4231,7 @@ fn (g &FlatGen) c_string_pointer_arg(arg_node flat.Node, expected &types.Type) b
 		return arg_node.value.starts_with('c:')
 	}
 	if arg_node.kind == .ident {
-		const_name := g.const_ref_name(arg_node.value)
+		const_name := g.const_ref_name_for_ident(arg_node)
 		if const_name.len == 0 {
 			return false
 		}
@@ -11319,29 +11344,15 @@ fn (g &FlatGen) global_name_for_ident(name string) ?string {
 	return none
 }
 
-fn (g &FlatGen) const_ident_type(name string) ?types.Type {
-	if typ := g.tc.const_types[name] {
-		return typ
-	}
-	qname := qualify_name_in_module(g.tc.cur_module, name)
-	if qname != name {
-		if typ := g.tc.const_types[qname] {
-			return typ
-		}
-	}
-	if key := g.tc.const_suffixes[name] {
-		if key.len > 0 {
-			if typ := g.tc.const_types[key] {
-				return typ
-			}
-		}
-	}
-	return none
+// const_ident_type returns the type of the constant that an identifier names.
+fn (g &FlatGen) const_ident_type(node &flat.Node) ?types.Type {
+	key := g.tc.const_key_for_ident(node)?
+	return g.tc.const_types[key] or { return none }
 }
 
 fn (g &FlatGen) const_type_for_arg_node(node flat.Node) ?types.Type {
 	if node.kind == .ident {
-		return g.const_ident_type(node.value)
+		return g.const_ident_type(node)
 	}
 	if node.kind == .selector && node.children_count > 0 {
 		base := g.a.child_node(&node, 0)
@@ -12056,6 +12067,12 @@ fn (g &FlatGen) const_fn_call_type(node flat.Node, key string, expr_id flat.Node
 }
 
 fn (g &FlatGen) const_key_for_call_target(node &flat.Node) ?string {
+	if node.kind == .index && node.children_count > 0 {
+		return g.const_key_for_call_target(g.a.child_node(node, 0))
+	}
+	if node.kind == .ident && !node.value.contains('.') {
+		return g.tc.const_key_for_ident(node)
+	}
 	name := g.call_target_key(node)
 	if name.len == 0 {
 		return none
@@ -15610,7 +15627,7 @@ fn (mut g FlatGen) precompute_non_generic_fn_index() {
 				cur_module = node.value
 			}
 			.fn_decl {
-				if node.generic_params().len == 0 && !flat.source_type_query(node.typ).has(.generic_word) {
+				if node.generic_params().len == 0 {
 					g.non_generic_fn_names_by_module['${cur_module}\x01${node.value}'] = true
 				}
 			}
@@ -18487,7 +18504,7 @@ fn (g &FlatGen) arg_is_const_ident(arg_node flat.Node) bool {
 	if _ := g.current_param_type(arg_node.value) {
 		return false
 	}
-	const_name := g.const_ref_name(arg_node.value)
+	const_name := g.const_ref_name_for_ident(arg_node)
 	if owner := g.tc.cur_scope.lookup_owner_id(arg_node.name_id()) {
 		key := owner.storage_key()
 		if !owner.belongs_to_scope(g.tc.file_scope) && key.len > 0
@@ -18499,7 +18516,7 @@ fn (g &FlatGen) arg_is_const_ident(arg_node flat.Node) bool {
 	if const_name.len > 0 {
 		return true
 	}
-	if _ := g.const_ident_type(arg_node.value) {
+	if _ := g.const_ident_type(arg_node) {
 		return true
 	}
 	return false

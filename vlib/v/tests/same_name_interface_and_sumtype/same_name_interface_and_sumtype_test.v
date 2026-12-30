@@ -1,7 +1,32 @@
 module main
 
 import pkg.iface_mod
+import selecting_mod
+import struct_mod { Any, Box, Choice, Items, Names }
 import sum_mod
+
+struct Own {
+	n int = 5
+}
+
+type Mixed = bool | string
+
+type Subject = bool | int | string
+
+struct Pair {
+	a int
+	b int
+}
+
+struct Owner {
+	value  Any    = Any{}
+	choice Choice = Choice{}
+}
+
+struct GenericOwner[T] {
+	item   T
+	choice Choice = Choice{}
+}
 
 fn test_an_interface_keeps_its_own_module_when_another_module_has_a_sum_type_of_the_same_name() {
 	holder := iface_mod.Holder{
@@ -11,4 +36,160 @@ fn test_an_interface_keeps_its_own_module_when_another_module_has_a_sum_type_of_
 	assert value is string
 	assert sum_mod.describe(sum_mod.Any('hi')) == 'string'
 	assert sum_mod.describe(sum_mod.Any(1)) == 'int'
+}
+
+fn new_any() Any {
+	return Any{}
+}
+
+fn maybe_any() ?Any {
+	return Any{}
+}
+
+fn any_n(value Any) int {
+	return value.n
+}
+
+fn holds_int(choice Choice) bool {
+	return choice is int
+}
+
+fn test_an_empty_literal_of_a_selected_struct_is_not_a_sum_type_of_the_same_name() {
+	mut value := Any{}
+	assert value.n == 7
+	value = Any{
+		n: 1
+	}
+	assert value.n == 1
+	value = Any{}
+	assert value == Any{}
+	pointer := &Any{}
+	assert pointer.n == 7
+	assert [Any{}].map(it.n) == [7]
+	assert []Any{len: 2, init: Any{}}[1].n == 7
+	assert new_any().n == 7
+	assert any_n(Any{}) == 7
+	optional := maybe_any() or {
+		Any{
+			n: 2
+		}
+	}
+	assert optional.n == 7
+	assert Owner{}.value.n == 7
+	assert selecting_mod.Holder{}.value.n == 7
+	assert selecting_mod.GenericHolder[int]{}.value.n == 7
+	assert []Any{len: 2}[1].n == 7
+	assert $zero(Any).n == 7
+}
+
+fn test_an_empty_literal_of_a_selected_sum_type_keeps_its_own_first_variant() {
+	assert Choice{} is int
+	assert struct_mod.Choice{} is int
+	assert sum_mod.Choice{} is string
+	assert selecting_mod.new_mixed() is int
+	mut choice := Choice('x')
+	choice = Choice{}
+	assert choice is int
+	assert Owner{}.choice is int
+	assert holds_int(GenericOwner[string]{}.choice)
+}
+
+fn test_an_empty_literal_of_a_selected_alias_or_generic_struct_is_not_a_sum_type() {
+	items := Items{}
+	assert items.len == 0
+	assert []Items{len: 2}[1].len == 0
+	assert Box[int]{}.size == 9
+	assert Box[Any]{}.value.n == 7
+}
+
+fn test_an_empty_literal_of_a_main_type_is_not_a_sum_type_of_the_same_name() {
+	assert Own{}.n == 5
+	assert selecting_mod.zero[Own]().n == 5
+	assert Mixed{} is bool
+	assert selecting_mod.zero[Mixed]() is bool
+	assert selecting_mod.zero[Any]().n == 7
+	assert selecting_mod.zero[Choice]() is int
+	assert selecting_mod.zero[sum_mod.Choice]() is string
+}
+
+fn default_in_a_branch(subject Subject) (int, bool) {
+	match subject {
+		int, string { return Any{}.n, Choice{} is int }
+		bool { return 0, false }
+	}
+}
+
+fn test_the_branch_of_several_types_has_the_same_empty_literal_for_each_one() {
+	for subject in [Subject(1), Subject('a')] {
+		n, first_variant := default_in_a_branch(subject)
+		assert n == 7
+		assert first_variant
+	}
+}
+
+fn sum_of_defaults[T]() int {
+	mut sum := 0
+	$for field in T.fields {
+		if Choice{} is int {
+			sum += Any{}.n
+		}
+	}
+	return sum
+}
+
+fn test_an_empty_literal_in_the_body_of_a_comptime_loop() {
+	mut sum := 0
+	$for field in Pair.fields {
+		if Choice{} is int {
+			sum += Any{}.n
+		}
+	}
+	assert sum == 14
+	assert sum_of_defaults[Pair]() == 14
+}
+
+fn last_n[T](_ T) int {
+	values := []Any{len: 2}
+	by_name := map[string]Any{}
+	mut choices := []Choice{}
+	choices << Choice(3)
+	if choices[0] !is int || []Choice{len: 1, init: Choice{}}[0] !is int { return 0 }
+	return values[1].n + by_name['none'].n
+}
+
+fn test_the_missing_elements_of_a_container_of_a_selected_struct() {
+	assert [1, 2].map([]Any{len: it})[1][1].n == 7
+	assert [][]Any{len: 1, init: []Any{len: 2}}[0][1].n == 7
+	assert [][2]Any{len: 1}[0][1].n == 7
+	by_name := $zero(map[string]Any)
+	assert by_name['none'].n == 7
+	assert last_n(1) == 14
+}
+
+fn test_an_empty_literal_of_a_selected_alias_is_not_a_struct_of_the_same_name() {
+	names := Names{}
+	assert names.len == 0
+}
+
+struct DetailedError {
+	Error
+	detail string
+}
+
+fn (e DetailedError) msg() string {
+	return e.detail
+}
+
+fn fail_with_detail() ! {
+	return DetailedError{
+		detail: 'detail'
+	}
+}
+
+fn test_a_sum_type_named_like_a_builtin_struct_does_not_replace_it() {
+	assert Error{}.msg() == ''
+	assert DetailedError{}.code() == 0
+	fail_with_detail() or { assert err.msg() == 'detail' }
+	assert sum_mod.Error{} is string
+	assert sum_mod.new_error() is string
 }

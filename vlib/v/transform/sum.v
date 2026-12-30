@@ -637,6 +637,8 @@ fn (t &Transformer) concrete_sum_variants_for_candidate(sum_name_id u32) []u32 {
 	args := syntax.generic_app_args()
 	is_generic := syntax.generic_app_valid()
 	if variants := t.sum_types.type_ids(sum_name_id) {
+		// The table has the sum types of every module by their short names too.
+		if !is_generic && t.bare_sum_name_names_local_type(sum_name_id) { return []u32{} }
 		if is_generic {
 			params := t.sum_generic_params_for_base_id(syntax.generic_app_base())
 			if params.len == args.len && params.len > 0 {
@@ -1974,15 +1976,18 @@ fn (mut t Transformer) wrap_sum_value_with_storage(expr_id NodeId, target_sum_id
 	resolved_sum_source_id_6, variants := t.concrete_sum_name_and_variants(target_sum_id)
 	if variants.len == 0 { return t.transform_expr(expr_id) }
 	detach_array_payload := storage_boundary && !t.borrowed_projection_clone_required(expr_id, target_sum_id)
-	if storage := t.sum_storage_value(expr_id, resolved_sum_source_id_6, variants) {
-		return storage
-	}
 	expr := t.node_value(expr_id)
 	if expr.kind == .paren && expr.children_count == 1 {
 		return t.wrap_sum_value_with_storage(t.first_child(expr), target_sum_id, storage_boundary)
 	}
+	if storage := t.sum_storage_value(expr_id, resolved_sum_source_id_6, variants) {
+		return storage
+	}
 	constructor_type := match expr.kind {
-		.cast_expr, .struct_init { t.normalize_type_alias(expr.source_value_id()) }
+		.cast_expr { t.normalize_type_alias(expr.source_value_id()) }
+		.struct_init {
+			t.normalize_type_alias(t.written_type_name(expr_id, expr.source_value_id()))
+		}
 		else { u32(0) }
 	}
 	if t.resolve_sum_name(constructor_type) == resolved_sum_source_id_6 {

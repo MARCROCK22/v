@@ -6933,7 +6933,7 @@ fn (mut tc TypeChecker) infer_generic_struct_init_param_texts(node flat.Node, ba
 		if field_type_text == 0 {
 			field_type_text = field_type.source_type_id()
 		}
-		actual := tc.resolve_type(value_id)
+		actual := tc.mutable_value_type(value_id, tc.resolve_type(value_id))
 		tc.infer_generic_type_text_from_type(field_type_text, actual, params, mut inferred)
 	}
 	return inferred
@@ -9796,6 +9796,17 @@ fn (tc &TypeChecker) ident_is_module_selector_base(id flat.NodeId) bool {
 	return tc.valid_node_id(parent_id) && tc.a.node(parent_id).kind == .selector && tc.a.child(tc.a.node(parent_id), 0) == current_id
 }
 
+// selector_base_names_import reports whether the ident names an imported module, as `os` in
+// `os.args`, even when another file of the module declares a function or constant of that name.
+fn (tc &TypeChecker) selector_base_names_import(id flat.NodeId) bool {
+	name := tc.a.node(id).value
+	if !tc.has_explicit_import(name) || tc.ident_resolves_to_value(name) {
+		return false
+	}
+	parent_id := tc.direct_parent_id(id)
+	return tc.valid_node_id(parent_id) && tc.a.node(parent_id).kind == .selector && tc.a.child(tc.a.node(parent_id), 0) == id
+}
+
 fn (tc &TypeChecker) ident_uses_forbidden_closure_capture(name string) bool {
 	if !tc.fn_context.closure_forbidden_captures[name]
 		|| tc.fn_context.closure_scope == unsafe { nil } {
@@ -10493,8 +10504,9 @@ fn (tc &TypeChecker) selector_fn_value_key(node flat.Node) ?string {
 	}
 	if base.kind == .selector && base.children_count > 0 {
 		if inner := tc.child_of_kind(base, 0, .ident) {
-			if tc.ident_resolves_to_value(inner.value) || inner.value in tc.const_types
-				|| tc.qualify_const_name(inner.value) in tc.const_types {
+			if tc.ident_resolves_to_value(inner.value) || (!tc.has_explicit_import(inner.value)
+				&& (inner.value in tc.const_types
+					|| tc.qualify_const_name(inner.value) in tc.const_types)) {
 				return none
 			}
 			mod_name := tc.resolve_import_alias(inner.value) or { inner.value }
@@ -12539,6 +12551,14 @@ fn (tc &TypeChecker) const_int_enum_selector_value(text string) ?int {
 	return none
 }
 
+// ident_is_no_const_of_its_module reports that only constants of other modules have the bare
+// name of an identifier. It cannot name them: it is a local, or it is not defined.
+fn (tc &TypeChecker) ident_is_no_const_of_its_module(node &flat.Node, module_name string) bool {
+	return node.value in tc.const_suffixes && !node.value.contains('.')
+		&& tc.const_key_in_module(node.value, module_name) == none
+		&& tc.const_key_for_ident(node) == none
+}
+
 // const_int_expr supports const int expr handling for TypeChecker.
 fn (tc &TypeChecker) const_int_expr(id flat.NodeId, module_name string, seen []string) ?int {
 	if int(id) < 0 {
@@ -12555,6 +12575,9 @@ fn (tc &TypeChecker) const_int_expr(id flat.NodeId, module_name string, seen []s
 			return match_char_literal_value(node.value)
 		}
 		.ident {
+			if tc.ident_is_no_const_of_its_module(node, module_name) {
+				return none
+			}
 			return tc.const_int_value_in_module(node.value, module_name, seen)
 		}
 		.paren {
@@ -12584,8 +12607,7 @@ fn (tc &TypeChecker) const_int_expr(id flat.NodeId, module_name string, seen []s
 			return tc.const_int_enum_selector_value(node.value)
 		}
 		.selector {
-			return tc.const_int_value_in_module(tc.source_text_for_node(id), module_name,
-				seen)
+			return tc.const_int_value_in_module(tc.expr_key(id), module_name, seen)
 		}
 		.sizeof_expr {
 			return tc.const_sizeof_type_value(node.source_value_id())
@@ -12783,6 +12805,9 @@ fn (tc &TypeChecker) const_uint_expr(id flat.NodeId, module_name string, seen []
 			}
 		}
 		.ident {
+			if tc.ident_is_no_const_of_its_module(node, module_name) {
+				return none
+			}
 			if v := tc.const_uint_value_in_module(node.value, module_name, seen) {
 				return v
 			}
@@ -12820,8 +12845,7 @@ fn (tc &TypeChecker) const_uint_expr(id flat.NodeId, module_name string, seen []
 			}
 		}
 		.selector {
-			if v := tc.const_uint_value_in_module(tc.source_text_for_node(id), module_name,
-				seen) {
+			if v := tc.const_uint_value_in_module(tc.expr_key(id), module_name, seen) {
 				return v
 			}
 		}
@@ -20948,6 +20972,10 @@ fn (tc &TypeChecker) infer_unannotated_expr_type(id flat.NodeId, node &flat.Node
 					return typ
 				}
 			}
+			// The module in `mod.name` has no type, even if a function or constant is named `mod`.
+			if tc.selector_base_names_import(id) {
+				return unknown_type_quoting('unknown identifier', name)
+			}
 			qname_id := tc.qualify_type_name(name_id)
 			if qname_id != name_id {
 				if typ := tc.file_scope.lookup_id(qname_id) {
@@ -21568,7 +21596,9 @@ fn (tc &TypeChecker) infer_unannotated_expr_type(id flat.NodeId, node &flat.Node
 		}
 		.dump_expr {
 			if node.children_count > 0 {
-				return tc.resolve_type(tc.a.child(node, 0))
+				// `dump` returns the value of a variable, not the pointer that stores it.
+				value_id := tc.a.child(node, 0)
+				return tc.mutable_value_type(value_id, tc.resolve_type(value_id))
 			}
 			return builtin_void_type
 		}
