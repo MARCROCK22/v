@@ -1,0 +1,15 @@
+vlib/v/compiler_tests/for_in_ref_binding_test.v
+vlib/v/tests/assign/array_and_multiple_assign_test.v
+vlib/v/tests/generics/generic_dump_test.v
+vlib/v/tests/generics/generic_for_mut_val_test.v
+vlib/v/tests/loops/for_in_mut_val_test.v
+vlib/v/transform/array.v
+vlib/v/transform/fn.v
+vlib/v/transform/monomorphize.v
+vlib/v/transform/sum.v
+vlib/v/transform/transform.v
+vlib/v/types/checker.v
+vlib/v/types/checker_comptime.v
+vlib/v/types/checker_tail.v
+vlib/v/types/checker_tail_stmt.v
+vlib/v/types/scope.v

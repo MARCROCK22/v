@@ -1,0 +1,205 @@
+diff --git a/vlib/v/tests/assign/array_and_multiple_assign_test.v b/vlib/v/tests/assign/array_and_multiple_assign_test.v
+index 798d28b02e1c20806e30f37881cd51ac17bb30fb..b77f0d88fef3978648daedd6baf9d11cebde08ae 100644
+--- a/vlib/v/tests/assign/array_and_multiple_assign_test.v
++++ b/vlib/v/tests/assign/array_and_multiple_assign_test.v
+@@ -531,3 +531,115 @@ fn test_tuple_reassign_to_heap_struct_local() {
+ 	assert source_state.value == 99
+ 	assert crud_state.value == 2
+ }
++
++struct Tally {
++mut:
++	value int
++}
++
++fn (mut t Tally) add(n int) Tally {
++	old, next := t, t.value + n
++	t.value = next
++	return old
++}
++
++fn bump(mut t Tally) (int, int) {
++	mut old, step := t, 1
++	t.value += step
++	old.value += 10
++	return old.value, t.value
++}
++
++fn test_multiple_declaration_copies_a_mut_parameter() {
++	mut tally := Tally{5}
++	old, new := bump(mut tally)
++	assert old == 15
++	assert new == 6
++	assert tally.value == 6
++	before := tally.add(4)
++	assert before.value == 6
++	assert tally.value == 10
++}
++
++fn test_multiple_declaration_copies_a_mutable_loop_variable() {
++	mut nums := [1, 2]
++	mut sums := []int{}
++	for mut x in nums {
++		mut a, b := x, 1
++		x *= 10
++		sums << a + b
++		a = 7
++	}
++	assert sums == [2, 3]
++	assert nums == [10, 20]
++	mut tallies := {
++		'a': Tally{1}
++	}
++	for _, mut t in tallies {
++		first, second := t, t
++		t.value = 9
++		assert first.value + second.value == 2
++	}
++	assert tallies['a'].value == 9
++}
++
++fn test_multiple_declaration_copies_a_mutable_capture() {
++	mut tally := Tally{5}
++	change := fn [mut tally] () int {
++		old, step := tally, 2
++		tally.value += step
++		return old.value * 100 + tally.value
++	}
++	assert change() == 507
++	assert change() == 709
++}
++
++fn read_after_change(mut p &Tally) int {
++	old, step := p, 1
++	p.value += step
++	return old.value
++}
++
++fn test_multiple_declaration_keeps_a_reference() {
++	mut tally := &Tally{1}
++	assert read_after_change(mut tally) == 2
++	other, step := tally, 3
++	tally.value += step
++	assert other.value == 5
++}
++
++type TallyRef = &Tally
++
++fn test_multiple_declaration_keeps_an_alias_of_a_reference() {
++	mut tally := &Tally{1}
++	mut refs := [unsafe { TallyRef(tally) }]
++	for mut r in refs {
++		old, step := r, 3
++		tally.value += step
++		assert old.value == 4
++	}
++}
++
++fn test_declaration_in_a_function_literal() {
++	first := &Tally{1}
++	second := &Tally{2}
++	read := fn (mut p &Tally, other &Tally) int {
++		old, step := p, 10
++		single := p
++		p.value += step
++		p = unsafe { other }
++		return old.value + single.value
++	}
++	mut p := unsafe { first }
++	assert read(mut p, second) == 22
++	assert voidptr(p) == voidptr(second)
++	copy_value := fn (mut t Tally) int {
++		old, step := t, 10
++		single := t
++		t.value += step
++		return old.value + single.value
++	}
++	mut tally := Tally{3}
++	assert copy_value(mut tally) == 6
++	assert tally.value == 13
++}
+diff --git a/vlib/v/transform/fn.v b/vlib/v/transform/fn.v
+index 7c728e6cccb5b4268a9e8d88ec749cfc7de8adde..f00d0aec46b4535a1abfaed13cff5960a32464e2 100644
+--- a/vlib/v/transform/fn.v
++++ b/vlib/v/transform/fn.v
+@@ -12813,7 +12813,11 @@ fn (mut t Transformer) lift_fn_literal(_id NodeId, node Node) NodeId {
+ 			// mut_optional_view_param).
+ 			storage_type := t.lifted_mut_optional_param_type(param)
+ 			param_type_id := t.lifted_mut_optional_param_view_type(param)
+-			resolved_param_type := t.comptime_normalize_type_alias_chain(param_type_id)
++			mut resolved_param_type := t.comptime_normalize_type_alias_chain(param_type_id)
++			if param.is_mut && param.op == .amp && is_pointer_type(resolved_param_type) {
++				// `mut p &T` points to the caller's `&T`, as in a named function.
++				resolved_param_type = pointer_to(resolved_param_type)
++			}
+ 			resolved_param_type_shape := source_type_shape(resolved_param_type)
+ 			t.set_var_type_with_raw(param.value, resolved_param_type, param_type_id)
+ 			if storage_type != param_type_id
+diff --git a/vlib/v/transform/transform.v b/vlib/v/transform/transform.v
+index f2536fff8d4d71e8fe44d39617ccbd64452ee718..03ac671400bb7d437c0018ff196183d2b129b7e1 100644
+--- a/vlib/v/transform/transform.v
++++ b/vlib/v/transform/transform.v
+@@ -20630,17 +20630,7 @@ fn (mut t Transformer) transform_decl_assign_body(id NodeId, node Node) []NodeId
+ 					}
+ 				}
+ 			}
+-			if rhs.kind == .ident
+-				&& (t.pointer_value_rvalues[rhs.value_text()] || t.mut_param_values[rhs.value_text()])
+-				&& is_pointer_type(typ) {
+-				storage_type := t.var_type(rhs.value_text())
+-				semantic_pointer_read := t.pointer_value_rvalues[rhs.value_text()]
+-					&& has_shape(storage_type, .pointer_chain)
+-					&& t.normalize_type_alias(raw_base(storage_type)) == t.normalize_type_alias(typ)
+-				if !semantic_pointer_read {
+-					typ = raw_base(typ)
+-				}
+-			}
++			typ = t.copied_variable_type(rhs, typ)
+ 			if node.typ == 0 && rhs.kind == .array_literal && rhs.typ == 0 && t.is_fixed_array_type(typ) {
+ 				typ = array_of(fixed_array_elem_type(typ))
+ 				t.annotate(rhs_id, typ)
+@@ -21114,6 +21104,22 @@ fn (t &Transformer) array_map_decl_type_needs_refinement(rhs_id NodeId, typ_id u
+ 	return callee.kind == .selector && callee.value_text() == 'map'
+ }
+ 
++// copied_variable_type returns the type of a new variable that is declared with the value of the
++// variable `rhs`, for which `typ` was inferred. A `mut` parameter, a `for mut` variable or a mutable
++// capture is stored behind a pointer: `typ` can be that pointer, but the copy holds the value.
++fn (t &Transformer) copied_variable_type(rhs Node, typ u32) u32 {
++	if rhs.kind != .ident || !is_pointer_type(typ) { return typ }
++	name := rhs.value_text()
++	if !t.pointer_value_rvalues[name] && !t.mut_param_values[name] { return typ }
++	// The value itself can be a reference, as in `for mut p in [&item]`, also through an alias.
++	mut value_type := raw_base(t.var_type(name))
++	if narrowed := t.find_smartcast(name) {
++		value_type = narrowed.variant_name
++	}
++	if t.normalize_type_alias(value_type) == t.normalize_type_alias(typ) { return typ }
++	return raw_base(typ)
++}
++
+ fn (mut t Transformer) try_expand_plain_multi_decl(node Node) ?[]NodeId {
+ 	if node.kind != .decl_assign || node.children_count < 4 { return none }
+ 	lhs_count := t.multi_assign_lhs_count(node)
+@@ -21124,7 +21130,12 @@ fn (mut t Transformer) try_expand_plain_multi_decl(node Node) ?[]NodeId {
+ 	mut rhs_preludes := [][]NodeId{cap: lhs_count}
+ 	for i in 0 .. lhs_count {
+ 		lhs_id := t.multi_assign_lhs_id(node, i)
+-		rhs_id := t.multi_assign_rhs_id(node, i)
++		mut rhs_id := t.multi_assign_rhs_id(node, i)
++		source_id := t.unwrap_parens(rhs_id)
++		if t.a.node(source_id).kind == .ident {
++			// `(c)` is copied like `c`.
++			rhs_id = source_id
++		}
+ 		lhs := t.node_value(lhs_id)
+ 		if lhs.kind == .ident && lhs.value_text() == '_' {
+ 			// Nothing is declared, but the value still has to be evaluated in its turn.
+@@ -21174,6 +21185,7 @@ fn (mut t Transformer) try_expand_plain_multi_decl(node Node) ?[]NodeId {
+ 		if typ == 0 && lhs.typ != 0 {
+ 			typ = lhs.typ
+ 		}
++		typ = t.copied_variable_type(rhs_node, typ)
+ 		// A copied local that stays an owner gives the new binding its own storage.
+ 		if typ != 0 && rhs_node.kind in [.ident, .paren] {
+ 			rhs = t.clone_borrowed_assignment_value(rhs_id, rhs, typ)

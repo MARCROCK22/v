@@ -1,0 +1,102 @@
+diff --git a/vlib/v/gen/c/fn.v b/vlib/v/gen/c/fn.v
+index 8dd34187e40f12e157b486d2630626cc87982c02..6668d19d61ecb437787fc3a353b97c755334ff78 100644
+--- a/vlib/v/gen/c/fn.v
++++ b/vlib/v/gen/c/fn.v
+@@ -13795,6 +13795,9 @@ fn (mut g FlatGen) param_types_for_uncached(name string, fallback string) []type
+ 	if params := g.module_c_fn_param_types(name, fallback) {
+ 		return params
+ 	}
++	if params := g.const_fn_param_types(name) {
++		return params
++	}
+ 	if name == 'Array_string__join' || fallback == 'Array_string__join' {
+ 		if params := g.tc.fn_param_types['[]string.join'] {
+ 			return params
+@@ -13879,6 +13882,21 @@ fn (mut g FlatGen) param_types_for_uncached(name string, fallback string) []type
+ 	return []types.Type{}
+ }
+ 
++// const_fn_param_types returns the parameters of the function that a constant of a module holds.
++// `name` has the module (`tools.count` or `tools__count`). The function tables do not list it, and
++// its last part alone can be the name of an unrelated function or method (`string.count`).
++fn (g &FlatGen) const_fn_param_types(name string) ?[]types.Type {
++	key := if name.contains('__') { name.replace('__', '.') } else { name }
++	if key.index_u8(`.`) < 0 || key in g.tc.fn_ret_types {
++		return none
++	}
++	typ := g.tc.const_types[key] or { return none }
++	if fn_type := fn_type_from(typ) {
++		return fn_type_effective_params(fn_type)
++	}
++	return none
++}
++
+ @[direct_array_access]
+ fn (g &FlatGen) merge_decl_pointer_param_abi(params []types.Type, decl_types []types.Type) []types.Type {
+ 	if params.len == 0 {
+@@ -16757,7 +16775,8 @@ fn (mut g FlatGen) gen_call_args_for_callee(fn_name string, node &flat.Node, sta
+ 	// matches any same-named function, so retrying a real 0-param fn (e.g. a static method
+ 	// `Type.build()`) would adopt an unrelated `build`'s parameters and append phantom args.
+ 	if !is_c_call && !uses_fn_value_param_types && param_types.len == 0 && fn_name.contains('.')
+-		&& fn_name !in g.tc.fn_param_types && g.cname(fn_name) !in g.tc.fn_param_types {
++		&& fn_name !in g.tc.fn_param_types && g.cname(fn_name) !in g.tc.fn_param_types
++		&& fn_name !in g.tc.const_types {
+ 		param_types = g.param_types_for(fn_name.all_after_last('.'), fn_name.all_after_last('.'))
+ 	}
+ 	// Nonoptional signatures never consume the optional parameter ABI choice.
+diff --git a/vlib/v/tests/consts/function_constant_named_like_method/function_constant_named_like_method_test.v b/vlib/v/tests/consts/function_constant_named_like_method/function_constant_named_like_method_test.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..3b692aa9116d616e31284e6aecd99c37341f58bd
+--- /dev/null
++++ b/vlib/v/tests/consts/function_constant_named_like_method/function_constant_named_like_method_test.v
+@@ -0,0 +1,11 @@
++import tools
++
++fn test_module_calls_function_constants_named_like_methods() {
++	assert tools.call_all() == '[1, 2] 15 1'
++}
++
++fn test_main_calls_function_constants_named_like_methods() {
++	assert tools.push([1], 2) == [1, 2]
++	assert tools.count(5) == 15
++	assert tools.trim() == 1
++}
+diff --git a/vlib/v/tests/consts/function_constant_named_like_method/tools/tools.v b/vlib/v/tests/consts/function_constant_named_like_method/tools/tools.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..d328bcc40309b7cfa2b4661f33cb314248cd817b
+--- /dev/null
++++ b/vlib/v/tests/consts/function_constant_named_like_method/tools/tools.v
+@@ -0,0 +1,24 @@
++module tools
++
++// `array.push`, `string.count` and `string.trim` have other parameters.
++pub const push = with_value
++pub const count = add_ten
++pub const trim = one
++
++fn with_value(values []int, value int) []int {
++	mut all := values.clone()
++	all << value
++	return all
++}
++
++fn add_ten(n int) int {
++	return n + 10
++}
++
++fn one() int {
++	return 1
++}
++
++pub fn call_all() string {
++	return '${push([1], 2)} ${count(5)} ${trim()}'
++}
+diff --git a/vlib/v/tests/consts/function_constant_named_like_method/v.mod b/vlib/v/tests/consts/function_constant_named_like_method/v.mod
+new file mode 100644
+index 0000000000000000000000000000000000000000..7a54f2c78d01dfc9fab5f5deb897b58771ac0c7c
+--- /dev/null
++++ b/vlib/v/tests/consts/function_constant_named_like_method/v.mod
+@@ -0,0 +1,3 @@
++Module {
++	name: 'function_constant_named_like_method'
++}

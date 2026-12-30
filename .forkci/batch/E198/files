@@ -1,0 +1,4 @@
+vlib/v/gen/c/cleanc.v
+vlib/v/tests/fixed_array_sizeof_len_test.v
+vlib/v/tests/structs/fixed_array_default_mod/fixed_array_default_mod.v
+vlib/v/tests/structs/struct_field_fixed_array_default_test.v

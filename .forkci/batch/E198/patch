@@ -1,0 +1,214 @@
+diff --git a/vlib/v/gen/c/cleanc.v b/vlib/v/gen/c/cleanc.v
+index 02c48e4a7c2121367326be3ad7f8f8d8c37526de..3f8919dbb642c0cf7218f321e754adb73662f26e 100644
+--- a/vlib/v/gen/c/cleanc.v
++++ b/vlib/v/gen/c/cleanc.v
+@@ -20551,9 +20551,7 @@ fn (mut g FlatGen) gen_remaining_expr(id flat.NodeId, node &flat.Node) {
+ 				g.node_source_file(node))
+ 			init_type := raw_init_type
+ 			if init_type is types.ArrayFixed {
+-				c_elem, dims := g.fixed_array_decl_parts(init_type)
+-				initializer := g.empty_fixed_array_initializer_string(init_type)
+-				g.write('(${c_elem}${dims})${initializer}')
++				g.gen_fixed_array_init_value(id, init_type)
+ 			} else {
+ 				g.gen_array_init_value(node, raw_init_type)
+ 			}
+@@ -28536,6 +28534,19 @@ fn (g &FlatGen) global_fixed_array_pointer_alignment(fixed types.ArrayFixed) ?st
+ 	return 'V_ALIGNOF(${g.value_c_type(fixed.elem_type)})'
+ }
+ 
++// array_init_index_bindings declares the variables that hold the position of an element in
++// the `init` of an array, with the value `position`. It is empty if `init` uses none of them.
++fn (mut g FlatGen) array_init_index_bindings(init_id flat.NodeId, position string) string {
++	int_ct := g.value_c_type(types.Type(types.int_))
++	mut bindings := ''
++	for name in ['index', 'it'] {
++		if g.node_contains_ident(init_id, name) {
++			bindings += '${int_ct} ${g.local_decl_cname(name)} = ${position}; '
++		}
++	}
++	return bindings
++}
++
+ fn (mut g FlatGen) global_fixed_array_fill_stmt(dst string, val_id flat.NodeId, fixed types.ArrayFixed) string {
+ 	node := g.a.nodes[int(val_id)]
+ 	if node.kind !in [.array_init, .array_literal, .struct_init, .postfix] {
+@@ -28576,12 +28587,7 @@ fn (mut g FlatGen) global_fixed_array_fill_stmt(dst string, val_id flat.NodeId,
+ 	init_id := g.array_init_field_value(node, 'init') or { return '' }
+ 	index_tmp := g.tmp_name()
+ 	int_ct := g.value_c_type(types.Type(types.int_))
+-	mut bindings := ''
+-	for name in ['index', 'it'] {
+-		if g.node_contains_ident(init_id, name) {
+-			bindings += '${int_ct} ${g.local_decl_cname(name)} = ${index_tmp}; '
+-		}
+-	}
++	bindings := g.array_init_index_bindings(init_id, index_tmp)
+ 	element := '${dst}[${index_tmp}]'
+ 	assignment := if inner := array_fixed_type(unalias_type(fixed.elem_type)) {
+ 		g.global_fixed_array_fill_stmt(element, init_id, inner)
+@@ -29849,6 +29855,9 @@ fn (mut g FlatGen) write_fixed_array_initializer(mut builder strings.Builder, va
+ 		g.write_empty_fixed_array_initializer(mut builder, fixed)
+ 		return true
+ 	}
++	if node.kind in [.array_init, .struct_init] {
++		return g.write_fixed_array_init_elements(mut builder, node, fixed)
++	}
+ 	if node.kind != .array_literal {
+ 		return false
+ 	}
+@@ -29871,6 +29880,62 @@ fn (mut g FlatGen) write_fixed_array_initializer(mut builder strings.Builder, va
+ 	return true
+ }
+ 
++// gen_fixed_array_init_value emits `[N]T{...}` as a C value.
++fn (mut g FlatGen) gen_fixed_array_init_value(id flat.NodeId, arr types.ArrayFixed) {
++	literal := g.fixed_array_compound_literal_expr(id, arr)
++	if literal.len > 0 {
++		g.write(literal)
++		return
++	}
++	c_elem, dims := g.fixed_array_decl_parts(arr)
++	if !arr.is_packed && !g.static_c_initializer {
++		tmp := g.tmp_name()
++		fill := g.global_fixed_array_fill_stmt('${tmp}.arr', id, arr)
++		if fill.len > 0 {
++			// The struct keeps the array alive until the end of the full expression, as in
++			// `gen_nested_fixed_array_literal_copy`.
++			g.write('({ struct { ${c_elem} arr${dims}; } ${tmp} = {0}; ${fill} ${tmp}; }).arr')
++			return
++		}
++	}
++	g.write('(${c_elem}${dims})${g.empty_fixed_array_initializer_string(arr)}')
++}
++
++// write_fixed_array_init_elements writes `[N]T{init: expr}`, or the same with an alias of the
++// type, as a list of its elements. The transformer does this too, but not for the default of
++// a field of an imported struct.
++// It returns false if the elements cannot be listed, for example with the length `sizeof(T)`.
++fn (mut g FlatGen) write_fixed_array_init_elements(mut builder strings.Builder, node flat.Node, fixed types.ArrayFixed) bool {
++	init_id := g.array_init_field_value(node, 'init') or { return false }
++	len_text := trimmed_space(g.fixed_array_len_value(fixed))
++	if fixed.is_packed || !cgen_decimal_text(len_text) {
++		return false
++	}
++	uses_index := g.array_init_index_bindings(init_id, '').len > 0
++	clean_elem_type := unalias_type(fixed.elem_type)
++	if uses_index && (g.static_c_initializer || clean_elem_type is types.ArrayFixed) {
++		return false
++	}
++	builder.write_u8(`{`)
++	for i in 0 .. len_text.int() {
++		if i > 0 {
++			builder.write_string(', ')
++		}
++		if clean_elem_type is types.ArrayFixed {
++			if !g.write_fixed_array_initializer(mut builder, init_id, clean_elem_type) {
++				return false
++			}
++		} else if uses_index {
++			value := g.expr_to_string_with_expected_type(init_id, fixed.elem_type)
++			builder.write_string('({ ${g.array_init_index_bindings(init_id, i.str())}${value}; })')
++		} else {
++			g.write_fixed_array_elem_initializer(mut builder, init_id, fixed.elem_type)
++		}
++	}
++	builder.write_u8(`}`)
++	return true
++}
++
+ fn (mut g FlatGen) write_fixed_array_value_initializer(mut builder strings.Builder, val_id flat.NodeId, fixed types.ArrayFixed) bool {
+ 	len_text := trimmed_space(g.fixed_array_len_value(fixed))
+ 	if !cgen_decimal_text(len_text) {
+diff --git a/vlib/v/tests/fixed_array_sizeof_len_test.v b/vlib/v/tests/fixed_array_sizeof_len_test.v
+index 85689439925c575ca1ded721492eed44bc4874fd..cc0c70be5b4ed7d4c4dd0e6abeccf26722b1fa5a 100644
+--- a/vlib/v/tests/fixed_array_sizeof_len_test.v
++++ b/vlib/v/tests/fixed_array_sizeof_len_test.v
+@@ -35,3 +35,19 @@ fn test_fixed_array_numeric_separators_with_sizeof() {
+ 	s := Separated{}
+ 	assert s.pad[0] == 0
+ }
++
++// https://github.com/vlang/v/issues/ISSUE_E199
++fn test_init_of_a_fixed_array_with_a_sizeof_length() {
++	same := [sizeof(u32)]int{init: 7}
++	assert same.len == 4
++	assert same[0] == 7
++	assert same[3] == 7
++	counted := [2 * sizeof(u16)]int{init: index * 2}
++	assert counted[0] == 0
++	assert counted[3] == 6
++	texts := [sizeof(u16)]string{init: 'a'}
++	assert texts[0] == 'a'
++	assert texts[1] == 'a'
++	rows := [sizeof(u16)][2]int{init: [2]int{init: 5}}
++	assert rows[1][1] == 5
++}
+diff --git a/vlib/v/tests/structs/fixed_array_default_mod/fixed_array_default_mod.v b/vlib/v/tests/structs/fixed_array_default_mod/fixed_array_default_mod.v
+index 43ef0bcbe3bacab7dc0b35e1bf0571147ecbfdfd..b5709fd6d64c011da1e9c4f5bb55825dc459302c 100644
+--- a/vlib/v/tests/structs/fixed_array_default_mod/fixed_array_default_mod.v
++++ b/vlib/v/tests/structs/fixed_array_default_mod/fixed_array_default_mod.v
+@@ -20,3 +20,28 @@ pub mut:
+ 	revision u64
+ 	response &Response
+ }
++
++const filled_len = 2
++
++// The transformer does not list the elements of these defaults for another module.
++pub struct Filled {
++pub mut:
++	same    [3]int = [3]int{init: 7}
++	counted [3]int = [3]int{init: index + 1}
++	id      int
++}
++
++pub struct FilledNames {
++pub:
++	names [filled_len]string = [filled_len]string{init: 'a'}
++}
++
++pub struct FilledRows {
++pub:
++	rows [2][3]int = [2][3]int{init: [3]int{init: 5}}
++}
++
++pub struct FilledSized {
++pub:
++	sized [sizeof(u32)]int = [sizeof(u32)]int{init: 9}
++}
+diff --git a/vlib/v/tests/structs/struct_field_fixed_array_default_test.v b/vlib/v/tests/structs/struct_field_fixed_array_default_test.v
+index a4d1b284fdee276ae084d2ca866ed3977dec0940..091fc1ed1e2cf8ee571cd5a0e26c062f063ac3e2 100644
+--- a/vlib/v/tests/structs/struct_field_fixed_array_default_test.v
++++ b/vlib/v/tests/structs/struct_field_fixed_array_default_test.v
+@@ -1,4 +1,4 @@
+-import fixed_array_default_mod { Request }
++import fixed_array_default_mod { Filled, FilledNames, FilledRows, FilledSized, Request }
+ 
+ // `id [4]u64 = [...]!` used to be emitted as `.id = (u64[4]){...}` inside the
+ // compound literal. An array member is not assignable there, so the literal
+@@ -39,3 +39,24 @@ fn test_heap_initializer_keeps_the_default() {
+ 	assert req.id[3] == u64(0x63984e959a98244b)
+ 	assert req.tags == [7, 8, 9]!
+ }
++
++// https://github.com/vlang/v/issues/ISSUE_E198
++fn test_imported_struct_keeps_the_init_of_its_fixed_array_field_default() {
++	filled := Filled{
++		id: 1
++	}
++	assert filled.same == [7, 7, 7]!
++	assert filled.counted == [1, 2, 3]!
++	heap := &Filled{}
++	assert heap.same == [7, 7, 7]!
++	assert heap.counted == [1, 2, 3]!
++	names := FilledNames{}
++	assert names.names[0] == 'a'
++	assert names.names[1] == 'a'
++	rows := FilledRows{}
++	assert rows.rows[0][0] == 5
++	assert rows.rows[1][2] == 5
++	sized := FilledSized{}
++	assert sized.sized[0] == 9
++	assert sized.sized[3] == 9
++}

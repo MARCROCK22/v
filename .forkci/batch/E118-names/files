@@ -1,0 +1,4 @@
+vlib/v/gen/c/fn.v
+vlib/v/tests/consts/function_constant_named_like_method/function_constant_named_like_method_test.v
+vlib/v/tests/consts/function_constant_named_like_method/tools/tools.v
+vlib/v/tests/consts/function_constant_named_like_method/v.mod

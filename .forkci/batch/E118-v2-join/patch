@@ -1,0 +1,815 @@
+diff --git a/vlib/v/compiler_tests/review_checker_regressions_test.v b/vlib/v/compiler_tests/review_checker_regressions_test.v
+index 3ae2ff1522..ab778a454a 100644
+--- a/vlib/v/compiler_tests/review_checker_regressions_test.v
++++ b/vlib/v/compiler_tests/review_checker_regressions_test.v
+@@ -387,6 +387,35 @@ fn main() {
+ 	take(state)
+ }
+ ', 'function `take` parameter `state` is `shared`, so use `shared state` instead'},
++		ReviewFixture{'bad_constant_callee_missing_mut', 'const push = push_value
++
++fn push_value(mut values []int) {
++	values << 1
++}
++
++fn main() {
++	mut values := []int{}
++	push(values)
++}
++', 'function `push` parameter 1 is `mut`, so use `mut values` instead'},
++		ReviewFixture{'unsupported_constant_callee_pointer_slot', 'const set = set_node
++
++struct Node {
++mut:
++	n int
++}
++
++fn set_node(mut node &Node) {
++	node = &Node{
++		n: 1
++	}
++}
++
++fn main() {
++	mut node := &Node{}
++	set(mut node)
++}
++', '`set` parameter 1 is not `mut`'},
+ 		ReviewFixture{'bad_shared_parameter_forwarded_unlocked', 'struct State {
+ 	value int
+ }
+diff --git a/vlib/v/gen/c/fn.v b/vlib/v/gen/c/fn.v
+index 8dd34187e4..262fa90697 100644
+--- a/vlib/v/gen/c/fn.v
++++ b/vlib/v/gen/c/fn.v
+@@ -5031,7 +5031,13 @@ fn (mut g FlatGen) gen_spawn_expr(node flat.Node) {
+ 	mut arg_expr := 'NULL'
+ 	if fn_node.kind == .ident {
+ 		call_key := g.call_key(call_id, fn_node.value)
+-		looked_up := g.tc.cur_scope.lookup_id(fn_node.name_id()) or { cgen_void_type }
++		scope_type := g.tc.cur_scope.lookup_id(fn_node.name_id()) or { cgen_void_type }
++		// The name of a constant that holds a function has its module here, also `main`.
++		looked_up := if scope_type is types.Void && fn_node.value.contains('.') {
++			g.tc.const_types[fn_node.value.trim_string_left('main.')] or { cgen_void_type }
++		} else {
++			scope_type
++		}
+ 		if fn_type := fn_type_from(looked_up) {
+ 			if fn_type.params.len == int(call_node.children_count) - 1 {
+ 				mut packed_args := []SpawnPackedArg{}
+@@ -12028,6 +12034,9 @@ fn (g &FlatGen) const_fn_call_target_name(node &flat.Node) ?string {
+ 			target := g.call_target_name(expr_id)
+ 			if target in g.tc.fn_ret_types || target in g.tc.fn_param_types
+ 				|| g.cname(target) in g.tc.fn_ret_types || g.cname(target) in g.tc.fn_param_types {
++				if !g.const_initializer_names_fn(key, expr_id, target) {
++					return none
++				}
+ 				return target
+ 			}
+ 			typ := g.const_fn_call_type(node, key, expr_id)
+@@ -12046,6 +12055,20 @@ fn (g &FlatGen) const_fn_call_target_name(node &flat.Node) ?string {
+ 	}
+ }
+ 
++// const_initializer_names_fn reports whether the function `target` is the one that `expr_id`,
++// the initializer of the constant `key`, names in its own module. `target` was found from the
++// module that calls the constant, where another function can have that name.
++fn (g &FlatGen) const_initializer_names_fn(key string, expr_id flat.NodeId, target string) bool {
++	target_module := g.tc.fn_type_modules[target] or { return true }
++	if name := g.tc.resolved_fn_value_name(expr_id) {
++		if module_name := g.tc.fn_type_modules[name] {
++			return module_name == target_module
++		}
++	}
++	// Only the code of `main` can name a function of `main`.
++	return !key.contains('.') || target_module !in ['', 'main']
++}
++
+ fn (g &FlatGen) const_fn_call_type(node flat.Node, key string, expr_id flat.NodeId) types.Type {
+ 	if node.kind == .selector {
+ 		if typ := g.tc.selector_const_type(node) {
+@@ -13795,6 +13818,9 @@ fn (mut g FlatGen) param_types_for_uncached(name string, fallback string) []type
+ 	if params := g.module_c_fn_param_types(name, fallback) {
+ 		return params
+ 	}
++	if params := g.const_fn_param_types(name) {
++		return params
++	}
+ 	if name == 'Array_string__join' || fallback == 'Array_string__join' {
+ 		if params := g.tc.fn_param_types['[]string.join'] {
+ 			return params
+@@ -13879,6 +13905,21 @@ fn (mut g FlatGen) param_types_for_uncached(name string, fallback string) []type
+ 	return []types.Type{}
+ }
+ 
++// const_fn_param_types returns the parameters of the function that a constant of a module holds.
++// `name` has the module (`tools.count` or `tools__count`). The function tables do not list it, and
++// its last part alone can be the name of an unrelated function or method (`string.count`).
++fn (g &FlatGen) const_fn_param_types(name string) ?[]types.Type {
++	key := if name.contains('__') { name.replace('__', '.') } else { name }
++	if key.index_u8(`.`) < 0 || key in g.tc.fn_ret_types {
++		return none
++	}
++	typ := g.tc.const_types[key] or { return none }
++	if fn_type := fn_type_from(typ) {
++		return fn_type_effective_params(fn_type)
++	}
++	return none
++}
++
+ @[direct_array_access]
+ fn (g &FlatGen) merge_decl_pointer_param_abi(params []types.Type, decl_types []types.Type) []types.Type {
+ 	if params.len == 0 {
+@@ -15332,7 +15373,10 @@ fn (mut g FlatGen) inferred_generic_plain_fn_name_for_call(id flat.NodeId, node
+ 	// A transformed receiver call is an already-resolved qualified concrete
+ 	// function. Do not reinterpret its short method name as an unrelated plain
+ 	// generic (for example `sync.WaitGroup.add` versus a user `add[T]`).
+-	if name.contains('.') && g.concrete_fn_return_known(name) { return none }
++	// The same holds for the function that a constant holds.
++	if name.contains('.') && (g.concrete_fn_return_known(name) || name in g.tc.const_types) {
++		return none
++	}
+ 	if g.plain_concrete_fn_name_shadows_generic(name) { return none }
+ 	base := g.generic_plain_fn_base_for_call(id, name) or { return none }
+ 	generic_params := g.tc.fn_generic_params[base] or { return none }
+@@ -16260,6 +16304,17 @@ fn (g &FlatGen) fn_value_call_param_types(callee_id flat.NodeId) ?[]types.Type {
+ 		if ft := fn_type_from(g.body_resolve_type(callee_id)) {
+ 			return fn_type_effective_params(ft)
+ 		}
++		return none
++	}
++	// A constant that holds a function, named with its module. The function tables know that
++	// name only by its last part, which can be the name of an unrelated function.
++	if !node.value.contains('.') || g.const_call_name_is_absent(node)
++		|| node.value in g.tc.fn_ret_types {
++		return none
++	}
++	typ := g.tc.const_types[node.value] or { return none }
++	if ft := fn_type_from(typ) {
++		return fn_type_effective_params(ft)
+ 	}
+ 	return none
+ }
+@@ -16757,7 +16812,8 @@ fn (mut g FlatGen) gen_call_args_for_callee(fn_name string, node &flat.Node, sta
+ 	// matches any same-named function, so retrying a real 0-param fn (e.g. a static method
+ 	// `Type.build()`) would adopt an unrelated `build`'s parameters and append phantom args.
+ 	if !is_c_call && !uses_fn_value_param_types && param_types.len == 0 && fn_name.contains('.')
+-		&& fn_name !in g.tc.fn_param_types && g.cname(fn_name) !in g.tc.fn_param_types {
++		&& fn_name !in g.tc.fn_param_types && g.cname(fn_name) !in g.tc.fn_param_types
++		&& fn_name !in g.tc.const_types {
+ 		param_types = g.param_types_for(fn_name.all_after_last('.'), fn_name.all_after_last('.'))
+ 	}
+ 	// Nonoptional signatures never consume the optional parameter ABI choice.
+diff --git a/vlib/v/tests/consts/function_constant_named_like_main_fn/calc/calc.v b/vlib/v/tests/consts/function_constant_named_like_main_fn/calc/calc.v
+new file mode 100644
+index 0000000000..4e04f156de
+--- /dev/null
++++ b/vlib/v/tests/consts/function_constant_named_like_main_fn/calc/calc.v
+@@ -0,0 +1,79 @@
++module calc
++
++import helper
++
++// The main module declares a function with the name of each of these constants, and one with
++// the name of the function in `half`.
++const inc = add_thousand
++const describe = describe_number
++const again = inc
++const checked = add_checked
++const is_big = over_hundred
++const pick = add_thousand
++
++// `exit` is also a function of builtin, which does not return.
++const exit = add_thousand
++
++pub const half = halve
++pub const plus = helper.plus
++
++fn add_thousand(n int) int {
++	return n + 1000
++}
++
++fn describe_number(n int, unit string) string {
++	return '${n} ${unit}'
++}
++
++fn halve(n int) int {
++	return n / 2
++}
++
++fn add_checked(n int) !int {
++	if n < 0 {
++		return error('negative')
++	}
++	return n + 1000
++}
++
++fn over_hundred(n int) bool {
++	return n > 100
++}
++
++// run calls the constants by their names.
++pub fn run() string {
++	return '${inc(1)} ${describe(2, 'm')} ${again(3)} ${half(10)} ${plus(6)} ${pick(7)}'
++}
++
++// apply calls a constant in a generic function.
++pub fn apply[T](value T) string {
++	return '${value} ${inc(1)} ${describe(2, 'm')}'
++}
++
++// text_of calls a constant that holds a function with a result.
++pub fn text_of(n int) string {
++	value := checked(n) or { return err.msg() }
++	return value.str()
++}
++
++fn call(f fn (int) int, n int) int {
++	return f(n)
++}
++
++// values uses the constants without a call.
++pub fn values() string {
++	f := inc
++	g := describe
++	return '${f(1)} ${g(2, 'm')} ${call(inc, 3)} ${[4, 5].map(inc)} ${[6, 600].filter(is_big)}'
++}
++
++// in_thread calls a constant in a thread.
++pub fn in_thread() int {
++	t := spawn inc(1)
++	return t.wait()
++}
++
++// or_exit calls the constant `exit` in an `or` block.
++pub fn or_exit() int {
++	return add_checked(-1) or { exit(1) }
++}
+diff --git a/vlib/v/tests/consts/function_constant_named_like_main_fn/function_constant_named_like_main_fn_test.v b/vlib/v/tests/consts/function_constant_named_like_main_fn/function_constant_named_like_main_fn_test.v
+new file mode 100644
+index 0000000000..e3e46aec65
+--- /dev/null
++++ b/vlib/v/tests/consts/function_constant_named_like_main_fn/function_constant_named_like_main_fn_test.v
+@@ -0,0 +1,70 @@
++import calc
++import tools as helper
++
++fn inc(n int) int {
++	return n + 1
++}
++
++fn describe(text string) string {
++	return 'main ${text}'
++}
++
++fn again(n int) int {
++	return n + 2
++}
++
++fn half(n int) int {
++	return n + 3
++}
++
++fn halve(n int) int {
++	return n + 4
++}
++
++fn plus(n int) int {
++	return n + 5
++}
++
++fn checked(n int) int {
++	return n + 6
++}
++
++fn is_big(n int) bool {
++	return n < 100
++}
++
++fn pick[T](value T) string {
++	return 'main ${value}'
++}
++
++fn test_module_calls_its_constants() {
++	assert calc.run() == '1001 2 m 1003 5 1006 1007'
++	assert calc.apply('x') == 'x 1001 2 m'
++	assert calc.text_of(1) == '1001'
++	assert calc.text_of(-1) == 'negative'
++	assert calc.in_thread() == 1001
++	assert calc.or_exit() == 1001
++}
++
++fn test_module_uses_its_constants_as_values() {
++	assert calc.values() == '1001 2 m 1003 [1004, 1005] [600]'
++}
++
++fn test_main_calls_constants_of_the_module() {
++	assert calc.half(10) == 5
++	assert calc.plus(6) == 1006
++}
++
++fn test_main_calls_its_own_functions() {
++	assert inc(1) == 2
++	assert describe('a') == 'main a'
++	assert again(1) == 3
++	assert half(1) == 4
++	assert halve(1) == 5
++	assert plus(1) == 6
++	assert checked(1) == 7
++	assert is_big(1)
++	assert pick(1) == 'main 1'
++	assert pick('a') == 'main a'
++	assert helper.plus(1) == 2
++}
+diff --git a/vlib/v/tests/consts/function_constant_named_like_main_fn/helper/helper.v b/vlib/v/tests/consts/function_constant_named_like_main_fn/helper/helper.v
+new file mode 100644
+index 0000000000..22b25765cc
+--- /dev/null
++++ b/vlib/v/tests/consts/function_constant_named_like_main_fn/helper/helper.v
+@@ -0,0 +1,6 @@
++module helper
++
++// plus adds 1000.
++pub fn plus(n int) int {
++	return n + 1000
++}
+diff --git a/vlib/v/tests/consts/function_constant_named_like_main_fn/tools/tools.v b/vlib/v/tests/consts/function_constant_named_like_main_fn/tools/tools.v
+new file mode 100644
+index 0000000000..bcb7b6d30e
+--- /dev/null
++++ b/vlib/v/tests/consts/function_constant_named_like_main_fn/tools/tools.v
+@@ -0,0 +1,6 @@
++module tools
++
++// plus adds 1.
++pub fn plus(n int) int {
++	return n + 1
++}
+diff --git a/vlib/v/tests/consts/function_constant_named_like_main_fn/v.mod b/vlib/v/tests/consts/function_constant_named_like_main_fn/v.mod
+new file mode 100644
+index 0000000000..0422526d64
+--- /dev/null
++++ b/vlib/v/tests/consts/function_constant_named_like_main_fn/v.mod
+@@ -0,0 +1,3 @@
++Module {
++	name: 'function_constant_named_like_main_fn'
++}
+diff --git a/vlib/v/tests/consts/function_constant_named_like_method/function_constant_named_like_method_test.v b/vlib/v/tests/consts/function_constant_named_like_method/function_constant_named_like_method_test.v
+new file mode 100644
+index 0000000000..3b692aa911
+--- /dev/null
++++ b/vlib/v/tests/consts/function_constant_named_like_method/function_constant_named_like_method_test.v
+@@ -0,0 +1,11 @@
++import tools
++
++fn test_module_calls_function_constants_named_like_methods() {
++	assert tools.call_all() == '[1, 2] 15 1'
++}
++
++fn test_main_calls_function_constants_named_like_methods() {
++	assert tools.push([1], 2) == [1, 2]
++	assert tools.count(5) == 15
++	assert tools.trim() == 1
++}
+diff --git a/vlib/v/tests/consts/function_constant_named_like_method/tools/tools.v b/vlib/v/tests/consts/function_constant_named_like_method/tools/tools.v
+new file mode 100644
+index 0000000000..d328bcc403
+--- /dev/null
++++ b/vlib/v/tests/consts/function_constant_named_like_method/tools/tools.v
+@@ -0,0 +1,24 @@
++module tools
++
++// `array.push`, `string.count` and `string.trim` have other parameters.
++pub const push = with_value
++pub const count = add_ten
++pub const trim = one
++
++fn with_value(values []int, value int) []int {
++	mut all := values.clone()
++	all << value
++	return all
++}
++
++fn add_ten(n int) int {
++	return n + 10
++}
++
++fn one() int {
++	return 1
++}
++
++pub fn call_all() string {
++	return '${push([1], 2)} ${count(5)} ${trim()}'
++}
+diff --git a/vlib/v/tests/consts/function_constant_named_like_method/v.mod b/vlib/v/tests/consts/function_constant_named_like_method/v.mod
+new file mode 100644
+index 0000000000..7a54f2c78d
+--- /dev/null
++++ b/vlib/v/tests/consts/function_constant_named_like_method/v.mod
+@@ -0,0 +1,3 @@
++Module {
++	name: 'function_constant_named_like_method'
++}
+diff --git a/vlib/v/tests/consts/function_constant_with_mut_param/function_constant_with_mut_param_test.v b/vlib/v/tests/consts/function_constant_with_mut_param/function_constant_with_mut_param_test.v
+new file mode 100644
+index 0000000000..6542dd55eb
+--- /dev/null
++++ b/vlib/v/tests/consts/function_constant_with_mut_param/function_constant_with_mut_param_test.v
+@@ -0,0 +1,23 @@
++import pushers
++
++const append = append_value
++
++fn append_value(mut values []int, value int) {
++	values << value * 10
++}
++
++fn test_module_calls_its_constants_with_mut_arguments() {
++	assert pushers.collect() == '[1, 2] 1 4'
++}
++
++fn test_main_calls_constants_with_mut_arguments() {
++	mut values := [1]
++	append(mut values, 2)
++	pushers.add_last(mut values, 3)
++	assert values == [1, 20, 3]
++	mut c := pushers.Counter{
++		n: 4
++	}
++	pushers.double(mut c)
++	assert c.n == 8
++}
+diff --git a/vlib/v/tests/consts/function_constant_with_mut_param/pushers/pushers.v b/vlib/v/tests/consts/function_constant_with_mut_param/pushers/pushers.v
+new file mode 100644
+index 0000000000..0190608d94
+--- /dev/null
++++ b/vlib/v/tests/consts/function_constant_with_mut_param/pushers/pushers.v
+@@ -0,0 +1,32 @@
++module pushers
++
++pub struct Counter {
++pub mut:
++	n int
++}
++
++pub const add_last = push_value
++pub const double = fn (mut c Counter) {
++	c.n *= 2
++}
++const step = count_up
++
++fn push_value(mut values []int, value int) {
++	values << value
++}
++
++fn count_up(mut c Counter) int {
++	c.n++
++	return c.n
++}
++
++// collect calls the constants by their names.
++pub fn collect() string {
++	mut values := [1]
++	add_last(mut values, 2)
++	mut c := Counter{}
++	first := step(mut c)
++	step(mut c)
++	double(mut c)
++	return '${values} ${first} ${c.n}'
++}
+diff --git a/vlib/v/tests/consts/function_constant_with_mut_param/v.mod b/vlib/v/tests/consts/function_constant_with_mut_param/v.mod
+new file mode 100644
+index 0000000000..37690677fa
+--- /dev/null
++++ b/vlib/v/tests/consts/function_constant_with_mut_param/v.mod
+@@ -0,0 +1,3 @@
++Module {
++	name: 'function_constant_with_mut_param'
++}
+diff --git a/vlib/v/transform/array.v b/vlib/v/transform/array.v
+index 09fb0c49b5..360226b363 100644
+--- a/vlib/v/transform/array.v
++++ b/vlib/v/transform/array.v
+@@ -3320,6 +3320,16 @@ fn (mut t Transformer) materialize_array_callback(id NodeId, prefix string) (Nod
+ 	return callback_ident, setup
+ }
+ 
++// make_callback_call calls the function or the function value `name` with an array element. A
++// constant needs the name of its module, and it is no function declaration that the call can be
++// resolved to.
++fn (mut t Transformer) make_callback_call(name string, elem NodeId, type_id u32) NodeId {
++	if t.var_type(name) == 0 && t.module_const_is_callee(name, t.cur_module) {
++		return t.make_call_expr_typed(t.make_ident('${t.cur_module}.${name}'), [elem], type_id)
++	}
++	return t.make_call_typed(name, [elem], type_id)
++}
++
+ // array_receiver_raw_elem_type is the element type of the receiver of the array method
+ // `fn_node` as the source names it, when that is an alias of `elem_type`: `UUID` for a
+ // `[]UUID`, whose elements are lowered as `[16]u8`. An element bound with the alias keeps
+@@ -3399,7 +3409,7 @@ fn (mut t Transformer) transform_array_predicate(predicate_id NodeId, default_el
+ 	saved_pending := t.take_pending()
+ 	mut callback_setup := []NodeId{}
+ 	predicate := if predicate_fn_name.len > 0 {
+-		t.make_call_typed(predicate_fn_name, [t.make_ident(elem_name)], flat.source_type_bool)
++		t.make_callback_call(predicate_fn_name, t.make_ident(elem_name), flat.source_type_bool)
+ 	} else if predicate_is_fn_value || predicate_allocates_closure {
+ 		fn_value, setup := t.materialize_array_callback(predicate_id, prefix)
+ 		callback_setup = setup.clone()
+@@ -3511,7 +3521,7 @@ fn (mut t Transformer) lower_array_filter_call(node Node, fn_node Node, base_typ
+ 	saved_pending := t.take_pending()
+ 	mut callback_setup := []NodeId{}
+ 	predicate := if predicate_fn_name.len > 0 {
+-		t.make_call_typed(predicate_fn_name, [t.make_ident(elem_name)], flat.source_type_bool)
++		t.make_callback_call(predicate_fn_name, t.make_ident(elem_name), flat.source_type_bool)
+ 	} else if predicate_is_fn_value || predicate_allocates_closure {
+ 		fn_value, setup := t.materialize_array_callback(predicate_id, 'filter_callback')
+ 		callback_setup = setup.clone()
+@@ -3696,7 +3706,7 @@ fn (mut t Transformer) lower_array_map_call(node Node, fn_node Node, base_type_i
+ 		t.pointer_value_rvalues[elem_name] = true
+ 	}
+ 	mapped_expr := if map_fn_name.len > 0 {
+-		t.make_call_typed(map_fn_name, [t.make_ident(elem_name)], result_elem_type)
++		t.make_callback_call(map_fn_name, t.make_ident(elem_name), result_elem_type)
+ 	} else if map_expr_is_fn_value || map_callback_allocates_closure {
+ 		fn_value, setup := t.materialize_array_callback(map_expr_id, 'map_callback')
+ 		callback_setup = setup.clone()
+diff --git a/vlib/v/transform/fn.v b/vlib/v/transform/fn.v
+index 7c728e6ccc..f9f4439a2b 100644
+--- a/vlib/v/transform/fn.v
++++ b/vlib/v/transform/fn.v
+@@ -90,7 +90,9 @@ fn (t &Transformer) resolve_call_name(node Node) string {
+ 				}
+ 			}
+ 			// Try unqualified name after current-module authority.
+-			if t.is_known_fn_name(name) { return name }
++			if t.is_known_fn_name(name) && t.module_const_is_callee(name, t.cur_module) {
++				return '${t.cur_module}.${name}'
++			}
+ 			return name
+ 		}
+ 		.selector {
+@@ -4714,6 +4716,18 @@ fn (t &Transformer) current_module_declares_const(name string) bool {
+ 	return name in t.tc.const_types
+ }
+ 
++// module_const_is_callee reports whether a call of the bare `name` in `module_name` calls the
++// function that a constant of that module holds. As in the checker, that constant hides a
++// function of `main` or `builtin` with the same name.
++fn (t &Transformer) module_const_is_callee(name string, module_name string) bool {
++	if isnil(t.tc) || !qualifies_names(module_name) || name.contains('.')
++		|| !t.const_selector_may_match(name) {
++		return false
++	}
++	typ := t.tc.const_types[t.qualified_name_view(module_name, name)] or { return false }
++	return transform_fn_type(typ) != none
++}
++
+ // ident_compiles_to_global_symbol: cgen emits a global's C symbol. A const of
+ // the declaring module owns the bare name and its C symbol (docs.md:3645-3653),
+ // so this must stay in lockstep with transform_ident_expr (it keeps the const's
+diff --git a/vlib/v/transform/monomorphize.v b/vlib/v/transform/monomorphize.v
+index f745a6e6d8..919a1e0ad3 100644
+--- a/vlib/v/transform/monomorphize.v
++++ b/vlib/v/transform/monomorphize.v
+@@ -8510,6 +8510,7 @@ fn (mut t Transformer) unshadowed_generic_call_decl_key(id NodeId, node Node, ca
+ 		}
+ 	}
+ 	if callee.kind == .ident {
++		if t.module_const_is_callee(callee.value_text(), module_name) { return none }
+ 		direct_key := generic_fn_decl_base_value(callee.value_text())
+ 		if decl := decls[direct_key] {
+ 			// The program's own functions are keyed by their bare names. A bare call
+diff --git a/vlib/v/transform/or.v b/vlib/v/transform/or.v
+index 0d89c428b0..42ef63794f 100644
+--- a/vlib/v/transform/or.v
++++ b/vlib/v/transform/or.v
+@@ -3004,6 +3004,7 @@ fn (t &Transformer) is_noreturn_call(id NodeId) bool {
+ 	if callee.kind == .ident && callee.value in ['panic', 'exit', 'v_panic'] {
+ 		return t.var_type(callee.value) == 0
+ 			&& !t.tc.module_declares_fn(t.cur_module, callee.value)
++			&& !t.module_const_is_callee(callee.value, t.cur_module)
+ 	}
+ 	name := t.resolve_call_name(node)
+ 	return name in ['panic', 'exit', 'os.exit', 'C.exit', 'builtin.panic']
+diff --git a/vlib/v/transform/transform.v b/vlib/v/transform/transform.v
+index f2536fff8d..003b01dd56 100644
+--- a/vlib/v/transform/transform.v
++++ b/vlib/v/transform/transform.v
+@@ -12722,7 +12722,8 @@ fn (t &Transformer) escape_or_branch_retains_error(id NodeId) bool {
+ 		arg := t.a.child_node(node, 1)
+ 		if callee.kind == .ident && callee.value_text() == 'panic' && arg.kind == .ident
+ 			&& arg.value_text() == 'err' && t.var_type('panic') == 0
+-			&& !t.tc.module_declares_fn(t.cur_module, 'panic') {
++			&& !t.tc.module_declares_fn(t.cur_module, 'panic')
++			&& !t.module_const_is_callee('panic', t.cur_module) {
+ 			return false
+ 		}
+ 	}
+@@ -29895,7 +29896,7 @@ fn (t &Transformer) ident_is_direct_function_callee(name string) bool {
+ 			return true
+ 		}
+ 	}
+-	return t.is_known_fn_name(name)
++	return t.is_known_fn_name(name) && !t.module_const_is_callee(name, t.cur_module)
+ }
+ 
+ // --- helper methods ---
+diff --git a/vlib/v/types/checker.v b/vlib/v/types/checker.v
+index c2f90368a2..892548cbf6 100644
+--- a/vlib/v/types/checker.v
++++ b/vlib/v/types/checker.v
+@@ -6951,6 +6951,17 @@ fn (tc &TypeChecker) const_type_for_name(name string) ?Type {
+ 	return tc.const_type_from_initializer(key, typ)
+ }
+ 
++// module_const_fn_type returns the type of the function that the constant `name` of the
++// current module holds. Such a constant hides a function of `main` or `builtin` with its name:
++// the function tables list those functions without a module.
++fn (tc &TypeChecker) module_const_fn_type(name string) ?FnType {
++	if tc.cur_module in ['', 'main', 'builtin'] && name.index_u8(`.`) < 0 {
++		return none
++	}
++	key := tc.const_key_for_name(name)?
++	return fn_type_from_type(tc.const_types[key] or { return none })
++}
++
+ // const_decl_key returns the key of the const `name` declared in the current module.
+ // The consts of `main` and `builtin` share bare keys, so that main code can use the
+ // builtin consts unqualified. When both modules declare the same name, the main
+@@ -22526,7 +22537,8 @@ fn (tc &TypeChecker) call_never_returns(id flat.NodeId) bool {
+ 	callee := tc.a.child_node(&call, 0)
+ 	if callee.kind == .ident {
+ 		if callee.value in ['panic', 'exit'] && (tc.no_return_builtin_is_shadowed(callee.value)
+-			|| tc.module_declares_fn(tc.cur_module, callee.value)) {
++			|| tc.module_declares_fn(tc.cur_module, callee.value)
++			|| tc.module_const_fn_type(callee.value) != none) {
+ 			return false
+ 		}
+ 		return callee.value in ['panic', 'exit', '__v_compile_error']
+diff --git a/vlib/v/types/checker_comptime.v b/vlib/v/types/checker_comptime.v
+index f8c084071b..ff55696e6a 100644
+--- a/vlib/v/types/checker_comptime.v
++++ b/vlib/v/types/checker_comptime.v
+@@ -18584,7 +18584,9 @@ fn (tc &TypeChecker) name_bound_as_value(name string) bool {
+ 	if typ := tc.cur_scope.lookup_id(flat.source_type_id(name)) {
+ 		return typ !is Void
+ 	}
+-	typ := tc.file_scope.lookup_id(flat.source_type_id(name)) or { return false }
++	typ := tc.file_scope.lookup_id(flat.source_type_id(name)) or {
++		return tc.module_const_fn_type(name) != none
++	}
+ 	return typ !is Void
+ }
+ 
+diff --git a/vlib/v/types/checker_tail.v b/vlib/v/types/checker_tail.v
+index fafbec7a3b..3ac800c4b6 100644
+--- a/vlib/v/types/checker_tail.v
++++ b/vlib/v/types/checker_tail.v
+@@ -13970,11 +13970,15 @@ fn (tc &TypeChecker) unwrap_callee(id flat.NodeId) &flat.Node {
+ }
+ 
+ fn (tc &TypeChecker) literal_param_is_mut(node &flat.Node, param_idx int) ?bool {
++	return tc.literal_param(node, param_idx)?.is_mut
++}
++
++fn (tc &TypeChecker) literal_param(node &flat.Node, param_idx int) ?&flat.Node {
+ 	mut index := 0
+ 	for i in 0 .. node.children_count {
+ 		param := tc.child_of_kind(node, i, .param) or { continue }
+ 		if index == param_idx {
+-			return param.is_mut
++			return param
+ 		}
+ 		index++
+ 	}
+@@ -13997,7 +14001,9 @@ fn (tc &TypeChecker) call_value_param_is_mut(call &flat.Node, param_idx int, cal
+ 	callee_id := tc.a.child(call, 0)
+ 	raw := tc.a.node(callee_id)
+ 	if raw.kind == .selector {
+-		return tc.selector_fn_value_param_is_mut(raw, param_idx)
++		return tc.module_callee_param_is_mut(raw, param_idx) or {
++			tc.selector_fn_value_param_is_mut(raw, param_idx)
++		}
+ 	}
+ 	callee := tc.unwrap_callee(callee_id)
+ 	match callee.kind {
+@@ -14005,7 +14011,9 @@ fn (tc &TypeChecker) call_value_param_is_mut(call &flat.Node, param_idx int, cal
+ 			return tc.literal_param_is_mut(callee, param_idx) or { false }
+ 		}
+ 		.ident {
+-			return tc.local_fn_param_is_mut(callee, param_idx, call_id)
++			return tc.module_callee_param_is_mut(callee, param_idx) or {
++				tc.local_fn_param_is_mut(callee, param_idx, call_id)
++			}
+ 		}
+ 		.index {
+ 			if callee.value == 'range' {
+@@ -14034,6 +14042,81 @@ fn (tc &TypeChecker) call_value_param_is_mut(call &flat.Node, param_idx int, cal
+ 	return false
+ }
+ 
++// module_callee_param_is_mut reports whether parameter `param_idx` is `mut` in the function that
++// `callee` names through a constant, or through a global of another module.
++fn (tc &TypeChecker) module_callee_param_is_mut(callee &flat.Node, param_idx int) ?bool {
++	mut key := ''
++	if callee.kind == .ident {
++		if tc.ident_resolves_to_value(callee.value) { return none }
++		key = tc.const_key_for_name(callee.value)?
++	} else {
++		base := tc.first_child_node(callee)?
++		if base.kind != .ident || tc.ident_resolves_to_value(base.value) { return none }
++		if typ := tc.global_type_for_selector(*callee) {
++			return fn_param_is_mut(fn_type_from_type(typ)?, param_idx)
++		}
++		owner := tc.resolve_import_alias(base.value) or { base.value }
++		key = '${owner}.${callee.value}'
++		if key !in tc.const_types {
++			key = if owner in ['main', tc.cur_module] {
++				callee.value
++			} else {
++				tc.const_key_for_suffix(key)?
++			}
++		}
++	}
++	typ := tc.const_types[key] or { return none }
++	fn_type := fn_type_from_type(tc.const_type_from_initializer(key, typ))?
++	if !fn_param_is_mut(fn_type, param_idx) { return false }
++	return !tc.const_fn_param_is_pointer_slot(key, param_idx, 0)
++}
++
++// const_fn_param_is_pointer_slot reports whether the function that the constant `key` holds
++// declares parameter `param_idx` as `mut x &T`. In C it is the address of the caller's pointer,
++// but the type of the constant is the same as for `mut x T`, so such a call is not supported.
++fn (tc &TypeChecker) const_fn_param_is_pointer_slot(key string, param_idx int, depth int) bool {
++	mut expr := tc.unwrap_callee(tc.const_exprs[key] or { return false })
++	if expr.kind == .index {
++		// `add_mut[int]`
++		expr = tc.first_child_node(expr) or { return false }
++	}
++	mut param := flat.Node{}
++	if expr.kind in [.fn_literal, .lambda_expr] {
++		param = *(tc.literal_param(expr, param_idx) or { return false })
++	} else if expr.kind in [.ident, .selector] {
++		name := tc.const_initializer_name(key, expr)
++		if name in tc.const_exprs {
++			return depth > 16 || tc.const_fn_param_is_pointer_slot(name, param_idx, depth + 1)
++		}
++		param = tc.visible_call_param(CallInfo{ name: name }, param_idx) or { return true }
++	}
++	return param.is_mut && param.op == .amp && flat.source_type_shape(param.typ).has(.pointer)
++}
++
++// const_initializer_name returns the full name of the function or constant that `expr` names in
++// the initializer of the constant `key`, read in the file that declares `key`.
++fn (tc &TypeChecker) const_initializer_name(key string, expr &flat.Node) string {
++	file := tc.const_files[key] or { '' }
++	if expr.kind == .selector {
++		base := tc.first_child_node(expr) or { return expr.value }
++		owner := tc.file_imports[file_import_key(file, base.value)] or { base.value }
++		return '${owner}.${expr.value}'
++	}
++	name := checker_qualified_fn_name(tc.const_modules[key] or { '' }, expr.value)
++	if name in tc.fn_ret_types || name in tc.const_exprs {
++		return name
++	}
++	if info := tc.file_imports_by_file[file] {
++		for candidate_id in info.selective_imports[expr.name_id()] or { []u32{} } {
++			candidate := flat.source_type_name(candidate_id)
++			if candidate in tc.fn_ret_types {
++				return candidate
++			}
++		}
++	}
++	return if expr.value in tc.fn_ret_types { expr.value } else { name }
++}
++
+ fn (tc &TypeChecker) local_fn_value_param_is_mut(name string, param_idx int, call_id flat.NodeId) bool {
+ 	rhs_id := tc.local_decl_rhs_before(name, call_id) or { return false }
+ 	rhs := tc.unwrap_callee(rhs_id)
+@@ -20512,6 +20595,9 @@ fn (tc &TypeChecker) direct_call_return_type(node flat.Node) ?Type {
+ 				return typ
+ 			}
+ 		}
++		if const_fn := tc.module_const_fn_type(fn_node.value) {
++			return *const_fn.return_type
++		}
+ 		return tc.fn_ret_types[fn_node.value] or { return none }
+ 	}
+ 	if fn_node.kind != .selector || fn_node.children_count == 0 {
+diff --git a/vlib/v/types/checker_tail_stmt.v b/vlib/v/types/checker_tail_stmt.v
+index 6dd8416c15..0f87eace0c 100644
+--- a/vlib/v/types/checker_tail_stmt.v
++++ b/vlib/v/types/checker_tail_stmt.v
+@@ -21350,6 +21350,11 @@ fn (tc &TypeChecker) infer_unannotated_expr_type(id flat.NodeId, node &flat.Node
+ 					return ret
+ 				}
+ 			}
++			if fn_node.kind == .ident {
++				if const_fn := tc.module_const_fn_type(fn_node.value) {
++					return *const_fn.return_type
++				}
++			}
+ 			if ret := tc.fn_ret_types[fn_node.value] {
+ 				return ret
+ 			}

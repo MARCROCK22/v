@@ -1,0 +1,5 @@
+vlib/v/tests/assign/array_and_multiple_assign_test.v
+vlib/v/tests/builtin_arrays/array_to_string_test.v
+vlib/v/tests/builtin_arrays/fixed_array_to_string_test.v
+vlib/v/transform/fn.v
+vlib/v/transform/transform.v

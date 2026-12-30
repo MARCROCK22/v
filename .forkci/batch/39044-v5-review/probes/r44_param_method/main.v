@@ -1,0 +1,42 @@
+struct Point {
+mut:
+	x int
+}
+
+struct Box {
+	p Point
+}
+
+interface Named {
+	name() string
+}
+
+fn (p Point) name() string {
+	return 'p${p.x}'
+}
+
+fn (p Point) next() int {
+	return p.x + 1
+}
+
+fn number(p Point) int {
+	return p.x
+}
+
+fn same[T](v T) T {
+	return v
+}
+
+fn run(mut p Point) {
+	f := fn [p] () int {
+		return p.next()
+	}
+	println(f())
+}
+
+fn main() {
+	mut p := Point{
+		x: 1
+	}
+	run(mut p)
+}

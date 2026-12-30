@@ -1,0 +1,1 @@
+"$V" $F run . > out.txt 2> err.txt; echo "rc=$?"; head -c 700 err.txt >&2; awk '/^-- /{k++; next} {o[k] = o[k] "|" $0} END {if (k == 2 && o[1] == o[2]) print "same"; else print "named " o[1] "\nliteral " o[2]}' out.txt
