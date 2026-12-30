@@ -10827,13 +10827,18 @@ fn (t &Transformer) generic_inference_alias_target(typ_id u32, module_name strin
 }
 
 fn (t &Transformer) direct_generic_inference_alias_target(typ_id u32, module_name string) ?u32 {
+	target_id := t.declared_generic_inference_alias_target(typ_id, module_name)?
+	return t.normalize_type_in_module(target_id, module_name)
+}
+
+// declared_generic_inference_alias_target returns the target of an alias as it is declared, with
+// the aliases inside of it: `Holder[Id]` for `type IdHolder = Holder[Id]`.
+fn (t &Transformer) declared_generic_inference_alias_target(typ_id u32, module_name string) ?u32 {
 	if isnil(t.tc) { return none }
-	if target_type := t.tc.type_aliases.type_id(typ_id) {
-		return t.normalize_type_in_module(target_type, module_name)
-	}
+	if target_type := t.tc.type_aliases.type_id(typ_id) { return target_type }
 	if module_name != '' && !is_dotted_type(typ_id) {
 		if target_type := t.tc.type_aliases.type_id(type_in_module(module_name, typ_id)) {
-			return t.normalize_type_in_module(target_type, module_name)
+			return target_type
 		}
 	}
 	if !is_dotted_type(typ_id) {
@@ -10845,7 +10850,7 @@ fn (t &Transformer) direct_generic_inference_alias_target(typ_id u32, module_nam
 			if unique_target != 0 && unique_target != target_id { return none }
 			unique_target = target_id
 		}
-		if unique_target != 0 { return t.normalize_type_in_module(unique_target, module_name) }
+		if unique_target != 0 { return unique_target }
 	}
 	return none
 }
@@ -13356,12 +13361,27 @@ fn (mut t Transformer) retarget_cloned_generic_call(node Node, mut children []No
 	return t.specialized_fn_return_type_text(decl, concrete_call_args_source_ids)
 }
 
+// generic_composite_inference_alias_type replaces an alias by its target, so that a composite
+// parameter (`[]T`, `Holder[T]`) can be matched with it. The aliases inside of the target are type
+// arguments and stay: a `type IdHolder = Holder[Id]` is a `Holder[Id]`, not a `Holder[int]`.
 fn (t &Transformer) generic_composite_inference_alias_type(typ_id u32, module_name string) u32 {
-	if !t.generic_arg_is_alias_name_id(typ_id, module_name)
-		&& t.generic_type_text_contains_alias(typ_id, module_name) {
-		return t.generic_arg_for_call_and_decl_module(typ_id, module_name, module_name)
+	if !t.generic_type_text_contains_alias(typ_id, module_name) {
+		return t.generic_inference_alias_target(typ_id, module_name)
 	}
-	return t.generic_inference_alias_target(typ_id, module_name)
+	mut composite_id := t.trimmed_type_id(typ_id)
+	if is_pointer_type(composite_id) {
+		return pointer_to(t.generic_composite_inference_alias_type(raw_base(composite_id),
+			module_name))
+	}
+	for _ in 0 .. 16 {
+		if !t.generic_arg_is_alias_name_id(composite_id, module_name) { break }
+		composite_id = t.declared_generic_inference_alias_target(composite_id, module_name) or { break }
+	}
+	if !t.generic_arg_is_alias_name_id(composite_id, module_name)
+		&& t.generic_type_text_contains_alias(composite_id, module_name) {
+		return t.generic_arg_for_call_and_decl_module(composite_id, module_name, module_name)
+	}
+	return t.generic_inference_alias_target(composite_id, module_name)
 }
 
 fn (mut t Transformer) retarget_cloned_generic_fn_value(node Node, children []NodeId, final_typ_id u32) ?NodeId {
@@ -13537,7 +13557,7 @@ fn (mut t Transformer) retarget_cloned_implicit_generic_call(clone_id NodeId, so
 				arg_type = raw_base(arg_type)
 			}
 			if !flat.source_type_query(inference_param_type).has(.generic_fn_name) {
-				arg_type = t.generic_inference_alias_target(arg_type, t.cur_module)
+				arg_type = t.generic_composite_inference_alias_type(arg_type, t.cur_module)
 			}
 			arg_type = generic_arg_type_for_param(inference_param_type, arg_type)
 			if arg_type != 0 {
