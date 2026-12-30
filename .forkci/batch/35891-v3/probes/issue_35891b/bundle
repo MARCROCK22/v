@@ -1,0 +1,28 @@
+@@@ v.mod
+Module { name: 'repro' }
+@@@ a/generic/generic.v
+module generic
+
+pub const classes = [1, 2]
+@@@ a/sites/sites_test.v
+module sites
+
+fn generic() int {
+	return 1
+}
+
+fn test_a() {
+	assert load() == generic() + 1
+}
+@@@ a/sites/sites.v
+module sites
+
+import a.generic
+
+pub fn load() int {
+	return count(generic.classes)
+}
+
+fn count(a []int) int {
+	return a.len
+}

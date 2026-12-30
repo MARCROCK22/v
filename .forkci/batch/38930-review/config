@@ -1,0 +1,9 @@
+BASE_SHA=8b5595c7eeecc1e94fedbda81ae32bc64e9a4a28
+BASE_RUN_CFG=52624607664
+OSES='ubuntu-24.04'
+FLAGS='default|-cc gcc|-no-parallel'
+NEW_PROD=0
+PROBE_JOBS=6
+NEAR='vlib/v/compiler_tests/ownership vlib/v/compiler_tests/ownership_temporaries_and_closure_captures_test.v vlib/v/compiler_tests/ownership_retained_values_test.v vlib/v/compiler_tests/ownership_receiver_and_storage_escapes_test.v vlib/v/compiler_tests/ownership_payloads_and_value_semantics_test.v vlib/v/compiler_tests/review_ownership_pr_regressions_test.v vlib/v/tests/ownership_*_test.v vlib/v/tests/autofree_closure_*_test.v'
+
+NEW_PROD=0

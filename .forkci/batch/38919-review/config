@@ -1,0 +1,9 @@
+BASE_SHA=8b5595c7eeecc1e94fedbda81ae32bc64e9a4a28
+BASE_RUN_CFG=52624607664
+OSES='ubuntu-24.04'
+FLAGS='default|-cc gcc|-no-parallel'
+NEW_PROD=0
+PROBE_JOBS=6
+NEAR='vlib/v/compiler_tests/autofree_array_append_receiver_test.v vlib/v/compiler_tests/orm_alias_method_visibility_test.v vlib/v/compiler_tests/fixed_array_const_materialization_codegen_test.v vlib/v/compiler_tests/borrowed_ranges_and_generic_returns_test.v vlib/v/compiler_tests/check_generic_instances_test.v vlib/v/compiler_tests/review_transform_regressions_test.v vlib/v/compiler_tests/aggregate_database_and_c_flag_codegen_test.v vlib/v/gen/fastc/storage_and_value_flow_runtime_test.v vlib/v/gen/fastc/backend_value_lifetime_test.v'
+
+NEW_PROD=0

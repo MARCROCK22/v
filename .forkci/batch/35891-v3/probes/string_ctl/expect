@@ -1,0 +1,27 @@
+m_contains w
+m_starts_with o
+m_ends_with n
+m_index w
+m_split w
+m_replace ox
+m_trim o
+m_all_after o
+m_to_upper
+m_trim_space
+m_substr 0 1
+m_int
+m_reverse
+5
+6
+5 m_reverse
+1
+m_contains w
+m_reverse
+5
+<m_to_upper>
+s
+m_contains w
+m_reverse
+5
+<m_to_upper>
+nwo3ownown

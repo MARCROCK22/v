@@ -1,0 +1,16 @@
+@@@ v.mod
+Module { name: 'm' }
+@@@ main.v
+module main
+
+import a.widget
+
+__global widget = 1
+
+fn main() {
+	println(widget.x)
+}
+@@@ a/widget/w.v
+module widget
+
+pub const x = 1

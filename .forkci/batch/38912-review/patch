@@ -1,0 +1,487 @@
+diff --git a/vlib/v/tests/closures/mutable_option_capture_test.v b/vlib/v/tests/closures/mutable_option_capture_test.v
+new file mode 100644
+index 0000000000..9715032e21
+--- /dev/null
++++ b/vlib/v/tests/closures/mutable_option_capture_test.v
+@@ -0,0 +1,234 @@
++struct Point {
++	x int
++	y int
++}
++
++type Value = int | string
++
++fn or_minus_one(o ?int) int {
++	return o or { -1 }
++}
++
++fn move_right(mut o ?Point) {
++	o = Point{
++		x: 10
++		y: 2
++	}
++}
++
++fn point_sum(o ?Point) int {
++	p := o or { return -1 }
++	return p.x + p.y
++}
++
++fn value_text(o ?Value) string {
++	v := o or { return 'none' }
++	return match v {
++		int { 'int ${v}' }
++		string { 'string ${v}' }
++	}
++}
++
++fn kind_and_value[T](x T) string {
++	$if T is ?int {
++		return 'option ${x or { -1 }}'
++	} $else $if T is int {
++		return 'int ${x + 100}'
++	} $else {
++		return T.name
++	}
++}
++
++fn test_mutable_option_capture_is_passed_by_value() {
++	mut o := ?int(3)
++	mut empty := ?int(none)
++	mut p := ?Point(Point{
++		x: 1
++		y: 2
++	})
++	mut v := ?Value(Value('a'))
++	mut list := ?[]int([1, 2])
++	f := fn [mut o, mut empty, mut p, mut v, mut list] () {
++		assert or_minus_one(o) == 3
++		assert or_minus_one(empty) == -1
++		assert point_sum(p) == 3
++		assert value_text(v) == 'string a'
++		assert (list or { [] }) == [1, 2]
++		o = 4
++		empty = 5
++		assert or_minus_one(o) == 4
++		assert or_minus_one(empty) == 5
++		o = none
++		assert or_minus_one(o) == -1
++	}
++	f()
++	assert or_minus_one(o) == 3
++}
++
++fn test_mutable_option_capture_in_if_guard() {
++	mut o := ?int(3)
++	mut empty := ?string(none)
++	mut p := ?Point(Point{
++		x: 1
++		y: 2
++	})
++	f := fn [mut o, mut empty, mut p] () []string {
++		mut seen := []string{}
++		if v := o {
++			seen << 'int ${v}'
++		}
++		if v := empty {
++			seen << 'string ${v}'
++		} else {
++			seen << 'no string'
++		}
++		if v := p {
++			seen << 'point ${v.x + v.y}'
++		}
++		return seen
++	}
++	assert f() == ['int 3', 'no string', 'point 3']
++}
++
++fn test_mutable_option_capture_is_copied() {
++	mut o := ?int(3)
++	f := fn [mut o] () {
++		c := o
++		mut d := ?int(none)
++		d = o
++		options := [o]
++		o = 7
++		assert or_minus_one(c) == 3
++		assert or_minus_one(d) == 3
++		assert or_minus_one(options[0]) == 3
++		assert or_minus_one(o) == 7
++	}
++	f()
++}
++
++fn test_mutable_option_capture_is_returned() {
++	mut o := ?int(3)
++	f := fn [mut o] () ?int {
++		return o
++	}
++	assert or_minus_one(f()) == 3
++}
++
++fn test_mutable_option_capture_in_nested_closure() {
++	mut o := ?int(3)
++	f := fn [mut o] () int {
++		g := fn [mut o] () int {
++			c := o
++			if v := o {
++				return v + or_minus_one(c) + or_minus_one(o)
++			}
++			return 0
++		}
++		return g()
++	}
++	assert f() == 9
++}
++
++fn test_mutable_option_capture_narrowed_to_its_value() {
++	mut o := ?int(3)
++	f := fn [mut o] () {
++		assert kind_and_value(o) == 'option 3'
++		if o != none {
++			assert or_minus_one(o) == 3
++			assert kind_and_value(o) == 'int 103'
++			c := o
++			assert c + 1 == 4
++		}
++	}
++	f()
++}
++
++fn test_mutable_option_capture_changes_while_narrowed() {
++	mut o := ?int(3)
++	mut list := ?[]int([1])
++	f := fn [mut o, mut list] () {
++		if o != none {
++			o = 5
++			assert kind_and_value(o) == 'int 105'
++			assert [o] == [5]
++			o++
++		}
++		assert or_minus_one(o) == 6
++		if list != none {
++			list << 2
++			assert list.len == 2
++		}
++		assert (list or { [] }) == [1, 2]
++		if o == none {
++			assert false
++		} else {
++			assert kind_and_value(o) == 'int 106'
++		}
++		o = none
++		assert o == none
++	}
++	f()
++}
++
++fn x_of_reference(p ?&Point) int {
++	return if q := p { q.x } else { -1 }
++}
++
++fn test_assignment_to_a_mutable_capture_of_an_optional_reference() {
++	mut p := ?&Point(none)
++	f := fn [mut p] () {
++		assert x_of_reference(p) == -1
++		p = &Point{
++			x: 6
++		}
++		assert x_of_reference(p) == 6
++		p = none
++		assert x_of_reference(p) == -1
++	}
++	f()
++}
++
++fn test_mutable_option_capture_as_mutable_argument() {
++	mut p := ?Point(Point{
++		x: 1
++		y: 2
++	})
++	f := fn [mut p] () {
++		move_right(mut p)
++		assert point_sum(p) == 12
++	}
++	f()
++	assert point_sum(p) == 3
++}
++
++fn sum_in_closure(mut p ?Point) int {
++	f := fn [mut p] () int {
++		return point_sum(p)
++	}
++	return f()
++}
++
++fn test_mutable_capture_of_an_option_parameter() {
++	mut p := ?Point(Point{
++		x: 1
++		y: 2
++	})
++	assert sum_in_closure(mut p) == 3
++	p = none
++	assert sum_in_closure(mut p) == -1
++}
++
++fn test_mutable_option_loop_variable() {
++	mut options := [?int(3), ?int(none)]
++	mut seen := []string{}
++	for mut o in options {
++		seen << '${or_minus_one(o)}'
++		if v := o {
++			seen << 'some ${v}'
++		}
++		if o != none {
++			seen << kind_and_value(o)
++		}
++	}
++	assert seen == ['3', 'some 3', 'int 103', '-1']
++}
+diff --git a/vlib/v/transform/expr.v b/vlib/v/transform/expr.v
+index b9f412a845..92b36f843a 100644
+--- a/vlib/v/transform/expr.v
++++ b/vlib/v/transform/expr.v
+@@ -2243,6 +2243,12 @@ fn (mut t Transformer) transform_optional_wrapper_expr(id NodeId) NodeId {
+ 		if !t.is_optional_type_name(t.raw_expr_type_without_smartcast(base_id)) { break }
+ 		source_id = base_id
+ 	}
++	if storage_type := t.pointer_backed_optional_type(source_id) {
++		// Read the option through its storage pointer, below any smartcast to its payload.
++		option_type := raw_base(storage_type)
++		storage := t.make_ident_typed(t.a.nodes[source_id].value, storage_type)
++		return t.mark_optional_wrapper_expr(t.make_deref(storage, option_type), option_type)
++	}
+ 	raw_source_type := t.raw_expr_type_without_smartcast(source_id)
+ 	mut raw_type := raw_source_type
+ 	if !t.is_optional_type_name(raw_type) {
+@@ -2285,6 +2291,21 @@ fn (mut t Transformer) transform_optional_wrapper_expr(id NodeId) NodeId {
+ 	return t.transform_expr(id)
+ }
+ 
++// pointer_backed_optional_type returns the storage type `&?T` of a local that is read as `?T`
++// (a mutable capture, a `for mut` binding or a local moved to the heap).
++fn (t &Transformer) pointer_backed_optional_type(id NodeId) ?u32 {
++	node := t.checked_node(id) or { return none }
++	if node.kind != .ident || !t.pointer_value_rvalues[node.value]
++		|| t.mut_optional_view_param(node.value) != none {
++		return none
++	}
++	storage_type := t.raw_var_type(node.value)
++	if !is_pointer_type(storage_type) || !t.is_optional_type_name(raw_base(storage_type)) {
++		return none
++	}
++	return storage_type
++}
++
+ fn (mut t Transformer) transform_optional_wrapper_selector_expr(id NodeId, raw_type_id u32) NodeId {
+ 	key := t.expr_key(id)
+ 	saved_smartcasts := t.smartcast_stack.clone()
+diff --git a/vlib/v/transform/fn.v b/vlib/v/transform/fn.v
+index 7c728e6ccc..d0e496c0bd 100644
+--- a/vlib/v/transform/fn.v
++++ b/vlib/v/transform/fn.v
+@@ -2005,10 +2005,14 @@ fn (mut t Transformer) transform_mut_optional_value_call_arg(arg_id NodeId, para
+ 		// Forwarded as it is (transform_mut_optional_view_forward_arg).
+ 		return none
+ 	}
+-	// A local moved to the heap is a pointer to its option.
+-	heaped_local := t.heaped_amp_local_arg_name(arg_id)
++	// A local moved to the heap, a mutable capture and a `for mut` binding are pointers to
++	// their option.
++	mut stored_local := t.heaped_amp_local_arg_name(arg_id)
++	if stored_local.len == 0 && t.pointer_backed_optional_type(t.unwrap_parens(arg_id)) != none {
++		stored_local = t.a.nodes[t.unwrap_parens(arg_id)].value
++	}
+ 	mut arg_type := t.node_type(arg_id)
+-	if heaped_local.len > 0 && has_shape(arg_type, .pointer_option) {
++	if stored_local.len > 0 && has_shape(arg_type, .pointer_option) {
+ 		arg_type = t.trim_pointer_type(arg_type)
+ 	}
+ 	arg_type = t.qualify_optional_type(arg_type)
+@@ -2023,8 +2027,8 @@ fn (mut t Transformer) transform_mut_optional_value_call_arg(arg_id NodeId, para
+ 	}
+ 	target_option := option_of(target_payload_id)
+ 
+-	lvalue := if heaped_local.len > 0 {
+-		deref := t.make_deref(t.make_ident(heaped_local), arg_type)
++	lvalue := if stored_local.len > 0 {
++		deref := t.make_deref(t.make_ident(stored_local), arg_type)
+ 		deref
+ 	} else {
+ 		value := if arg_node.kind == .ident {
+@@ -5692,7 +5696,8 @@ fn (mut t Transformer) stringify_expr(expr_id NodeId, for_print bool) NodeId {
+ 		raw_node := t.node_value(expr_id)
+ 		if raw_node.kind == .ident
+ 			&& (t.pointer_value_rvalues[raw_node.value]
+-				|| t.fixed_array_value_rvalues[raw_node.value]) {
++				|| t.fixed_array_value_rvalues[raw_node.value])
++			&& !t.expr_has_option_unwrap_smartcast(expr_id) {
+ 			typ = raw_base(typ)
+ 		}
+ 	}
+@@ -12999,11 +13004,9 @@ fn (mut t Transformer) lift_fn_literal(_id NodeId, node Node) NodeId {
+ 	for capture_name in capture_names {
+ 		context_field_type := context_field_types[capture_name] or { continue }
+ 		mut value := t.make_ident(capture_name)
+-		if !(capture_by_ref[capture_name] or { false }) {
+-			if view_param := t.mut_optional_view_param(capture_name) {
+-				// A `mut a ?T` parameter is captured as the `?T` its body reads.
+-				value = t.mut_optional_view_read(view_param)
+-			}
++		if view_param := t.mut_optional_view_param(capture_name) {
++			// A `mut a ?T` parameter is captured as the `?T` its body reads.
++			value = t.mut_optional_view_read(view_param)
+ 		}
+ 		if capture_array_param_snapshots[capture_name] or { false } {
+ 			value = t.make_prefix(.mul, value)
+diff --git a/vlib/v/transform/if.v b/vlib/v/transform/if.v
+index 6c3ca371d7..012a1b6ab0 100644
+--- a/vlib/v/transform/if.v
++++ b/vlib/v/transform/if.v
+@@ -2810,7 +2810,11 @@ fn (t &Transformer) option_none_cmp_info(cond Node) ?IsExprInfo {
+ 	if !t.is_optional_type_name(expr_type) {
+ 		opt_node := t.a.node(opt_id)
+ 		if opt_node.kind == .ident {
+-			expr_type = t.raw_var_type(opt_node.value)
++			expr_type = if storage_type := t.pointer_backed_optional_type(opt_id) {
++				raw_base(storage_type)
++			} else {
++				t.raw_var_type(opt_node.value)
++			}
+ 		}
+ 	}
+ 	if !t.is_optional_type_name(expr_type) { return none }
+diff --git a/vlib/v/transform/transform.v b/vlib/v/transform/transform.v
+index f2536fff8d..719e079032 100644
+--- a/vlib/v/transform/transform.v
++++ b/vlib/v/transform/transform.v
+@@ -8645,7 +8645,11 @@ fn (t &Transformer) string_interp_needs_value_read(name string, typ_id u32) bool
+ 	// still read as a plain value everywhere else via `pointer_value_rvalues`
+ 	// (see e.g. `heap_escaping_source_decl`); string conversion must match, or a
+ 	// heap-promoted local prints as a nil-checked pointer instead of its value.
+-	if t.pointer_value_rvalues[name] { return true }
++	if t.pointer_value_rvalues[name] {
++		// The payload of a narrowed `?&T` was already read from its storage.
++		sc := t.find_smartcast(name) or { return true }
++		return sc.sum_type_name != option_unwrap_marker_id
++	}
+ 	source_type := t.var_type(name)
+ 	source_type_shape_2 := source_type_shape(source_type)
+ 	if source_type == 0 || source_type_shape_2.has(.pointer) { return false }
+@@ -17475,7 +17479,11 @@ fn (t &Transformer) fn_value_self_capture_refresh_source(node Node) bool {
+ fn (mut t Transformer) update_option_assignment_smartcast(lhs_id NodeId, rhs_id NodeId) {
+ 	key := t.expr_key(lhs_id)
+ 	if key.len == 0 { return }
+-	lhs_type := t.original_expr_type(lhs_id)
++	lhs_type := if storage_type := t.pointer_backed_optional_type(lhs_id) {
++		raw_base(storage_type)
++	} else {
++		t.original_expr_type(lhs_id)
++	}
+ 
+ 	if !t.is_optional_type_name(lhs_type) { return }
+ 	// Assigning a payload keeps an unwrap already in force, or establishes one
+@@ -19045,7 +19053,9 @@ fn (mut t Transformer) try_lower_pointer_value_assign(id NodeId, node Node) ?[]N
+ 		return none
+ 	}
+ 	rhs_node := t.node_value(rhs_id)
+-	if rhs_node.kind == .prefix && rhs_node.op == .amp { return none }
++	// What is assigned to an option is always its new value, also a `&Foo{}` for a `?&Foo`.
++	writes_option := t.pointer_backed_optional_type(lhs_id) != none
++	if rhs_node.kind == .prefix && rhs_node.op == .amp && !writes_option { return none }
+ 	mut rhs_type := t.normalized_node_type(rhs_id)
+ 	if !is_known_type(rhs_type) {
+ 		rhs_type = t.normalize_type_alias(t.resolve_expr_type(rhs_id))
+@@ -19060,7 +19070,8 @@ fn (mut t Transformer) try_lower_pointer_value_assign(id NodeId, node Node) ?[]N
+ 	// A pointer-valued RHS rebinds the local pointer (`p = &other`); only a
+ 	// value RHS writes through it (`p = value`). Let the regular assignment path
+ 	// handle pointer rebinding so its lvalue remains `p` instead of `*p`.
+-	if !t.pointer_value_assign_rhs_matches(lhs_value_type_raw, lhs_value_type, rhs_type) {
++	if !writes_option
++		&& !t.pointer_value_assign_rhs_matches(lhs_value_type_raw, lhs_value_type, rhs_type) {
+ 		return none
+ 	}
+ 	new_lhs := t.make_prefix(.mul, t.make_ident(lhs.value_text()))
+@@ -19076,6 +19087,9 @@ fn (mut t Transformer) try_lower_pointer_value_assign(id NodeId, node Node) ?[]N
+ 	value := t.transform_expr_for_type(rhs_id, lhs_value_type_raw)
+ 	t.self_update_assoc_node_id = saved_self_update
+ 	cloned_value := t.clone_borrowed_assignment_value(rhs_id, value, lhs_value_type_raw)
++	if writes_option {
++		t.update_option_assignment_smartcast(lhs_id, rhs_id)
++	}
+ 	if !node.skip_ownership_drops() && !t.cur_fn_manualfree && !t.cur_fn_value_semantics
+ 		&& !isnil(t.tc)
+ 		&& t.tc.ownership_type_requires_destruction(t.tc.parse_type(lhs_value_type_raw))
+@@ -19513,6 +19527,12 @@ fn (mut t Transformer) pointer_storage_expr_for_value_target(id NodeId, target_t
+ 		return none
+ 	}
+ 	value := t.make_ident_typed(source.value_text(), storage_type)
++	if t.is_optional_type_name(raw_base(storage_type)) {
++		// The expected-type load of C generation does not cover options: it would wrap the
++		// pointer itself in a new option, as its payload.
++		option_type := raw_base(storage_type)
++		return t.mark_optional_wrapper_expr(t.make_deref(value, option_type), option_type)
++	}
+ 	return value
+ }
+ 
+@@ -21142,9 +21162,11 @@ fn (mut t Transformer) try_expand_plain_multi_decl(node Node) ?[]NodeId {
+ 		mut rhs := t.transform_decl_value(rhs_id, t.decl_rhs_type(rhs_id))
+ 		mut prelude := []NodeId{}
+ 		t.drain_pending(mut prelude)
+-		// Promoted locals use pointers for storage, but a copied binding reads the value.
++		// Promoted locals, mutable captures and `for mut` variables use pointers for storage,
++		// but a copied binding reads the value.
+ 		lowered_rhs_node := t.node_value(rhs)
+-		rhs_authority := if rhs_node.kind == .ident && rhs_node.value_text() in t.heaped_amp_locals
++		rhs_authority := if rhs_node.kind == .ident
++			&& t.pointer_value_rvalues[rhs_node.value_text()]
+ 			&& lowered_rhs_node.kind == .prefix && lowered_rhs_node.op == .mul {
+ 			t.decl_rhs_type(rhs)
+ 		} else {
+@@ -27412,7 +27434,11 @@ fn (t &Transformer) pointer_storage_amp_decl_type(rhs_id NodeId) ?u32 {
+ 		return none
+ 	}
+ 	for context in t.smartcasts_for(child.value_text()) {
+-		if t.is_sum_type_name(context.sum_type_name) { return none }
++		if t.is_sum_type_name(context.sum_type_name)
++			|| (context.sum_type_name == option_unwrap_marker_id
++				&& t.pointer_value_rvalues[child.value_text()]) {
++			return none
++		}
+ 	}
+ 	mut vt := t.var_type(child.value_text())
+ 	if has_shape(vt, .mutable_type) {
+@@ -28265,7 +28291,8 @@ fn (mut t Transformer) transform_postfix_expr(id NodeId, node Node) NodeId {
+ 		}
+ 	}
+ 	if node.op in [.inc, .dec] && child.kind == .ident && t.pointer_value_lvalues[child.value_text()]
+-		&& t.is_sum_type_name(t.normalize_type_alias(t.trim_pointer_type(t.var_type(child.value_text())))) {
++		&& (t.is_sum_type_name(t.normalize_type_alias(t.trim_pointer_type(t.var_type(child.value_text()))))
++			|| t.pointer_backed_optional_type(child_id) != none) {
+ 		if payload := t.smartcast_ident_value(child.value_text()) {
+ 			return t.make_postfix(payload, node.op)
+ 		}
+@@ -31309,7 +31336,9 @@ fn (t &Transformer) array_literal_child_elem_type(child_id NodeId) u32 {
+ fn (t &Transformer) array_literal_pointer_value_elem_type(node Node) ?u32 {
+ 	mut elem_type := u32(0)
+ 	for i in 0 .. node.children_count {
+-		child_type := t.pointer_value_expr_type(t.child(node, i)) or { continue }
++		child_id := t.child(node, i)
++		if t.expr_has_option_unwrap_smartcast(child_id) { continue }
++		child_type := t.pointer_value_expr_type(child_id) or { continue }
+ 		if elem_type == u32(0) {
+ 			elem_type = child_type
+ 			continue
+@@ -31321,7 +31350,9 @@ fn (t &Transformer) array_literal_pointer_value_elem_type(node Node) ?u32 {
+ }
+ 
+ fn (t &Transformer) array_literal_child_value_type(id NodeId) u32 {
+-	if typ := t.pointer_value_expr_type(id) { return typ }
++	if !t.expr_has_option_unwrap_smartcast(id) {
++		if typ := t.pointer_value_expr_type(id) { return typ }
++	}
+ 	return t.node_type(id)
+ }
+ 

@@ -1,0 +1,14 @@
+vlib/v/gen/c/fn.v
+vlib/v/gen/c/stmt.v
+vlib/v/tests/const_named_like_imported_module/a/server/server.v
+vlib/v/tests/const_named_like_imported_module/a/shape/shape.v
+vlib/v/tests/const_named_like_imported_module/a/sites/names.v
+vlib/v/tests/const_named_like_imported_module/a/sites/sites.v
+vlib/v/tests/const_named_like_imported_module/names_of_other_files_test.v
+vlib/v/transform/comptime_string.v
+vlib/v/transform/fn.v
+vlib/v/transform/monomorphize.v
+vlib/v/transform/transform.v
+vlib/v/types/checker_tail.v
+vlib/v/types/checker_tail_stmt.v
+vlib/v/types/import_diagnostics_test.v

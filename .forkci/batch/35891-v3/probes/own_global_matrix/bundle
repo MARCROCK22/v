@@ -1,0 +1,228 @@
+@@@ v.mod
+Module { name: 'repro' }
+@@@ a/generic/generic.v
+module generic
+
+pub const classes = [1, 2]
+pub const answer = 42
+pub const name = 'gname'
+pub const size = 3
+
+pub enum Color {
+	red
+	green
+}
+
+pub struct Box {
+pub mut:
+	x int
+}
+
+pub fn (b Box) twice() int {
+	return b.x * 2
+}
+
+pub fn (mut b Box) grow() {
+	b.x++
+}
+
+pub fn bump(mut b Box) {
+	b.x += 10
+}
+
+pub fn make(x int) Box {
+	return Box{
+		x: x
+	}
+}
+
+pub fn Box.new(x int) Box {
+	return Box{
+		x: x
+	}
+}
+
+pub fn id[T](x T) T {
+	return x
+}
+
+pub fn maybe(x int) ?int {
+	if x > 0 {
+		return x
+	}
+	return none
+}
+
+pub type Num = int
+
+pub const origin = Box{
+	x: 77
+}
+
+pub __global counter = 10
+pub __global gbox = Box{x: 5}
+pub __global garr = [1, 2, 3]
+pub __global gmap = {'a': 1}
+@@@ a/sites/sites.v
+module sites
+
+import a.generic
+
+const from_const = generic.answer + 1
+
+struct Holder {
+	n int           = generic.answer
+	c generic.Color = generic.Color.green
+	a []int         = generic.classes
+}
+
+fn count(a []int) int {
+	return a.len
+}
+
+fn apply(f fn (int) generic.Box, x int) int {
+	return f(x).x
+}
+
+fn gen[T](x T) string {
+	mut s := '${x}'
+	for c in generic.classes {
+		s += '${c}'
+	}
+	return s + generic.answer.str() + generic.Color.green.str() + '${generic.classes.len}'
+}
+
+pub fn all() {
+	println(count(generic.classes))
+	println(generic.classes.len)
+	println(generic.classes[1])
+	println(generic.answer)
+	println(generic.name)
+	println(generic.name.len)
+	println(generic.origin.x)
+	println(generic.origin.twice())
+	println(generic.make(3).x)
+	println(generic.make(3).twice())
+	println(generic.Box{ x: 5 }.x)
+	println(generic.Color.green)
+	println(int(generic.Color.green))
+	println(generic.Box.new(6).x)
+	println(generic.id[int](7) + generic.id(1))
+	f := generic.make
+	println(f(4).x)
+	println(apply(generic.make, 8))
+	println(int(generic.Num(9)))
+	mut s := 0
+	for c in generic.classes {
+		s += c
+	}
+	for i in 0 .. generic.size {
+		s += i
+	}
+	println(s)
+	println('${generic.answer} ${generic.classes} ${generic.name}')
+	g := fn () int {
+		return generic.answer + generic.classes[0]
+	}
+	println(g())
+	println(from_const)
+	println(Holder{}.n + Holder{}.a.len)
+	println(Holder{}.c)
+	println(gen(1))
+	println(gen('q'))
+	println(generic.maybe(0) or { generic.answer })
+	if v := generic.maybe(5) {
+		println(v)
+	}
+	println(1 in generic.classes)
+	println(generic.classes.map(it * 2))
+	println(generic.classes.filter(it > 1))
+	mut cl := generic.classes.clone()
+	cl << generic.classes
+	cl << generic.answer
+	println(cl)
+	println(generic.classes[..1])
+	fixed := [generic.size]int{}
+	println(fixed.len)
+	col := generic.Color.red
+	println(match col {
+		.red { 'is red' }
+		else { 'other' }
+	})
+	println(if generic.answer == 42 { generic.answer } else { -generic.answer })
+	p := &generic.origin
+	println(p.x)
+	t := spawn generic.make(12)
+	println(t.wait().x)
+	x := generic.origin
+	println(x)
+	mut mp := {
+		generic.name: generic.answer
+	}
+	mp[generic.name]++
+	println(mp)
+	println(sizeof(generic.Box))
+	println(typeof(generic.answer).name)
+	assert generic.answer == 42
+	generic.counter++
+	generic.counter += 2
+	generic.counter = generic.counter + 1
+	generic.gbox.x = 6
+	println(generic.counter)
+	println(generic.gbox.x)
+	println(generic.gbox.x)
+	generic.garr << 4
+	generic.garr[0] = 9
+	for mut e in generic.garr {
+		e++
+	}
+	println(generic.garr)
+	generic.gmap['b'] = 2
+	println(generic.gmap)
+	println(generic.gmap['a'] or { 0 })
+	r := &generic.gbox
+	println(r.x)
+	unsafe {
+		generic.counter = 50
+	}
+	println(generic.counter)
+	generic.counter, generic.gbox.x = 1, 2
+	println(generic.counter + generic.gbox.x)
+	println(generic.gbox)
+	arr := [generic.answer, generic.size]
+	println(arr)
+	println(dump(generic.answer))
+	defer {
+		println(generic.answer)
+	}
+	anyv := generic.Color.green
+	println(anyv == .green)
+}
+@@@ a/sites/more.v
+module sites
+
+struct Res {
+mut:
+	x      int
+	answer int
+}
+
+__global generic = Res{
+	x:      11
+	answer: 9
+}
+
+pub fn other() {
+	generic.x++
+	println(generic.x)
+	println(generic.answer)
+}
+@@@ main.v
+module main
+
+import a.sites
+
+fn main() {
+	sites.all()
+	sites.other()
+}

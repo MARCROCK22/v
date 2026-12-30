@@ -1,0 +1,80 @@
+@@@ clash/v.mod
+Module { name: 'repro' }
+@@@ clash/a/shape/shape.v
+@[has_globals]
+module shape
+pub const size = 5
+pub const sides = [3, 4]
+pub fn make(n int) int { return n }
+pub fn id[T](x T) T { return x }
+pub struct P { pub mut: x int }
+pub fn P.new(x int) P { return P{x: x} }
+pub fn (p P) twice() int { return p.x * 2 }
+pub __global counter = 10
+pub __global cfg = 10
+@@@ clash/main.v
+module main
+
+import a.shape
+
+fn main() { mut s := []string{}
+ s << '${shape.size}'
+ s << '${shape.sides[1]}'
+ shape.counter++
+ s << '${shape.counter}'
+ f := shape.P.new
+ s << '${f(3).twice()}'
+ s << '${shape.make(4)}'
+ for x in shape.sides { s << '${x}' }
+ println(s)
+ println(zz()) }
+@@@ clash/other.v
+module main
+
+struct Info {
+ size int = 77
+ sides []int = [70, 71]
+}
+fn (i Info) make(n int) int { return 1000 + n }
+const shape = Info{}
+fn zz() int { return shape.size }
+@@@ ctl/v.mod
+Module { name: 'repro' }
+@@@ ctl/a/shape/shape.v
+@[has_globals]
+module shape
+pub const size = 5
+pub const sides = [3, 4]
+pub fn make(n int) int { return n }
+pub fn id[T](x T) T { return x }
+pub struct P { pub mut: x int }
+pub fn P.new(x int) P { return P{x: x} }
+pub fn (p P) twice() int { return p.x * 2 }
+pub __global counter = 10
+pub __global cfg = 10
+@@@ ctl/main.v
+module main
+
+import a.shape
+
+fn main() { mut s := []string{}
+ s << '${shape.size}'
+ s << '${shape.sides[1]}'
+ shape.counter++
+ s << '${shape.counter}'
+ f := shape.P.new
+ s << '${f(3).twice()}'
+ s << '${shape.make(4)}'
+ for x in shape.sides { s << '${x}' }
+ println(s)
+ println(zz()) }
+@@@ ctl/other.v
+module main
+
+struct Info {
+ size int = 77
+ sides []int = [70, 71]
+}
+fn (i Info) make(n int) int { return 1000 + n }
+const shapx = Info{}
+fn zz() int { return shapx.size }
