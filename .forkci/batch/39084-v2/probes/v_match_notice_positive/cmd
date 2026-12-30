@@ -1,0 +1,1 @@
+rm -f err.txt; "$V" $F run . 2> err.txt; echo "rc=$?"; echo "messages: $(grep -aoE '(notice|warning|error): .*' err.txt | sort | uniq -c | sed -E 's/^ +//' | tr '\n' ';')"
