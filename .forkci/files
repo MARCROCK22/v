@@ -1,0 +1,4 @@
+vlib/v/checker/tests/comptime_for_source_without_name_err.vv
+vlib/v/parser/parser.v
+vlib/v/types/checker.v
+vlib/v/types/checker_tail.v
