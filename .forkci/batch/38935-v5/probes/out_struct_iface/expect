@@ -1,0 +1,11 @@
+interp ok
+str ok
+list ok
+list_str ok
+map ok
+box ok
+field ok
+var ok
+var_str ok
+option ok
+main x

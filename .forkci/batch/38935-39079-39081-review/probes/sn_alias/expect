@@ -1,0 +1,4 @@
+other.Item{     n: 3 }
+other.Item{     n: 3 }
+[other.Item{     n: 3 }]
+main(1)

@@ -1,0 +1,16 @@
+Val(number 1)
+number 1
+number 1
+Val(num 2)
+num 2
+num 2
+Val(3)
+3
+other Val(3)
+Val('s')
+s
+other Val('s')
+Outer(Inner(number 4))
+Whole(named)
+[Val(number 6), Val(7)]
+{'k': Val(num 8)}

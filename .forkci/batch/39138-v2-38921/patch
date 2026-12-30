@@ -1,0 +1,384 @@
+diff --git a/vlib/v/gen/c/cleanc.v b/vlib/v/gen/c/cleanc.v
+index 02c48e4a7c..01f69ae0a9 100644
+--- a/vlib/v/gen/c/cleanc.v
++++ b/vlib/v/gen/c/cleanc.v
+@@ -1390,7 +1390,8 @@ mut:
+ 	comptime_for_iteration_depth   int
+ 	cur_return_drops               []types.OwnershipDropEntry
+ 	pending_return_scope_drops     []types.OwnershipDropEntry
+-	expected_expr_type             types.Type = cgen_void_type
++	expected_expr_type             types.Type  = cgen_void_type
++	expected_expr_node             flat.NodeId = flat.empty_node
+ 	expected_enum                  u32
+ 	known_expr_type_id             int        = -1
+ 	known_expr_type                types.Type = cgen_void_type
+@@ -15232,12 +15233,15 @@ fn (mut g FlatGen) gen_expr_with_expected_type_inner(id flat.NodeId, expected_ty
+ 	}
+ 	semantic_expected := unalias_type(expected)
+ 	old_expected := g.expected_expr_type
++	old_expected_node := g.expected_expr_node
+ 	old_expected_enum := g.expected_enum
+ 	defer {
+ 		g.expected_expr_type = old_expected
++		g.expected_expr_node = old_expected_node
+ 		g.expected_enum = old_expected_enum
+ 	}
+ 	g.expected_expr_type = expected
++	g.expected_expr_node = id
+ 	if expected is types.Enum {
+ 		g.expected_enum = expected.name_id
+ 	}
+diff --git a/vlib/v/gen/c/fn.v b/vlib/v/gen/c/fn.v
+index 8dd34187e4..2270bf5ebc 100644
+--- a/vlib/v/gen/c/fn.v
++++ b/vlib/v/gen/c/fn.v
+@@ -2432,6 +2432,16 @@ fn (mut g FlatGen) direct_call_name_for_call_node(id flat.NodeId, node &flat.Nod
+ 			if node.call_type_args().len > 0 {
+ 				return g.direct_call_name(specialized)
+ 			}
++			// The type that the context expects can be the one of an outer expression: in
++			// `println(same(x).str())`, `same(x)` is not a `string`. In `return vec(1.0, 1.0)`
++			// it is the type of the call, and the literals alone do not give it.
++			old_expected := g.expected_expr_type
++			if !g.expr_gives_value_of(g.expected_expr_node, id) {
++				g.expected_expr_type = cgen_void_type
++			}
++			defer {
++				g.expected_expr_type = old_expected
++			}
+ 			call_ret := g.call_default_return_type(id)
+ 			if declared_ret := g.tc.fn_ret_types[specialized] {
+ 				// Transformed explicit generic calls already carry the correct concrete
+@@ -2462,6 +2472,22 @@ fn (mut g FlatGen) direct_call_name_for_call_node(id flat.NodeId, node &flat.Nod
+ 	return g.direct_call_name_for_call(id, name)
+ }
+ 
++// expr_gives_value_of reports whether the value of the expression `outer` is the value of `id`:
++// they are the same node, or `id` is inside `( )` or the last expression of an `unsafe` block.
++fn (g &FlatGen) expr_gives_value_of(outer flat.NodeId, id flat.NodeId) bool {
++	if outer == id {
++		return true
++	}
++	if !g.valid_node_id(outer) {
++		return false
++	}
++	node := unsafe { &g.a.nodes[int(outer)] }
++	if node.kind !in [.paren, .block, .expr_stmt] || node.children_count == 0 {
++		return false
++	}
++	return g.expr_gives_value_of(g.a.child(node, int(node.children_count) - 1), id)
++}
++
+ fn (g &FlatGen) exact_specialized_generic_call_name(name string) ?string {
+ 	if g.skip_generics {
+ 		return none
+diff --git a/vlib/v/gen/c/fn_parallel_notd_v3_no_parallel.v b/vlib/v/gen/c/fn_parallel_notd_v3_no_parallel.v
+index 6bb9f303b5..4f6f1593bd 100644
+--- a/vlib/v/gen/c/fn_parallel_notd_v3_no_parallel.v
++++ b/vlib/v/gen/c/fn_parallel_notd_v3_no_parallel.v
+@@ -4241,6 +4241,7 @@ fn (g &FlatGen) new_parallel_worker_config(worker_id int, result_only bool) &Fla
+ 		lean_parallel_worker_init:          g.lean_parallel_worker_init
+ 		lazy_param_abi_merge:               g.lazy_param_abi_merge
+ 		expected_expr_type:                 g.expected_expr_type
++		expected_expr_node:                 g.expected_expr_node
+ 		expected_enum:                      g.expected_enum
+ 		needed_optional_types:              g.needed_optional_types.clone()
+ 		optional_pointer_struct_tags:       g.optional_pointer_struct_tags.clone()
+diff --git a/vlib/v/tests/autofree_method_of_generic_call_test.v b/vlib/v/tests/autofree_method_of_generic_call_test.v
+new file mode 100644
+index 0000000000..45d37c8c4d
+--- /dev/null
++++ b/vlib/v/tests/autofree_method_of_generic_call_test.v
+@@ -0,0 +1,100 @@
++// vtest vflags: -autofree
++// In a generic function, `text(wrap(x).str())` was an `undefined ident: x` error with -autofree:
++// a parameter or a local `x` is an argument of a generic call, and a method of its result gives the
++// argument of another call.
++// Here `same` has no instance for a string: with one, `same(x).str()` of an int is the bug #38921.
++struct Holder[T] {
++	value T
++}
++
++fn (h Holder[T]) get() T {
++	return h.value
++}
++
++fn (h Holder[T]) text() string {
++	return text(wrap(h.value).str())
++}
++
++fn text(s string) string {
++	return s
++}
++
++fn length(n int) int {
++	return n
++}
++
++fn wrap[T](x T) []T {
++	return [x]
++}
++
++fn same[T](x T) T {
++	return x
++}
++
++fn hold[T](x T) Holder[T] {
++	return Holder[T]{
++		value: x
++	}
++}
++
++fn text_of_array[T](x T) string {
++	return text(wrap(x).str())
++}
++
++fn text_of_value[T](x T) string {
++	return text(same(x).str())
++}
++
++fn text_of_nested_call[T](x T) string {
++	return text(wrap(same(x)).str())
++}
++
++fn text_of_method_result[T](x T) string {
++	return text(hold(x).get().str())
++}
++
++fn text_of_local[T](x T) string {
++	y := x
++	return text(wrap(y).str())
++}
++
++fn text_of_mut_param[T](mut items []T) string {
++	items << items[0]
++	return text(wrap(items).str())
++}
++
++fn length_of_text[T](x T) int {
++	return length(wrap(x).str().len)
++}
++
++fn join_all[T](items []T) string {
++	return text(same(items).map(it.str()).join('-'))
++}
++
++fn text_of_each[T](items []T) string {
++	mut texts := []string{}
++	for item in items {
++		texts << text(wrap(item).str())
++	}
++	return texts.join(' ')
++}
++
++fn test_method_of_a_generic_call_with_a_parameter() {
++	assert text_of_array(1) == '[1]'
++	assert text_of_array('a') == "['a']"
++	assert text_of_value(2) == '2'
++	assert text_of_value(true) == 'true'
++	assert text_of_nested_call(3) == '[3]'
++	assert text_of_method_result(4) == '4'
++	assert hold(5).text() == '[5]'
++	assert length_of_text(12) == 4
++	mut items := [6]
++	assert text_of_mut_param(mut items) == '[[6, 6]]'
++}
++
++fn test_method_of_a_generic_call_with_a_local() {
++	assert text_of_local(1) == '[1]'
++	assert text_of_local('a') == "['a']"
++	assert join_all([1, 2]) == '1-2'
++	assert text_of_each([1, 2]) == '[1] [2]'
++}
+diff --git a/vlib/v/tests/generics/generic_call_as_receiver_in_string_context_test.v b/vlib/v/tests/generics/generic_call_as_receiver_in_string_context_test.v
+new file mode 100644
+index 0000000000..c93f9ab758
+--- /dev/null
++++ b/vlib/v/tests/generics/generic_call_as_receiver_in_string_context_test.v
+@@ -0,0 +1,144 @@
++struct Point {
++	x int
++}
++
++fn (p Point) label() string {
++	return 'x=${p.x}'
++}
++
++fn same[T](x T) T {
++	return x
++}
++
++fn first[T](list []T) T {
++	return list[0]
++}
++
++fn text(s string) string {
++	return s
++}
++
++fn show[T](x T) string {
++	return text(same(x).str())
++}
++
++fn show_explicit[T](x T) string {
++	return text(same[T](x).str())
++}
++
++fn show_interpolated[T](x T) string {
++	return text('${same(x)}')
++}
++
++fn show_nested[T](x T) string {
++	return text(same(first([x])).str())
++}
++
++fn show_label[T](x T) string {
++	return text(same(x).label())
++}
++
++enum Color {
++	red
++	green
++}
++
++interface Named {
++	label() string
++}
++
++fn show_enum[T](x T) string {
++	color := Color.green
++	return text(same(color).str())
++}
++
++fn show_map[T](x T) string {
++	pairs := {
++		'k': 'v'
++	}
++	return text(same(pairs).str())
++}
++
++fn show_interface[T](x T) string {
++	named := Named(Point{4})
++	return text(same(named).label())
++}
++
++fn show_index[T](x T) string {
++	words := ['a', 'b']
++	return text(same(words)[1])
++}
++
++fn show_array_method[T](x T) string {
++	words := ['a', 'b']
++	return text(same(words).first())
++}
++
++fn show_sum[T](x T) string {
++	n := 1
++	return text('.' + same(n).str() + '.')
++}
++
++fn show_format[T](x T) string {
++	number := 1.5
++	return text('${same(number):.2f}')
++}
++
++fn test_the_operand_of_an_outer_string_expression_does_not_get_its_type() {
++	assert same('s') == 's'
++	assert show_enum(1.5) == 'green'
++	assert show_map(1.5) == "{'k': 'v'}"
++	assert show_interface(1.5) == 'x=4'
++	assert show_index(1.5) == 'b'
++	assert show_array_method(1.5) == 'a'
++	assert show_sum(1.5) == '.1.'
++	assert show_format(1.5) == '1.50'
++}
++
++fn test_the_receiver_does_not_get_the_type_that_the_result_has() {
++	// The `string` instances have to exist: they were called for every `T`.
++	assert show('s') == 's'
++	assert show(1.5) == '1.5'
++	assert show(7) == '7'
++	assert show(true) == 'true'
++	assert show_explicit('s') == 's'
++	assert show_explicit(1.5) == '1.5'
++	assert show_interpolated('s') == 's'
++	assert show_interpolated(1.5) == '1.5'
++	assert show_nested('s') == 's'
++	assert show_nested(1.5) == '1.5'
++	assert show_label(Point{3}) == 'x=3'
++}
++
++struct Vec[T] {
++	x T
++	y T
++}
++
++fn vec[T](x T, y T) Vec[T] {
++	return Vec[T]{x, y}
++}
++
++fn returned[T]() Vec[T] {
++	return vec(1.0, 1.0)
++}
++
++fn assigned_in_parentheses[T]() T {
++	mut v := Vec[T]{}
++	v = (vec(1.0, 1.0))
++	return v.x
++}
++
++fn returned_from_unsafe[T]() Vec[T] {
++	return unsafe { vec(1.0, 1.0) }
++}
++
++fn test_literal_arguments_follow_the_type_of_the_result() {
++	// Both instances of `vec` exist, so the literals alone would choose the one for `f64`.
++	assert vec(f64(3), f64(3)).x == 3
++	assert vec(f32(2), f32(2)).x == 2
++	assert returned[f32]().x == 1
++	assert returned[f64]().x == 1
++	assert assigned_in_parentheses[f32]() == 1
++	assert returned_from_unsafe[f32]().x == 1
++}
+diff --git a/vlib/v/types/checker_tail.v b/vlib/v/types/checker_tail.v
+index fafbec7a3b..776b893ad1 100644
+--- a/vlib/v/types/checker_tail.v
++++ b/vlib/v/types/checker_tail.v
+@@ -9679,6 +9679,28 @@ fn (tc &TypeChecker) collection_receiver_method(candidate Type, receiver &Type,
+ 	return none
+ }
+ 
++// check_node_for_type checks `id` to learn its type. The transformer also asks for the types of
++// calls, after the bodies are checked. No function scope is open then, so the parameter `x` of
++// `wrap(x).str()` would be an undefined ident: such a check reports nothing.
++fn (mut tc TypeChecker) check_node_for_type(id flat.NodeId) {
++	bodies_are_checked := tc.trust_checked_expr_types || tc.check_concrete_generic_bodies
++		|| tc.monomorphize_for_diagnostics
++	if !bodies_are_checked || tc.fn_context.node_id >= 0 {
++		tc.check_node(id)
++		return
++	}
++	saved_diagnostic_fast := tc.valid_diagnostic_fast
++	error_count := tc.errors.len
++	notice_count := tc.notices.len
++	pending_count := tc.pending_ierror_errors.len
++	tc.valid_diagnostic_fast = true
++	tc.check_node(id)
++	tc.valid_diagnostic_fast = saved_diagnostic_fast
++	tc.errors.trim(error_count)
++	tc.notices.trim(notice_count)
++	tc.pending_ierror_errors.trim(pending_count)
++}
++
+ @[direct_array_access]
+ fn (mut tc TypeChecker) resolve_call_info_uncached(id flat.NodeId, node flat.Node) ?CallInfo {
+ 	fn_node := tc.first_child_node(&node)?
+@@ -9797,7 +9819,7 @@ fn (mut tc TypeChecker) resolve_call_info_uncached(id flat.NodeId, node flat.Nod
+ 				false
+ 			}
+ 			if !checked {
+-				tc.check_node(base_id)
++				tc.check_node_for_type(base_id)
+ 				tc.receiver_checked_by_resolve[int(base_id)] = true
+ 			}
+ 		}

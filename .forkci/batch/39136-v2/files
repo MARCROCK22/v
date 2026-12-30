@@ -1,0 +1,4 @@
+vlib/v/tests/same_name_types_str_methods/same_name_types_str_methods_test.v
+vlib/v/tests/same_name_types_str_methods/withstr/withstr.v
+vlib/v/transform/fn.v
+vlib/v/transform/transform.v
