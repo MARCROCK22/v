@@ -1,0 +1,10 @@
+vlib/v/tests/generics/generic_struct_named_like_module_type/alias_test.v
+vlib/v/tests/generics/generic_struct_named_like_module_type/aliasing/aliasing.v
+vlib/v/tests/generics/generic_struct_named_like_module_type/main_struct_test.v
+vlib/v/tests/generics/generic_struct_named_like_module_type/owning/owning.v
+vlib/v/tests/generics/generic_struct_named_like_module_type/struct_of_main_test.v
+vlib/v/tests/generics/generic_struct_named_like_module_type/sum_type_test.v
+vlib/v/tests/generics/generic_struct_named_like_module_type/summing/summing.v
+vlib/v/tests/generics/generic_struct_named_like_module_type/v.mod
+vlib/v/transform/monomorphize.v
+vlib/v/transform/sum.v

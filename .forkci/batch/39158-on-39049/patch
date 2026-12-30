@@ -1,0 +1,1173 @@
+diff --git a/vlib/v/gen/c/struct.v b/vlib/v/gen/c/struct.v
+index 8fb5e8d193c2ccea40dd536fe0f4f21734e08add..4bb4bce947be34ece187f75761e66fe6d90d12e7 100644
+--- a/vlib/v/gen/c/struct.v
++++ b/vlib/v/gen/c/struct.v
+@@ -5238,9 +5238,6 @@ fn (mut g FlatGen) struct_init_c_type_name_uncached(type_name_id u32) string {
+ 				g.cname(info.full_name_text())
+ 			}
+ 		}
+-		if typ is types.Struct && !flat.source_type_query(typ.source_type_id()).has(.c_prefix) {
+-			return g.cname(typ.name())
+-		}
+ 		return g.tc.c_type(typ)
+ 	}
+ 	if ct := g.flattened_generic_struct_init_ct_from_context(init_type_name_source_id) {
+@@ -5374,6 +5371,16 @@ fn (g &FlatGen) struct_init_import_alias_type_name_uncached(type_name_id u32) u3
+ 			}
+ 		}
+ 		if resolved.len == 0 {
++			// The struct that the module itself declares comes before an import of another file.
++			own := if g.tc.cur_module in ['', 'main', 'builtin'] {
++				type_name_id
++			} else {
++				flat.source_type_composition_two(.qualified, flat.source_type_id(g.tc.cur_module),
++					type_name_id)
++			}
++			if own in g.tc.structs {
++				return own
++			}
+ 			// Specialized function bodies can be emitted after the top-level file
+ 			// cursor has moved. Recover a selective type import only when its short
+ 			// name has one unambiguous target across the checked files.
+diff --git a/vlib/v/tests/comptime/comptime_field_overloaded_eq_test.v b/vlib/v/tests/comptime/comptime_field_overloaded_eq_test.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..c4b2ce0a8debfd2758329919ffb9560e0be24e7c
+--- /dev/null
++++ b/vlib/v/tests/comptime/comptime_field_overloaded_eq_test.v
+@@ -0,0 +1,100 @@
++// Nothing in this file but the comparisons in the `$for` loops uses the `==` of these types.
++// Another use of one would hide the bug: a loop that ignores an operator nobody marked as used.
++struct Same {
++	n int
++}
++
++fn (a Same) == (b Same) bool {
++	return a.n % 10 == b.n % 10
++}
++
++struct Different {
++	n int
++}
++
++fn (a Different) == (b Different) bool {
++	return a.n % 10 == b.n % 10
++}
++
++struct Item {
++	n int
++}
++
++fn (a Item) == (b Item) bool {
++	return a.n % 10 == b.n % 10
++}
++
++struct Inner {
++	n int
++}
++
++fn (a Inner) == (b Inner) bool {
++	return a.n % 10 == b.n % 10
++}
++
++struct Outer {
++	inner Inner
++}
++
++type Celsius = f64
++
++fn (a Celsius) == (b Celsius) bool {
++	return int(a) == int(b)
++}
++
++struct EqFields {
++	same Same
++}
++
++struct NeFields {
++	different Different
++}
++
++struct ArrayFields {
++	items []Item
++}
++
++struct NestedFields {
++	outer Outer
++}
++
++struct AliasFields {
++	degrees Celsius
++}
++
++fn test_equality_of_reflected_fields_calls_the_declared_operator() {
++	mut results := []bool{}
++	$for field in EqFields.fields {
++		x, y, z := EqFields{Same{2}}, EqFields{Same{12}}, EqFields{Same{3}}
++		results << (x.$(field.name) == y.$(field.name))
++		results << (x.$(field.name) == z.$(field.name))
++	}
++	assert results == [true, false]
++}
++
++fn test_inequality_of_reflected_fields_calls_the_declared_operator() {
++	mut results := []bool{}
++	$for field in NeFields.fields {
++		x, y, z := NeFields{Different{2}}, NeFields{Different{12}}, NeFields{Different{3}}
++		results << (x.$(field.name) != y.$(field.name))
++		results << (x.$(field.name) != z.$(field.name))
++	}
++	assert results == [false, true]
++}
++
++fn test_equality_of_reflected_fields_that_contain_a_type_with_an_operator() {
++	mut results := []bool{}
++	$for field in ArrayFields.fields {
++		x, y := ArrayFields{[Item{2}]}, ArrayFields{[Item{12}]}
++		results << (x.$(field.name) == y.$(field.name))
++	}
++	$for field in NestedFields.fields {
++		x, y := NestedFields{Outer{Inner{2}}}, NestedFields{Outer{Inner{12}}}
++		results << (x.$(field.name) == y.$(field.name))
++	}
++	$for field in AliasFields.fields {
++		x, y := AliasFields{2.25}, AliasFields{2.75}
++		results << (x.$(field.name) == y.$(field.name))
++	}
++	assert results == [true, true, true]
++}
+diff --git a/vlib/v/tests/generics/generic_struct_named_like_module_type/alias_test.v b/vlib/v/tests/generics/generic_struct_named_like_module_type/alias_test.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..45fe21f56e83cc08ccd843ed0b966ab53a9e774b
+--- /dev/null
++++ b/vlib/v/tests/generics/generic_struct_named_like_module_type/alias_test.v
+@@ -0,0 +1,9 @@
++import aliasing
++import owning
++
++fn test_own_struct_comes_before_the_alias_of_another_module() {
++	assert owning.empty() == 9
++	assert owning.filled() == 'own'
++	assert owning.list() == 11
++	assert aliasing.box().x == 3
++}
+diff --git a/vlib/v/tests/generics/generic_struct_named_like_module_type/aliasing/aliasing.v b/vlib/v/tests/generics/generic_struct_named_like_module_type/aliasing/aliasing.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..54e19e01b5ba0e220499a725bc2e6d9b559288a7
+--- /dev/null
++++ b/vlib/v/tests/generics/generic_struct_named_like_module_type/aliasing/aliasing.v
+@@ -0,0 +1,14 @@
++module aliasing
++
++pub struct Plain[T] {
++pub:
++	x T
++}
++
++pub type Box[T] = Plain[T]
++
++pub fn box() Box[int] {
++	return Plain[int]{
++		x: 3
++	}
++}
+diff --git a/vlib/v/tests/generics/generic_struct_named_like_module_type/main_struct_test.v b/vlib/v/tests/generics/generic_struct_named_like_module_type/main_struct_test.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..d3f11361b24ebeed953b98754134b2a6ec3a6b5d
+--- /dev/null
++++ b/vlib/v/tests/generics/generic_struct_named_like_module_type/main_struct_test.v
+@@ -0,0 +1,15 @@
++import owning
++
++struct Box[T] {
++	other T
++}
++
++fn test_own_struct_comes_before_the_struct_of_main() {
++	assert owning.empty() == 9
++	assert owning.filled() == 'own'
++	assert owning.list() == 11
++	box := Box[int]{
++		other: 4
++	}
++	assert box.other == 4
++}
+diff --git a/vlib/v/tests/generics/generic_struct_named_like_module_type/owning/owning.v b/vlib/v/tests/generics/generic_struct_named_like_module_type/owning/owning.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..c6b43918b62c906ce3853deff5dd60e470d31522
+--- /dev/null
++++ b/vlib/v/tests/generics/generic_struct_named_like_module_type/owning/owning.v
+@@ -0,0 +1,24 @@
++module owning
++
++pub struct Box[T] {
++pub:
++	size  int = 9
++	value T
++}
++
++// Nothing outside of this module names the types that these functions use.
++pub fn empty() int {
++	return Box[int]{}.size
++}
++
++pub fn filled() string {
++	box := Box[string]{
++		value: 'own'
++	}
++	return box.value
++}
++
++pub fn list() int {
++	boxes := []Box[f64]{len: 2}
++	return boxes[0].size + boxes.len
++}
+diff --git a/vlib/v/tests/generics/generic_struct_named_like_module_type/struct_of_main_test.v b/vlib/v/tests/generics/generic_struct_named_like_module_type/struct_of_main_test.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..46a5a21b1aca5c6bcb62bc73e76fcddf2399e202
+--- /dev/null
++++ b/vlib/v/tests/generics/generic_struct_named_like_module_type/struct_of_main_test.v
+@@ -0,0 +1,19 @@
++import aliasing
++import summing
++
++struct Box[T] {
++	size  int = 7
++	value T
++}
++
++fn test_struct_of_main_comes_before_the_types_of_modules() {
++	empty := Box[int]{}
++	assert empty.size == 7
++	filled := Box[string]{
++		value: 'own'
++	}
++	assert filled.value == 'own'
++	assert aliasing.box().x == 3
++	box := summing.box()
++	assert box is string
++}
+diff --git a/vlib/v/tests/generics/generic_struct_named_like_module_type/sum_type_test.v b/vlib/v/tests/generics/generic_struct_named_like_module_type/sum_type_test.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..e4e6e69bde673c4c00701771928d8ba959cf4713
+--- /dev/null
++++ b/vlib/v/tests/generics/generic_struct_named_like_module_type/sum_type_test.v
+@@ -0,0 +1,10 @@
++import owning
++import summing
++
++fn test_own_struct_comes_before_the_sum_type_of_another_module() {
++	assert owning.empty() == 9
++	assert owning.filled() == 'own'
++	assert owning.list() == 11
++	box := summing.box()
++	assert box is string
++}
+diff --git a/vlib/v/tests/generics/generic_struct_named_like_module_type/summing/summing.v b/vlib/v/tests/generics/generic_struct_named_like_module_type/summing/summing.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..6f722a8ce4f2821d3334ebac8dd406ec3e3fb2f8
+--- /dev/null
++++ b/vlib/v/tests/generics/generic_struct_named_like_module_type/summing/summing.v
+@@ -0,0 +1,12 @@
++module summing
++
++pub struct Plain[T] {
++pub:
++	x T
++}
++
++pub type Box[T] = Plain[T] | string
++
++pub fn box() Box[int] {
++	return 'text'
++}
+diff --git a/vlib/v/tests/generics/generic_struct_named_like_module_type/v.mod b/vlib/v/tests/generics/generic_struct_named_like_module_type/v.mod
+new file mode 100644
+index 0000000000000000000000000000000000000000..016284eefc34097d700e524bf20a44183bdb0403
+--- /dev/null
++++ b/vlib/v/tests/generics/generic_struct_named_like_module_type/v.mod
+@@ -0,0 +1,3 @@
++Module {
++	name: 'generic_struct_named_like_module_type'
++}
+diff --git a/vlib/v/tests/generics/generic_struct_of_main_and_module/literal_test.v b/vlib/v/tests/generics/generic_struct_of_main_and_module/literal_test.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..780e234a7fe21468184bb008c239a24de29f3748
+--- /dev/null
++++ b/vlib/v/tests/generics/generic_struct_of_main_and_module/literal_test.v
+@@ -0,0 +1,15 @@
++import value
++
++struct Box[T] {
++	own T
++}
++
++fn test_literals_without_an_expected_type() {
++	size := value.Box[int]{}.size
++	assert size == 9
++	own := Box[int]{
++		own: 1
++	}.own
++	assert own == 1
++	assert '${Box[int]{ own: 2 }.own}' == '2'
++}
+diff --git a/vlib/v/tests/generics/generic_struct_of_main_and_module/literal_with_import_test.v b/vlib/v/tests/generics/generic_struct_of_main_and_module/literal_with_import_test.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..f0b3aafd1ee370b5ff9c0aaeff0b751d629f36eb
+--- /dev/null
++++ b/vlib/v/tests/generics/generic_struct_of_main_and_module/literal_with_import_test.v
+@@ -0,0 +1,15 @@
++import maker
++
++struct Box[T] {
++	own T
++}
++
++// `maker` imports the name `Box` from `value`. This file does not.
++fn test_literal_is_not_the_type_that_another_file_imports() {
++	own := Box[int]{
++		own: 1
++	}.own
++	assert own == 1
++	assert maker.box().value == 5
++	assert maker.box().size == 9
++}
+diff --git a/vlib/v/tests/generics/generic_struct_of_main_and_module/maker/maker.v b/vlib/v/tests/generics/generic_struct_of_main_and_module/maker/maker.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..9c69f2327c42b422dacc351bce5f3f77b2d92d7a
+--- /dev/null
++++ b/vlib/v/tests/generics/generic_struct_of_main_and_module/maker/maker.v
+@@ -0,0 +1,9 @@
++module maker
++
++import value { Box }
++
++pub fn box() Box[int] {
++	return Box[int]{
++		value: 5
++	}
++}
+diff --git a/vlib/v/tests/generics/generic_struct_of_main_and_module/v.mod b/vlib/v/tests/generics/generic_struct_of_main_and_module/v.mod
+new file mode 100644
+index 0000000000000000000000000000000000000000..d8efdeb6b63954d0ec01d79f991b8966231c1286
+--- /dev/null
++++ b/vlib/v/tests/generics/generic_struct_of_main_and_module/v.mod
+@@ -0,0 +1,3 @@
++Module {
++	name: 'generic_struct_of_main_and_module'
++}
+diff --git a/vlib/v/tests/generics/generic_struct_of_main_and_module/value/value.v b/vlib/v/tests/generics/generic_struct_of_main_and_module/value/value.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..be02aae34175868d07638bcbe29f0dc5b17fdf4c
+--- /dev/null
++++ b/vlib/v/tests/generics/generic_struct_of_main_and_module/value/value.v
+@@ -0,0 +1,7 @@
++module value
++
++pub struct Box[T] {
++pub:
++	size  int = 9
++	value T
++}
+diff --git a/vlib/v/tests/operator_of_same_named_module_struct/operator_of_same_named_module_struct_test.v b/vlib/v/tests/operator_of_same_named_module_struct/operator_of_same_named_module_struct_test.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..8277ae18d670e5a88447b44cba738f4bb72b6b26
+--- /dev/null
++++ b/vlib/v/tests/operator_of_same_named_module_struct/operator_of_same_named_module_struct_test.v
+@@ -0,0 +1,21 @@
++module main
++
++import points
++
++// This `Point` declares no `==`. The one of `points.Point` is not for it.
++struct Point {
++	x int
++	y int
++}
++
++fn test_a_module_compares_a_struct_of_the_program_by_its_fields() {
++	assert points.same(Point{1, 2}, Point{1, 2})
++	assert !points.same(Point{1, 2}, Point{1, 3})
++	assert points.differ(Point{1, 2}, Point{1, 3})
++}
++
++fn test_a_module_compares_its_own_struct_with_its_operator() {
++	assert points.same(points.Point{1, 2}, points.Point{1, 3})
++	assert !points.differ(points.Point{1, 2}, points.Point{1, 3})
++	assert points.Point{1, 2} == points.Point{1, 3}
++}
+diff --git a/vlib/v/tests/operator_of_same_named_module_struct/operator_of_same_named_module_type_test.v b/vlib/v/tests/operator_of_same_named_module_struct/operator_of_same_named_module_type_test.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..63217253fbc20a8d57f4e82b8e6a6ffdb6302ce9
+--- /dev/null
++++ b/vlib/v/tests/operator_of_same_named_module_struct/operator_of_same_named_module_type_test.v
+@@ -0,0 +1,73 @@
++module main
++
++import units
++
++// These types declare no operators. The ones of the types of `units` with the same names are
++// not for them.
++type Degree = f64
++
++type Name = string
++
++struct Pos {
++	x int
++	y int
++}
++
++type Place = Pos
++
++struct Item {
++	n int
++}
++
++type Value = Item | string
++
++struct Cell {
++	value Value
++}
++
++struct Box[T] {
++	key  T
++	size int
++}
++
++fn test_a_module_compares_an_alias_of_the_program_by_its_value() {
++	assert units.same(Degree(1.25), Degree(1.25))
++	assert !units.same(Degree(1.25), Degree(1.75))
++	assert units.differ(Degree(1.25), Degree(1.75))
++	assert f64(units.smallest([Degree(3), Degree(2), Degree(4)])) == 2
++	assert f64(units.total([Degree(1), Degree(2)])) == 3
++}
++
++fn test_a_module_uses_the_type_behind_an_alias_of_the_program() {
++	assert units.same(Name('ab'), Name('ab'))
++	assert !units.same(Name('ab'), Name('ac'))
++	assert units.differ(Name('ab'), Name('ac'))
++	assert units.less(Name('ab'), Name('ac'))
++	assert !units.less(Name('ac'), Name('ab'))
++	assert string(units.add(Name('a'), Name('b'))) == 'ab'
++	assert units.same(Place(Pos{1, 2}), Place(Pos{1, 2}))
++	assert !units.same(Place(Pos{1, 2}), Place(Pos{1, 3}))
++	assert units.differ(Place(Pos{1, 2}), Place(Pos{1, 3}))
++}
++
++fn test_a_module_compares_a_sum_type_of_the_program_by_its_value() {
++	assert units.same(Value(Item{1}), Value(Item{1}))
++	assert !units.same(Value(Item{1}), Value(Item{2}))
++	assert units.differ(Value('a'), Value('b'))
++	assert units.same([Value('a')], [Value('a')])
++	assert !units.same([Value('a')], [Value('b')])
++	assert units.same(Cell{'a'}, Cell{'a'})
++	assert !units.same(Cell{'a'}, Cell{'b'})
++}
++
++fn test_a_module_compares_a_generic_struct_of_the_program_by_its_fields() {
++	assert units.same(Box[int]{1, 1}, Box[int]{1, 1})
++	assert !units.same(Box[int]{1, 1}, Box[int]{1, 2})
++}
++
++fn test_a_module_uses_the_operators_of_its_own_types() {
++	assert units.same(units.Degree(1.25), units.Degree(1.75))
++	assert units.same(units.Value(units.Thing{1}), units.Value(units.Thing{2}))
++	assert !units.same(units.Value(units.Thing{1}), units.Value('a'))
++	assert units.same(units.Box[int]{1, 1}, units.Box[int]{1, 2})
++}
+diff --git a/vlib/v/tests/operator_of_same_named_module_struct/points/points.v b/vlib/v/tests/operator_of_same_named_module_struct/points/points.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..75a18b16d296bbb2848d28342436e0cedeba7639
+--- /dev/null
++++ b/vlib/v/tests/operator_of_same_named_module_struct/points/points.v
+@@ -0,0 +1,19 @@
++module points
++
++pub struct Point {
++pub:
++	x int
++	y int
++}
++
++pub fn (a Point) == (b Point) bool {
++	return a.x == b.x
++}
++
++pub fn same[T](a T, b T) bool {
++	return a == b
++}
++
++pub fn differ[T](a T, b T) bool {
++	return a != b
++}
+diff --git a/vlib/v/tests/operator_of_same_named_module_struct/units/units.v b/vlib/v/tests/operator_of_same_named_module_struct/units/units.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..6f855aa9120114beb8d1b6f46963933df56c9373
+--- /dev/null
++++ b/vlib/v/tests/operator_of_same_named_module_struct/units/units.v
+@@ -0,0 +1,90 @@
++module units
++
++pub type Degree = f64
++
++pub fn (a Degree) == (b Degree) bool {
++	return int(a) == int(b)
++}
++
++pub fn (a Degree) < (b Degree) bool {
++	return int(a) > int(b)
++}
++
++pub fn (a Degree) + (b Degree) Degree {
++	return Degree(f64(a) + f64(b) + 100)
++}
++
++pub type Name = f64
++
++pub fn (a Name) == (b Name) bool {
++	return int(a) == int(b)
++}
++
++pub fn (a Name) < (b Name) bool {
++	return int(a) > int(b)
++}
++
++pub fn (a Name) + (b Name) Name {
++	return Name(f64(a) + f64(b) + 100)
++}
++
++pub type Place = f64
++
++pub fn (a Place) == (b Place) bool {
++	return int(a) == int(b)
++}
++
++pub struct Thing {
++pub:
++	n int
++}
++
++pub type Value = Thing | string
++
++pub fn (a Value) == (b Value) bool {
++	return (a is string) == (b is string)
++}
++
++pub struct Box[T] {
++pub:
++	key  T
++	size int
++}
++
++pub fn (a Box[T]) == (b Box[T]) bool {
++	return a.key == b.key
++}
++
++pub fn same[T](a T, b T) bool {
++	return a == b
++}
++
++pub fn differ[T](a T, b T) bool {
++	return a != b
++}
++
++pub fn less[T](a T, b T) bool {
++	return a < b
++}
++
++pub fn add[T](a T, b T) T {
++	return a + b
++}
++
++pub fn smallest[T](list []T) T {
++	mut found := list[0]
++	for item in list {
++		if item < found {
++			found = item
++		}
++	}
++	return found
++}
++
++pub fn total[T](list []T) T {
++	mut sum := list[0]
++	for item in list[1..] {
++		sum += item
++	}
++	return sum
++}
+diff --git a/vlib/v/tests/operator_of_same_named_module_struct/v.mod b/vlib/v/tests/operator_of_same_named_module_struct/v.mod
+new file mode 100644
+index 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
+diff --git a/vlib/v/transform/array.v b/vlib/v/transform/array.v
+index 09fb0c49b5794e9bcf5113d14a4508130a3b5ad1..34bafb6bce8ab9a4faefa20866b1a0e3e192f7fe 100644
+--- a/vlib/v/transform/array.v
++++ b/vlib/v/transform/array.v
+@@ -7077,7 +7077,7 @@ fn (t &Transformer) array_sort_alias_less(elem_type_id u32, raw_elem_type_id u32
+ 		|| !t.is_type_alias_name(t.trim_pointer_type(raw_elem_type_id)) {
+ 		return none
+ 	}
+-	return t.struct_operator_call_info_any(t.trim_pointer_type(raw_elem_type_id), .lt)
++	return t.struct_operator_call_info(t.trim_pointer_type(raw_elem_type_id), .lt)
+ }
+ 
+ // struct_operator_call calls the operator `info` on `lhs` and `rhs`.
+@@ -7115,7 +7115,7 @@ fn (mut t Transformer) array_sort_simple_operator_expr(node Node, cur NodeId, pr
+ 	} else if raw_elem_type_id != 0 && raw_elem_type_id != elem_type_id
+ 		&& t.is_type_alias_name(t.trim_pointer_type(raw_elem_type_id)) {
+ 		// The elements are an alias, lowered as its base type: `UUID` as `[16]u8`.
+-		t.struct_operator_call_info_any(t.trim_pointer_type(raw_elem_type_id), node.op) or {
++		t.struct_operator_call_info(t.trim_pointer_type(raw_elem_type_id), node.op) or {
+ 			return none
+ 		}
+ 	} else {
+diff --git a/vlib/v/transform/autofree_temporary_projection.v b/vlib/v/transform/autofree_temporary_projection.v
+index 34b39bf51a09a24e85a5e56ae8054d8178484220..6274b49f487c2ecf01c09fcbe4313205e8a887ee 100644
+--- a/vlib/v/transform/autofree_temporary_projection.v
++++ b/vlib/v/transform/autofree_temporary_projection.v
+@@ -200,7 +200,7 @@ fn (mut t Transformer) lower_autofree_struct_operator(id NodeId, node Node) ?Nod
+ 	free_left := t.autofree_struct_operand_is_fresh(left)
+ 	free_right := t.autofree_struct_operand_is_fresh(right)
+ 	if !free_left && !free_right { return none }
+-	info := t.struct_operator_call_info_for_operand(typ.source_type_id(), node.op, false) or { return none }
++	info := t.struct_operator_call_info(typ.source_type_id(), node.op) or { return none }
+ 	params := t.tc.fn_param_types[info.name] or { return none }
+ 	if params.len != 2 { return none }
+ 	for i, param in params {
+diff --git a/vlib/v/transform/expr.v b/vlib/v/transform/expr.v
+index b9f412a8457b4dca912e5fd3793c5d3eac4fb07b..abdb83f54e7ffd8a7017ee6e37b7d988f0e6947d 100644
+--- a/vlib/v/transform/expr.v
++++ b/vlib/v/transform/expr.v
+@@ -8,6 +8,75 @@ const expr_array_type_id = source_type_id('array')
+ const expr_map_type_id = source_type_id('map')
+ const expr_string_pointer_type_id = source_type_id('&string')
+ 
++// transform_infix_program_alias_ops lowers an operator in a generic function of a module when
++// its operands have an alias of the program with the name of a type of the module. Such an
++// alias is spelled `main.Alias`, which the other handlers do not resolve: they get the operands
++// with the type behind the alias, unless the alias declares the operator.
++fn (mut t Transformer) transform_infix_program_alias_ops(node Node) ?NodeId {
++	if t.active_specialization_main_types.len == 0 || t.validating_generic_spec { return none }
++	if node.children_count < 2 || struct_operator_symbol(node.op) == none { return none }
++	lhs_id := t.a.children[node.children_start]
++	rhs_id := t.a.children[node.children_start + 1]
++	lhs_type := t.program_alias_operand_type(lhs_id)
++	rhs_type := t.program_alias_operand_type(rhs_id)
++	if lhs_type == 0 && rhs_type == 0 { return none }
++	if _ := t.operator_alias_type_for_operand(lhs_id, node.op) { return none }
++	new_lhs := if lhs_type != 0 {
++		t.program_alias_operand(lhs_id, lhs_type)
++	} else if t.operand_needs_ordering_snapshot(lhs_id) {
++		t.snapshot_expr_for_reuse(lhs_id)
++	} else {
++		lhs_id
++	}
++	new_rhs := if rhs_type != 0 { t.program_alias_operand(rhs_id, rhs_type) } else { rhs_id }
++	start := t.a.children.len
++	t.a.children << new_lhs
++	t.a.children << new_rhs
++	new_id := t.rebuild_expr(node, .infix, node.typ, start, 2)
++	return t.transform_infix_expr(new_id, t.a.nodes[new_id])
++}
++
++// program_alias_operand_type returns the type behind the alias `main.Alias` of an operand, or 0
++// for other operands and for types that C compares and calculates directly.
++fn (t &Transformer) program_alias_operand_type(id NodeId) u32 {
++	mut typ := t.node_type(id)
++	if t.is_mut_value_param(id) && is_pointer_type(typ) { typ = raw_base(typ) }
++	target := t.program_alias_target(typ)
++	if target == 0 || !(t.is_fixed_array_type(target) || t.type_needs_semantic_eq(target)) {
++		return 0
++	}
++	return target
++}
++
++fn (mut t Transformer) program_alias_operand(id NodeId, typ u32) NodeId {
++	// A block operand (`unsafe { ... }`) would take the temporary of the other operand along.
++	outer_pending := t.take_pending()
++	mut value := t.transform_expr(id)
++	operand_pending := t.take_pending()
++	t.pending_stmts << outer_pending
++	t.pending_stmts << operand_pending
++	if t.is_mut_value_param(id) { value = t.make_deref(value, typ) }
++	name := t.new_temp('alias_value')
++	t.pending_stmts << t.make_decl_assign_typed(name, value, typ)
++	return t.make_ident(name)
++}
++
++fn (t &Transformer) is_mut_value_param(id NodeId) bool {
++	node := t.node_value(id)
++	return node.kind == .ident && t.mut_param_values[node.value]
++}
++
++// program_alias_target returns the type behind `main.Alias`, or 0 for other types. The aliases
++// of the program are registered without `main.`.
++fn (t &Transformer) program_alias_target(type_id u32) u32 {
++	if !flat.source_type_query(type_id).has(.main_prefix) { return 0 }
++	if isnil(t.tc) || t.ident_is_import_alias('main') { return 0 }
++	target := t.tc.type_aliases.type_id(source_type_syntax(type_id).main_base()) or { return 0 }
++	locked := t.lock_colliding_main_generic_type_text(target, t.cur_module)
++	next := t.program_alias_target(locked)
++	return if next != 0 { next } else { t.normalize_type_alias(locked) }
++}
++
+ // transform_infix_string_ops transforms transform infix string ops data for transform.
+ fn (mut t Transformer) transform_infix_string_ops(_id NodeId, node Node) ?NodeId {
+ 	if node.children_count < 2 { return none }
+@@ -898,7 +967,7 @@ fn (mut t Transformer) transform_infix_struct_ops_with_order(_id NodeId, node No
+ 		if checker_struct_type == 0 && checker_lhs_type != lhs_type { return none }
+ 	}
+ 	if !generic_ne_uses_structural_eq {
+-		if call_info := t.struct_operator_call_info_for_operand(struct_type, node.op, is_alias_operator) {
++		if call_info := t.struct_operator_call_info(struct_type, node.op) {
+ 			if t.is_disabled_fn_name(call_info.name) {
+ 				ret_type_id := t.struct_operator_return_type(call_info.name)
+ 
+@@ -1037,12 +1106,10 @@ fn (mut t Transformer) transform_pointer_value_struct_eq(node Node, lhs_id NodeI
+ 			// A user-defined equality operator takes precedence over the identity
+ 			// semantics requested by reference parameters or explicit addresses.
+ 			mut operator_type := lhs_struct
+-			mut is_alias_operator := false
+ 			if alias_type := t.operator_alias_type_for_operand(lhs_id, node.op) {
+ 				operator_type = alias_type
+-				is_alias_operator = true
+ 			}
+-			if call_info := t.struct_operator_call_info_for_operand(operator_type, node.op, is_alias_operator) {
++			if call_info := t.struct_operator_call_info(operator_type, node.op) {
+ 				if t.is_disabled_fn_name(call_info.name) {
+ 					return t.make_bool_literal(node.op == .ne)
+ 				}
+@@ -1504,7 +1571,7 @@ fn (t &Transformer) operator_alias_type_for_operand(id NodeId, op Op) ?u32 {
+ 			clean_id := t.trim_pointer_type(elem)
+ 			for candidate in [clean_id, t.normalize_type_alias(clean_id)]! {
+ 				if candidate != 0 && t.is_type_alias_name(candidate) {
+-					if _ := t.struct_operator_call_info_any(candidate, op) { return candidate }
++					if _ := t.struct_operator_call_info(candidate, op) { return candidate }
+ 				}
+ 			}
+ 			return none
+@@ -1532,7 +1599,7 @@ fn (t &Transformer) operator_alias_type_for_operand(id NodeId, op Op) ?u32 {
+ 		clean_type := t.trim_pointer_type(candidates[i])
+ 
+ 		if clean_type == 0 || !t.is_type_alias_name(clean_type) { continue }
+-		if _ := t.struct_operator_call_info_any(clean_type, op) { return clean_type }
++		if _ := t.struct_operator_call_info(clean_type, op) { return clean_type }
+ 	}
+ 	return none
+ }
+@@ -1593,59 +1660,6 @@ fn (t &Transformer) struct_operator_call_info(struct_type_id u32, op Op) ?Struct
+ 	return none
+ }
+ 
+-fn (t &Transformer) struct_operator_call_info_any(struct_type_id u32, op Op) ?StructOperatorCallInfo {
+-	if op_name := struct_operator_symbol(op) {
+-		if method_name := t.struct_operator_fn_name_any(struct_type_id, op_name) {
+-			return StructOperatorCallInfo{
+-				name: method_name
+-			}
+-		}
+-	}
+-	match op {
+-		.gt {
+-			if method_name := t.struct_operator_fn_name_any(struct_type_id, '<') {
+-				return StructOperatorCallInfo{
+-					name:    method_name
+-					reverse: true
+-				}
+-			}
+-		}
+-		.ge {
+-			if method_name := t.struct_operator_fn_name_any(struct_type_id, '<') {
+-				return StructOperatorCallInfo{
+-					name:   method_name
+-					negate: true
+-				}
+-			}
+-		}
+-		.le {
+-			if method_name := t.struct_operator_fn_name_any(struct_type_id, '<') {
+-				return StructOperatorCallInfo{
+-					name:    method_name
+-					reverse: true
+-					negate:  true
+-				}
+-			}
+-		}
+-		.ne {
+-			if method_name := t.struct_operator_fn_name_any(struct_type_id, '==') {
+-				return StructOperatorCallInfo{
+-					name:   method_name
+-					negate: true
+-				}
+-			}
+-		}
+-		else {}
+-	}
+-
+-	return none
+-}
+-
+-fn (t &Transformer) struct_operator_call_info_for_operand(struct_type_id u32, op Op, is_alias_operator bool) ?StructOperatorCallInfo {
+-	if is_alias_operator { return t.struct_operator_call_info_any(struct_type_id, op) }
+-	return t.struct_operator_call_info(struct_type_id, op)
+-}
+-
+ // struct_operator_symbol supports struct operator symbol handling for transform.
+ fn struct_operator_symbol(op Op) ?string {
+ 	match op {
+@@ -1693,28 +1707,40 @@ fn struct_operator_symbol(op Op) ?string {
+ 
+ // struct_operator_fn_name supports struct operator fn name handling for Transformer.
+ fn (t &Transformer) struct_operator_fn_name(struct_type_id u32, op_name string) ?string {
+-	require_used := op_name in ['==', '!=']
+-	return t.struct_operator_fn_name_with_usage(struct_type_id, op_name, require_used)
+-}
+-
+-fn (t &Transformer) struct_operator_fn_name_any(struct_type_id u32, op_name string) ?string {
+-	return t.struct_operator_fn_name_with_usage(struct_type_id, op_name, false)
+-}
+-
+-fn (t &Transformer) struct_operator_fn_name_with_usage(struct_type_id u32, op_name string, require_used bool) ?string {
+ 	if !isnil(t.tc) {
+ 		if info := t.tc.c_struct_operator_call_info(t.tc.parse_type(struct_type_id), op_name, t.cur_file, t.cur_module) {
+-			if t.is_known_operator_fn_name(info.name, require_used) { return info.name }
++			if t.is_known_fn_name(info.name) { return info.name }
+ 		}
+ 	}
+ 	for receiver in t.operator_receiver_candidates(struct_type_id) {
++		// In a generic function of a module, a bare name can be a type of the program. The
++		// operator of a type of the module that has the same name is not for it.
++		if receiver != struct_type_id && t.bare_name_is_type_of_main(struct_type_id)
++			&& !t.type_is_alias_of(struct_type_id, receiver) {
++			break
++		}
+ 		method_name := '${flat.source_type_name(receiver)}.${op_name}'
+-		if t.is_known_operator_fn_name(method_name, require_used) { return method_name }
++		if t.is_known_fn_name(method_name) { return method_name }
+ 		if name := t.generic_struct_operator_fn_name(receiver, op_name) { return name }
+ 	}
+ 	return none
+ }
+ 
++fn (t &Transformer) bare_name_is_type_of_main(type_id u32) bool {
++	syntax := source_type_syntax(type_id)
++	name_id := if syntax.generic_app_valid() { syntax.generic_app_base() } else { type_id }
++	if is_dotted_type(name_id) { return false }
++	if t.active_specialization_main_types[name_id] { return true }
++	info := t.structs[name_id] or { return false }
++	return info.module in ['', 'main'] && !t.is_type_alias_name(name_id)
++}
++
++fn (t &Transformer) type_is_alias_of(type_id u32, target_id u32) bool {
++	if isnil(t.tc) { return false }
++	target := t.tc.type_aliases.type_id(type_id) or { return false }
++	return target == target_id
++}
++
+ fn (t &Transformer) operator_receiver_candidates(struct_type_id u32) []u32 {
+ 	mut candidates := []u32{cap: 2}
+ 	if struct_type_id == 0 { return candidates }
+@@ -1802,11 +1828,6 @@ fn (t &Transformer) generic_struct_params_for_base_id(base u32) ?[]string {
+ 	return none
+ }
+ 
+-fn (t &Transformer) is_known_operator_fn_name(name string, require_used bool) bool {
+-	if !t.is_known_fn_name(name) { return false }
+-	return !require_used || !t.has_any_used_fns() || t.used_fn_contains_name(name) || t.used_fn_contains_name(c_name(name))
+-}
+-
+ // has_struct_operator_fn reports whether has struct operator fn applies in transform.
+ fn (t &Transformer) has_struct_operator_fn(struct_type_id u32, op_name string) bool {
+ 	if _ := t.struct_operator_fn_name(struct_type_id, op_name) { return true }
+@@ -2019,11 +2040,25 @@ fn (t &Transformer) sum_eq_type_for_operands(lhs_type_id u32, rhs_type_id u32) u
+ 		}
+ 	}
+ 	for candidate in [lhs_type_id, rhs_type_id] {
+-		if t.is_sum_type_name(candidate) { return t.resolve_sum_name(candidate) }
++		if t.is_sum_type_name(candidate) {
++			resolved := t.resolve_sum_name(candidate)
++			// Keep `main.Value`: a bare `Value` would become the type of the current module.
++			if t.is_program_sum_name(resolved)
++				&& flat.source_type_query(candidate).has(.main_prefix) {
++				return candidate
++			}
++			return resolved
++		}
+ 	}
+ 	return 0
+ }
+ 
++// is_program_sum_name reports whether `type_id` is the bare name of a sum type of the program.
++// The checker lists the sum types of the modules only by their qualified names.
++fn (t &Transformer) is_program_sum_name(type_id u32) bool {
++	return !isnil(t.tc) && !is_dotted_type(type_id) && t.tc.sum_types.contains(type_id)
++}
++
+ // expr_is_bare_nil reports whether an expression yields literally `nil`, seeing through
+ // the wrappers it is usually written behind. `nil` is only reachable in unsafe code,
+ // so `x == unsafe { nil }` is the normal spelling and the comparison has to recognise
+@@ -3077,7 +3112,7 @@ fn (mut t Transformer) make_membership_eq_expr_with_seen(lhs NodeId, rhs NodeId,
+ 	}
+ 	struct_type := t.struct_lookup_name(clean)
+ 	if struct_type != 0 {
+-		if method_name := t.struct_operator_fn_name_any(struct_type, '==') {
++		if method_name := t.struct_operator_fn_name(struct_type, '==') {
+ 			t.mark_fn_used_name(method_name)
+ 			return t.make_call_typed(method_name, [lhs, rhs], flat.source_type_bool)
+ 		}
+@@ -3226,7 +3261,7 @@ fn (t &Transformer) struct_eq_reaches_seen_interface(struct_type_id u32, seen []
+ 		}
+ 		struct_name := t.struct_lookup_name(clean)
+ 		if struct_name == 0 { continue }
+-		if _ := t.struct_operator_fn_name_any(struct_name, '==') { continue }
++		if _ := t.struct_operator_fn_name(struct_name, '==') { continue }
+ 		struct_type := t.lock_colliding_main_generic_type_text(struct_name, t.cur_module)
+ 		info := t.lookup_struct_info(struct_type) or { continue }
+ 		for field in info.fields {
+@@ -3280,8 +3315,17 @@ fn (mut t Transformer) make_sum_semantic_eq_expr(lhs NodeId, rhs NodeId, sum_typ
+ 		return t.make_memcmp_eq_expr(lhs, rhs, sum_type_id, 'eq')
+ 	}
+ 	clean_sum := source_type_name(clean_sum_source_id)
+-
+-	if operator := t.struct_operator_fn_name_any(clean_sum_source_id, '==') {
++	// A sum type of the program, compared in a function of a module or in a helper of it, does
++	// not use the types and operators of the module that have the same names.
++	is_program_sum := qualifies_names(t.cur_module) && t.is_program_sum_name(clean_sum_source_id)
++	operator := if !is_program_sum {
++		t.struct_operator_fn_name(clean_sum_source_id, '==') or { '' }
++	} else if t.is_known_fn_name('${clean_sum}.==') {
++		'${clean_sum}.=='
++	} else {
++		''
++	}
++	if operator != '' {
+ 		t.mark_fn_used_name(operator)
+ 		return t.make_call_typed(operator, [lhs, rhs], flat.source_type_bool)
+ 	}
+@@ -3301,7 +3345,7 @@ fn (mut t Transformer) make_sum_semantic_eq_expr(lhs NodeId, rhs NodeId, sum_typ
+ 	if helper !in t.sum_eq_types {
+ 		t.sum_eq_types[helper] = SumEqRequest{
+ 			sum_name:      clean_sum_source_id
+-			module:        t.cur_module
++			module:        if is_program_sum { 'main' } else { t.cur_module }
+ 			file:          t.cur_file
+ 			helper_module: helper_module
+ 		}
+diff --git a/vlib/v/transform/monomorphize.v b/vlib/v/transform/monomorphize.v
+index f745a6e6d8882cf746b99bd4c5fb5e1524fedc34..3bb882fca56bd3cedb4291677ab047175cdaeae4 100644
+--- a/vlib/v/transform/monomorphize.v
++++ b/vlib/v/transform/monomorphize.v
+@@ -4085,7 +4085,7 @@ fn (mut t Transformer) collect_generic_struct_spec_from_type(typ_id u32, module_
+ 		|| t.generic_args_name_scan_scope_params(syntax.generic_app_args()) {
+ 		return
+ 	}
+-	alias_name_id := t.generic_qualified_alias_name(base_id, module_name)
++	alias_name_id := t.generic_alias_name_in_file(base_id, module_name, file_name, decls)
+ 	if target_id := t.tc.type_aliases.type_id(alias_name_id) {
+ 		params := types.generic_param_texts(t.tc.type_alias_generic_params[alias_name_id] or { []u32{} })
+ 		if params.len == args_source_ids.len {
+@@ -4102,15 +4102,21 @@ fn (mut t Transformer) collect_generic_struct_spec_from_type(typ_id u32, module_
+ 			}
+ 		}
+ 	}
+-	spec_base := t.generic_struct_spec_base_name(base_id, module_name, file_name, decls) or { return }
++	spec_base := t.generic_struct_spec_base_name(base_id, args_source_ids.len, module_name, file_name, decls) or { return }
+ 	scoped_args_source_ids := t.generic_struct_args_in_scope(args_source_ids, module_name, file_name)
+-	spec_base_id := spec_base
+-	mut parts := []u32{cap: scoped_args_source_ids.len + 1}
+-	parts << spec_base_id
+-	parts << scoped_args_source_ids
+-	specs[flat.source_type_composition(.generic, parts)] = spec_base_id
+-	spec_module := if decl := decls[spec_base] { decl.module } else { module_name }
+-	t.record_generic_specialization_args_in_module(source_type_name(spec_base), spec_module, scoped_args_source_ids)
++	mut spec_bases := [spec_base]
++	if spec_base != base_id && base_id in decls {
++		// The bare name can also be a struct of `main`, as a type argument of a specialization.
++		spec_bases << base_id
++	}
++	for spec_base_id in spec_bases {
++		mut parts := []u32{cap: scoped_args_source_ids.len + 1}
++		parts << spec_base_id
++		parts << scoped_args_source_ids
++		specs[flat.source_type_composition(.generic, parts)] = spec_base_id
++		spec_module := if decl := decls[spec_base_id] { decl.module } else { module_name }
++		t.record_generic_specialization_args_in_module(source_type_name(spec_base_id), spec_module, scoped_args_source_ids)
++	}
+ }
+ 
+ fn (mut t Transformer) generic_struct_spec_base_from_flattened_type(typ_id u32, args_ids []u32, module_name string, file_name string, decls map[u32]GenericStructDecl) ?u32 {
+@@ -4126,7 +4132,7 @@ fn (mut t Transformer) generic_struct_spec_base_from_flattened_type(typ_id u32,
+ 		receiver_name := c_name('${flat.source_type_name(base_id)}_${generic_type_suffixes(scoped_args)}')
+ 		if clean_c !in [bracket_name, receiver_name] { continue }
+ 		if found != 0 && found != base_id { return none }
+-		found = if resolved := t.generic_struct_spec_base_name(base_id, decl.module, decl.file, decls) {
++		found = if resolved := t.generic_struct_spec_base_name(base_id, args_ids.len, decl.module, decl.file, decls) {
+ 			resolved
+ 		} else {
+ 			base_id
+@@ -4206,12 +4212,21 @@ fn (mut t Transformer) collect_generic_sum_spec_from_type(typ_id u32, module_nam
+ 	// (`maybe.Maybe[Token]` for `import iam { Token }` next to another imported `Token`)
+ 	// then names no type, and keying a specialization with it would emit a bogus one.
+ 	if file_name == '' && t.generic_args_name_unknown_type(syntax.generic_app_args()) { return }
+-	spec_base := t.generic_sum_spec_base_name(syntax.generic_app_base(), module_name, file_name, decls) or { return }
+-	spec_name := t.generic_sum_spec_name_in_scope(spec_base, syntax.generic_app_args(), module_name, file_name)
+-	specs[spec_name] = GenericSpecContext{
+-		base:   spec_base
+-		file:   file_name
+-		module: module_name
++	base_id := syntax.generic_app_base()
++	args_ids := syntax.generic_app_args()
++	spec_base := t.generic_sum_spec_base_name(base_id, args_ids.len, module_name, file_name, decls) or { return }
++	mut spec_bases := [spec_base]
++	if spec_base != base_id && base_id in decls {
++		// The bare name can also be a sum type of `main`, as a type argument of a specialization.
++		spec_bases << base_id
++	}
++	for spec_base_id in spec_bases {
++		spec_name := t.generic_sum_spec_name_in_scope(spec_base_id, args_ids, module_name, file_name)
++		specs[spec_name] = GenericSpecContext{
++			base:   spec_base_id
++			file:   file_name
++			module: module_name
++		}
+ 	}
+ }
+ 
+@@ -4234,7 +4249,28 @@ fn (t &Transformer) generic_spec_base_in_imported_module(base_id u32, file_name
+ 	return type_in_module(module_name, short_id)
+ }
+ 
+-fn (t &Transformer) generic_struct_spec_base_name(base_id u32, module_name string, file_name string, decls map[u32]GenericStructDecl) ?u32 {
++// generic_alias_name_in_file returns the name of the generic alias that `base_id` can mean in
++// `file_name`. A bare name means a selective import or a struct of the module itself before an
++// alias of another module.
++fn (t &Transformer) generic_alias_name_in_file(base_id u32, module_name string, file_name string, decls map[u32]GenericStructDecl) u32 {
++	if !is_dotted_type(base_id) {
++		if selected := t.selective_import_type_name_for_file(file_name, base_id) { return selected }
++		own := generic_struct_decl_key(base_id, module_name)
++		if own in decls { return own }
++	}
++	return t.generic_qualified_alias_name(base_id, module_name)
++}
++
++fn (t &Transformer) generic_struct_spec_base_name(base_id u32, arg_count int, module_name string, file_name string, decls map[u32]GenericStructDecl) ?u32 {
++	if !is_dotted_type(base_id) {
++		// A selective import and a declaration of the module come before one of `main`.
++		selected := t.selective_import_generic_struct_base(base_id, file_name, decls) or { u32(0) }
++		for candidate in [selected, generic_struct_decl_key(base_id, module_name)] {
++			if decl := decls[candidate] {
++				if decl.node.generic_params().len == arg_count { return candidate }
++			}
++		}
++	}
+ 	if base_id in decls { return base_id }
+ 	syntax := source_type_syntax(base_id)
+ 	if syntax.first_dot_prefix() == source_type_id('main') && is_dotted_type(base_id)
+@@ -4266,7 +4302,16 @@ fn (t &Transformer) generic_struct_spec_base_name(base_id u32, module_name strin
+ 	return none
+ }
+ 
+-fn (t &Transformer) generic_sum_spec_base_name(base_id u32, module_name string, file_name string, decls map[u32]GenericSumDecl) ?u32 {
++fn (t &Transformer) generic_sum_spec_base_name(base_id u32, arg_count int, module_name string, file_name string, decls map[u32]GenericSumDecl) ?u32 {
++	if !is_dotted_type(base_id) {
++		// A selective import and a declaration of the module come before one of `main`.
++		selected := t.selective_import_generic_sum_base(base_id, file_name, decls) or { u32(0) }
++		for candidate in [selected, generic_type_decl_key(base_id, module_name)] {
++			if decl := decls[candidate] {
++				if decl.node.generic_params().len == arg_count { return candidate }
++			}
++		}
++	}
+ 	if base_id in decls { return base_id }
+ 	syntax := source_type_syntax(base_id)
+ 	if syntax.first_dot_prefix() == source_type_id('main') && is_dotted_type(base_id)
+@@ -10512,6 +10557,10 @@ fn (t &Transformer) generic_qualified_alias_name(name_id u32, module_name string
+ 	if !is_dotted_type(clean_id) && qualifies_names(module_name) {
+ 		qname := type_in_module(module_name, clean_id)
+ 		if t.generic_exact_alias_name_known(qname) { return qname }
++		// Another type of the module hides an alias with this name in a different module.
++		if t.generic_arg_module_owns_type(source_type_name(clean_id), module_name) {
++			return clean_id
++		}
+ 	}
+ 	if is_dotted_type(clean_id) { return clean_id }
+ 	mut found := u32(0)
+@@ -11771,7 +11820,7 @@ fn (mut t Transformer) generic_clone_child_is_return_value(node Node, child_inde
+ 		}
+ 		if node.children_count != 2 { return false }
+ 		if !types.is_builtin_type_name_id(expected) {
+-			if _ := t.struct_operator_call_info_any(expected, node.op) { return false }
++			if _ := t.struct_operator_call_info(expected, node.op) { return false }
+ 		}
+ 		for i in 0 .. node.children_count {
+ 			operand_name_id := t.node_type(t.child(node, i))
+@@ -11780,7 +11829,7 @@ fn (mut t Transformer) generic_clone_child_is_return_value(node Node, child_inde
+ 			// which can differ from the enclosing return type.
+ 			if operand_type is types.Pointer || operand_type is types.Struct { return false }
+ 			if !types.is_builtin_type_name_id(operand_name_id) {
+-				if _ := t.struct_operator_call_info_any(operand_name_id, node.op) {
++				if _ := t.struct_operator_call_info(operand_name_id, node.op) {
+ 					return false
+ 				}
+ 			}
+diff --git a/vlib/v/transform/sum.v b/vlib/v/transform/sum.v
+index 5858d4659001e233866e737881bfab5340e9ac68..4a80b3e5c7a3cbffd8881de896f671202cc52129 100644
+--- a/vlib/v/transform/sum.v
++++ b/vlib/v/transform/sum.v
+@@ -194,6 +194,28 @@ fn (t &Transformer) bare_sum_name_names_local_type(name_id u32) bool {
+ 	return name_id in t.tc.structs || t.tc.interface_names[name_id] || name_id in t.tc.enum_names
+ }
+ 
++// generic_base_names_local_type reports whether the base of the generic type `type_id` (`Box` in
++// `Box[int]`) is a struct or an interface that the current module declares, or `main` for
++// `main.Box[int]`. The sum type tables also list `mid.Box` by its short name, but the name does
++// not mean that one then.
++fn (t &Transformer) generic_base_names_local_type(type_id u32) bool {
++	if isnil(t.tc) { return false }
++	mut base := source_type_syntax(type_id).generic_app_base()
++	names_main := flat.source_type_query(base).has(.main_prefix)
++	if names_main { base = source_type_syntax(base).main_base() }
++	if is_dotted_type(base) { return false }
++	if !names_main {
++		// Another file of the module can import a type with the name that this one declares.
++		if t.selective_import_type_name_for_file(t.cur_file, base) != none { return false }
++		if qualifies_names(t.cur_module) {
++			own := type_in_module(t.cur_module, base)
++			return own in t.structs || own in t.tc.interface_names
++		}
++	}
++	info := t.structs[base] or { return base in t.tc.interface_names }
++	return !qualifies_names(info.module)
++}
++
+ // resolve_sum_name_uncached resolves resolve sum name uncached information for transform.
+ fn (t &Transformer) resolve_sum_name_uncached(sum_name_id u32) u32 {
+ 	if sum_name_id == 0 { return 0 }
+@@ -231,6 +253,7 @@ fn (t &Transformer) resolve_sum_name_uncached(sum_name_id u32) u32 {
+ 	if !isnil(t.tc) && t.tc.sum_types.contains(sum_name_id) { return sum_name_id }
+ 	syntax := source_type_syntax(sum_name_id)
+ 	if syntax.generic_app_valid() {
++		if t.generic_base_names_local_type(sum_name_id) { return 0 }
+ 		generic_base_id := syntax.generic_app_base()
+ 		concrete_sum := t.resolve_concrete_generic_sum_name(sum_name_id, generic_base_id, syntax.generic_app_args())
+ 		if concrete_sum != 0 { return concrete_sum }
+@@ -656,7 +679,7 @@ fn (t &Transformer) concrete_sum_variants_for_candidate(sum_name_id u32) []u32 {
+ 			return variants.clone()
+ 		}
+ 	}
+-	if !is_generic { return []u32{} }
++	if !is_generic || t.generic_base_names_local_type(sum_name_id) { return []u32{} }
+ 	for candidate in t.sum_subject_type_candidates(syntax.generic_app_base()) {
+ 		candidate_name := candidate
+ 		params := t.sum_generic_params_for_base_id(candidate)
+diff --git a/vlib/v/transform/transform.v b/vlib/v/transform/transform.v
+index f2536fff8d4d71e8fe44d39617ccbd64452ee718..0f32247f6b78be32eebbda6a079c330f3e9ac467 100644
+--- a/vlib/v/transform/transform.v
++++ b/vlib/v/transform/transform.v
+@@ -24595,6 +24595,7 @@ fn (mut t Transformer) transform_infix_expr(id NodeId, node Node) NodeId {
+ 		}
+ 	}
+ 	if !t.checked_numeric_infix_can_skip_handlers(node) {
++		if alias_result := t.transform_infix_program_alias_ops(node) { return alias_result }
+ 		if str_result := t.transform_infix_string_ops(id, node) { return str_result }
+ 		if array_result := t.transform_infix_array_ops(id, node) { return array_result }
+ 		if map_result := t.transform_infix_map_ops(id, node) { return map_result }
