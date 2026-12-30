@@ -1,0 +1,2 @@
+f=lib/app/zone/zone.v; cp $f before.txt
+for s in before.txt before.txt after.txt before.txt; do cp $s $f; "$V" $F run . || echo FAIL; done; cp before.txt $f; echo

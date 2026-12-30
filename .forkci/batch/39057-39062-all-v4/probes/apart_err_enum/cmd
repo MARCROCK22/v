@@ -1,0 +1,1 @@
+"$V" $F -o prog . > log 2>&1 && echo accepted || { grep -q "deep.v:.*error" log && echo refused || head -c 600 log; }

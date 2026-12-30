@@ -1,0 +1,1 @@
+echo input | "$V" $F -d size=5 run . "one two" -x; echo rc=$?

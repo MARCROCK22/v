@@ -1,0 +1,1 @@
+V3_CACHE_TRACE=1 "$V" $F -check . 2>&1 | grep -c "imports take the names"

@@ -1,0 +1,8 @@
+module user
+
+import draw.zone
+
+struct Row {
+	cells [zone.limit]u8
+	wide  [zone.limit * 2]u8
+}
