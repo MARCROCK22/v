@@ -1,0 +1,7 @@
+import answers
+import lib
+
+fn main() {
+	a := lib.Box[int]{3}.unused()
+	println(a + lib.used() + answers.answer())
+}

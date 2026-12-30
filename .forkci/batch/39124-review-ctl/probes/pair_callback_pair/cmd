@@ -1,0 +1,6 @@
+unset CI GITHUB_JOB GITHUB_ACTIONS; export VMODULES=$PWD/modules V3CACHE=$VTMP/v3 V3_CACHE_TRACE=1; cd app; n=0
+for m in ../steps/*.txt; do n=$((n+1)); cp "$m" main.v; o='not built'; g=
+  "$V" $F -o prog . > log 2>&1 && o=$(./prog 2>&1)
+  r=$(grep -m1 -aoE 'cache fallback: .*' log | cut -c1-160); [ -z "$r" ] || g=" (built again, $r)"
+  [ $n -gt 1 ] && grep -q 'cache miss: module=lib ' log && g="$g (lib from source)"
+  echo "$n: $o$g"; [ "$o" != 'not built' ] || grep -m4 -aE 'error|panic|unknown' log >&2; done
