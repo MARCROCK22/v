@@ -271,7 +271,14 @@ fn (t &Transformer) resolve_sum_name_uncached(sum_name_id u32) u32 {
 		}
 		if !suffix_ambiguous && suffix_match != 0 { return suffix_match }
 		short_sum_id := syntax.unqualified()
-		if t.sum_types.contains(short_sum_id) { return short_sum_id }
+		if t.sum_types.contains(short_sum_id) {
+			// `main.Name` is the program's own struct, not the sum type of another module.
+			if syntax.qualifier() == transform_source_type_main
+				&& t.bare_sum_name_names_local_type(short_sum_id) {
+				return 0
+			}
+			return short_sum_id
+		}
 	}
 	if !has_dot && qualifies_names(t.cur_module) {
 		qsum_id := type_in_module(t.cur_module, sum_name_id)
@@ -637,6 +644,8 @@ fn (t &Transformer) concrete_sum_variants_for_candidate(sum_name_id u32) []u32 {
 	args := syntax.generic_app_args()
 	is_generic := syntax.generic_app_valid()
 	if variants := t.sum_types.type_ids(sum_name_id) {
+		// The table has the sum types of every module by their short names too.
+		if !is_generic && t.bare_sum_name_names_local_type(sum_name_id) { return []u32{} }
 		if is_generic {
 			params := t.sum_generic_params_for_base_id(syntax.generic_app_base())
 			if params.len == args.len && params.len > 0 {
@@ -1848,7 +1857,7 @@ fn (mut t Transformer) fixed_array_sum_literal_expr(expr_id NodeId, expr Node, r
 		fixed_len := if length_syntax.decimal() {
 			length_syntax.decimal_value()
 		} else if !isnil(t.tc) {
-			t.tc.const_int_value_in_module(source_type_name(length_id), t.cur_module, []string{}) or { continue }
+			t.const_length_value(length_id) or { continue }
 		} else {
 			continue
 		}
@@ -1974,15 +1983,17 @@ fn (mut t Transformer) wrap_sum_value_with_storage(expr_id NodeId, target_sum_id
 	resolved_sum_source_id_6, variants := t.concrete_sum_name_and_variants(target_sum_id)
 	if variants.len == 0 { return t.transform_expr(expr_id) }
 	detach_array_payload := storage_boundary && !t.borrowed_projection_clone_required(expr_id, target_sum_id)
-	if storage := t.sum_storage_value(expr_id, resolved_sum_source_id_6, variants) {
-		return storage
-	}
 	expr := t.node_value(expr_id)
 	if expr.kind == .paren && expr.children_count == 1 {
 		return t.wrap_sum_value_with_storage(t.first_child(expr), target_sum_id, storage_boundary)
 	}
+	if storage := t.sum_storage_value(expr_id, resolved_sum_source_id_6, variants) {
+		return storage
+	}
 	constructor_type := match expr.kind {
-		.cast_expr, .struct_init { t.normalize_type_alias(expr.source_value_id()) }
+		.cast_expr, .struct_init {
+			t.normalize_type_alias(t.written_type_name(expr_id, expr.source_value_id()))
+		}
 		else { u32(0) }
 	}
 	if t.resolve_sum_name(constructor_type) == resolved_sum_source_id_6 {

@@ -1195,9 +1195,7 @@ fn (t &Transformer) raw_const_type_name_for_expr(id NodeId) ?u32 {
 	if node.kind == .ident && (t.raw_var_type(node.value) != 0 || t.ident_compiles_to_global_symbol(node.value)) {
 		return none
 	}
-	name := t.expr_key(id)
-	if name.len == 0 { return none }
-	key := t.const_type_key_in_context(name, t.cur_module, t.cur_file) or { return none }
+	key := t.const_key_for_expr(id, t.cur_module, t.cur_file) or { return none }
 	typ := t.tc.const_types[key] or { return none }
 	return t.semantic_type_name(typ)
 }
@@ -2005,10 +2003,16 @@ fn (mut t Transformer) transform_mut_optional_value_call_arg(arg_id NodeId, para
 		// Forwarded as it is (transform_mut_optional_view_forward_arg).
 		return none
 	}
-	// A local moved to the heap is a pointer to its option.
-	heaped_local := t.heaped_amp_local_arg_name(arg_id)
+	// A local moved to the heap, a mutable capture and a `for mut` binding are pointers to
+	// their option, also where it is narrowed to its value.
+	mut stored_local := t.heaped_amp_local_arg_name(arg_id)
 	mut arg_type := t.node_type(arg_id)
-	if heaped_local.len > 0 && has_shape(arg_type, .pointer_option) {
+	stored_id := t.unwrap_parens(arg_id)
+	if storage_type := t.pointer_backed_optional_type(stored_id) {
+		stored_local = t.a.nodes[stored_id].value
+		arg_type = storage_type
+	}
+	if stored_local.len > 0 && has_shape(arg_type, .pointer_option) {
 		arg_type = t.trim_pointer_type(arg_type)
 	}
 	arg_type = t.qualify_optional_type(arg_type)
@@ -2023,8 +2027,8 @@ fn (mut t Transformer) transform_mut_optional_value_call_arg(arg_id NodeId, para
 	}
 	target_option := option_of(target_payload_id)
 
-	lvalue := if heaped_local.len > 0 {
-		deref := t.make_deref(t.make_ident(heaped_local), arg_type)
+	lvalue := if stored_local.len > 0 {
+		deref := t.make_deref(t.make_ident(stored_local), arg_type)
 		deref
 	} else {
 		value := if arg_node.kind == .ident {
@@ -2055,6 +2059,18 @@ fn (mut t Transformer) transform_mut_optional_value_call_arg(arg_id NodeId, para
 		value:     addr
 		writeback: writeback
 	}
+}
+
+// narrowed_optional_storage_arg returns the `&?T` that stores a narrowed `mut` argument, so that
+// the callee can replace the option.
+fn (mut t Transformer) narrowed_optional_storage_arg(arg_id NodeId, param_type_id u32) ?NodeId {
+	stored_id := t.unwrap_parens(arg_id)
+	storage_type := t.pointer_backed_optional_type(stored_id)?
+	if !t.expr_has_option_unwrap_smartcast(stored_id)
+		|| t.normalize_type_alias(storage_type) != t.normalize_type_alias(param_type_id) {
+		return none
+	}
+	return t.make_ident_typed(t.a.nodes[stored_id].value, storage_type)
 }
 
 // transform_mut_plain_value_optional_call_arg passes a `mut` value that is not an option
@@ -3058,6 +3074,7 @@ fn (t &Transformer) static_assoc_fn_name(base_id NodeId, method string) ?string 
 fn (t &Transformer) static_assoc_ident_is_value(id NodeId) bool {
 	name := t.a.node(id).value
 	if t.var_type(name) != 0 || t.current_module_global_type(name) != none { return true }
+	if t.has_file_import(t.cur_file, name) { return false }
 	const_name := if !qualifies_names(t.cur_module) {
 		name
 	} else {
@@ -3066,7 +3083,7 @@ fn (t &Transformer) static_assoc_ident_is_value(id NodeId) bool {
 	if !isnil(t.tc) && const_name in t.tc.const_types { return true }
 	if t.is_import_alias_ident(id) { return false }
 	return t.imported_global_name(name) != none
-		|| t.const_type_key_in_context(name, t.cur_module, t.cur_file) != none
+		|| t.const_key_for_ident(t.a.node(id), t.cur_module, t.cur_file) != none
 }
 
 // static_fn_value_name returns the static type method that a `Type.method` or
@@ -3738,7 +3755,14 @@ fn (t &Transformer) decl_param_type_in_scope(typ_id u32, module_name string, fil
 		return map_of(key, value)
 	}
 	if shape.has(.leading_bracket) && syntax.bracket_closed() {
-		return flat.source_type_composition_two(.concat, syntax.bracket_prefix(), t.decl_param_type_in_scope(syntax.raw_base(), module_name, file_name))
+		elem := t.decl_param_type_in_scope(syntax.raw_base(), module_name, file_name)
+		if file_name != '' && !isnil(t.tc) {
+			length := t.tc.module_length_text_in_file(syntax.bracket_inner(), file_name)
+			if length != syntax.bracket_inner() {
+				return flat.source_type_composition_two(.fixed_array, length, elem)
+			}
+		}
+		return flat.source_type_composition_two(.concat, syntax.bracket_prefix(), elem)
 	}
 	if shape.has(.function_compact) || shape.has(.function_spaced) {
 		if scoped := t.decl_fn_type_in_scope(clean_id, module_name, file_name) { return scoped }
@@ -4177,6 +4201,7 @@ fn (mut t Transformer) transform_call_arg_for_param_isolated(arg_id NodeId, para
 	mut arg_node := &t.a.nodes[arg_id]
 	if arg_node.is_mut && param_shape.has(.pointer_option) {
 		if forwarded := t.transform_mut_optional_view_forward_arg(arg_id) { return forwarded }
+		if storage := t.narrowed_optional_storage_arg(arg_id, param_type_id) { return storage }
 		if wrapped := t.transform_mut_plain_value_optional_call_arg(arg_id, param_type_id) {
 			return wrapped
 		}
@@ -5313,15 +5338,7 @@ fn (mut t Transformer) transform_const_array_arg_for_param(arg_id NodeId, param_
 fn (t &Transformer) const_expr_for_arg(arg_id NodeId) ?NodeId {
 	if isnil(t.tc) || arg_id < 0 { return none }
 	node := t.node_value(arg_id)
-	if node.kind == .ident {
-		if t.var_type(node.value) != 0 { return none }
-		if qualifies_names(t.cur_module) {
-			if expr_id := t.const_expr_for_name('${t.cur_module}.${node.value}') {
-				return expr_id
-			}
-		}
-		return t.const_expr_for_name(node.value)
-	}
+	if node.kind == .ident { return t.const_expr_for_ident(arg_id) }
 	if is_selector(node) && !t.selector_const_base_is_value(node) {
 		base := t.first_child_node(node)
 		return t.const_expr_for_name_in_context('${base.value}.${node.value}', t.cur_module, t.cur_file)
@@ -5692,7 +5709,8 @@ fn (mut t Transformer) stringify_expr(expr_id NodeId, for_print bool) NodeId {
 		raw_node := t.node_value(expr_id)
 		if raw_node.kind == .ident
 			&& (t.pointer_value_rvalues[raw_node.value]
-				|| t.fixed_array_value_rvalues[raw_node.value]) {
+				|| t.fixed_array_value_rvalues[raw_node.value])
+			&& !t.expr_has_option_unwrap_smartcast(expr_id) {
 			typ = raw_base(typ)
 		}
 	}
@@ -8530,9 +8548,7 @@ fn (t &Transformer) fixed_array_c_name_len_value(len_type u32) ?int {
 	if syntax.decimal() { return syntax.decimal_value() }
 	if isnil(t.tc) { return none }
 	len_text := source_type_name(len_type)
-	if value := t.tc.const_int_value_in_module(len_text, t.cur_module, []string{}) {
-		return value
-	}
+	if value := t.const_length_value(len_type) { return value }
 	return t.tc.const_int_value(len_text, []string{})
 }
 
@@ -11094,7 +11110,11 @@ fn (mut t Transformer) try_lower_array_method_call(call_id NodeId, node Node) ?N
 	if (!is_array_type(base_type) && !t.is_fixed_array_type(base_type))
 		|| (base_node.kind == .call && t.generic_arg_is_unresolved_collection_type(base_type)) {
 		if base_node.kind in [.ident, .call, .selector, .as_expr] {
+			// The module in `mod.clone()` must not become a constant or function `mod`.
+			old_in_selector_base := t.in_selector_base
+			t.in_selector_base = old_in_selector_base || t.selector_base_names_import(base_id)
 			new_base := t.transform_expr(base_id)
+			t.in_selector_base = old_in_selector_base
 			new_base_type_id := t.node_type(new_base)
 			new_base_type_shape := source_type_shape(new_base_type_id)
 			if (new_base_type_shape.has(.array_type) || t.is_fixed_array_type(new_base_type_id))
@@ -12999,11 +13019,9 @@ fn (mut t Transformer) lift_fn_literal(_id NodeId, node Node) NodeId {
 	for capture_name in capture_names {
 		context_field_type := context_field_types[capture_name] or { continue }
 		mut value := t.make_ident(capture_name)
-		if !(capture_by_ref[capture_name] or { false }) {
-			if view_param := t.mut_optional_view_param(capture_name) {
-				// A `mut a ?T` parameter is captured as the `?T` its body reads.
-				value = t.mut_optional_view_read(view_param)
-			}
+		if view_param := t.mut_optional_view_param(capture_name) {
+			// A `mut a ?T` parameter is captured as the `?T` its body reads.
+			value = t.mut_optional_view_read(view_param)
 		}
 		if capture_array_param_snapshots[capture_name] or { false } {
 			value = t.make_prefix(.mul, value)
@@ -13021,10 +13039,8 @@ fn (mut t Transformer) lift_fn_literal(_id NodeId, node Node) NodeId {
 		// storage (`-autofree`, where the local stays usable and owned).
 		if !is_pointer_type(context_field_type) {
 			if capture_id := capture_ids[capture_name] {
-				if t.borrowed_projection_clone_required(capture_id, context_field_type) {
-					value = t.make_compiler_default_borrowed_clone_value(value, context_field_type,
-						true)
-					context_fields << t.make_named_field_init(capture_name, value, context_field_type)
+				if cloned := t.clone_capture_value(capture_id, value, context_field_type) {
+					context_fields << t.make_named_field_init(capture_name, cloned, context_field_type)
 					continue
 				}
 			}
@@ -13052,6 +13068,38 @@ fn (mut t Transformer) lift_fn_literal(_id NodeId, node Node) NodeId {
 	], flat.source_type_voidptr)
 	t.mark_fn_used_name(t.tc.closure_runtime_name('closure.closure_create_with_data'))
 	return t.cast_to(fn_value_type, create)
+}
+
+// clone_capture_value returns the copy of the captured `value` that the context of a closure
+// needs, or none when the context takes the value as it is. With `-ownership`, the closure shares
+// a string without an owner. The local is marked as a literal, and the context copies the mark:
+// then neither the closure, nor code that gets the string from it, nor an assignment to the local
+// frees the string. The copy for a nested closure shares literals, and so this string too.
+fn (mut t Transformer) clone_capture_value(capture_id NodeId, value NodeId, typ_id u32) ?NodeId {
+	mut is_option := false
+	mut is_string := false
+	if t.tc.ownership_mode && !t.tc.autofree_mode {
+		clean_id := t.trimmed_alias_type(typ_id)
+		is_option = clean_id == source_type_id('?string')
+		is_string = is_option || clean_id == flat.source_type_string
+	}
+	if is_string && t.tc.ownership_closure_shares_string(capture_id)
+		&& t.expr_can_take_address(value) {
+		text := if is_option {
+			t.make_selector(value, 'value', flat.source_type_string)
+		} else {
+			value
+		}
+		mark := t.make_selector(text, 'is_lit', flat.source_type_int)
+		t.pending_stmts << t.make_assign_without_ownership_drop(mark, t.make_int_literal(1))
+		return none
+	}
+	if !t.borrowed_projection_clone_required(capture_id, typ_id) { return none }
+	old_shares_literals := t.clone_shares_literals
+	t.clone_shares_literals = old_shares_literals || is_string
+	cloned := t.make_compiler_default_borrowed_clone_value(value, typ_id, true)
+	t.clone_shares_literals = old_shares_literals
+	return cloned
 }
 
 // fn_literal_return_type_in_scope resolves a lifted literal's return type. A
@@ -14766,9 +14814,16 @@ fn (mut t Transformer) try_lower_receiver_method_call(id NodeId, node Node) ?Nod
 			base_type = specialized_id
 		}
 	}
+	mut is_narrowed_option := false
 	if method == 'str' {
 		if value_type := t.pointer_value_expr_type(base_id) {
 			base_type = value_type
+		} else if sc := t.find_smartcast_for_expr(base_id) {
+			if sc.sum_type_name == option_unwrap_marker_id {
+				// The receiver is the payload, not the option that its variable declares.
+				is_narrowed_option = true
+				base_type = sc.variant_name
+			}
 		}
 	}
 	base_is_pointer := is_pointer_type(base_type)
@@ -15008,7 +15063,11 @@ fn (mut t Transformer) try_lower_receiver_method_call(id NodeId, node Node) ?Nod
 			}
 			return t.wrap_string_conversion(t.transform_expr(base_id), pointer_to(base_type))
 		}
-		mut stringify_type := t.raw_alias_type_for_expr(base_id)
+		mut stringify_type := if is_narrowed_option {
+			t.narrowed_option_payload_spelling(base_id, base_type)
+		} else {
+			t.raw_alias_type_for_expr(base_id)
+		}
 		if stringify_type == 0 {
 			stringify_type = t.pointer_value_expr_type(base_id) or {
 				t.raw_var_type_for_expr(base_id) or { base_type }

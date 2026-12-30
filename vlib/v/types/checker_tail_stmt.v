@@ -6933,7 +6933,7 @@ fn (mut tc TypeChecker) infer_generic_struct_init_param_texts(node flat.Node, ba
 		if field_type_text == 0 {
 			field_type_text = field_type.source_type_id()
 		}
-		actual := tc.resolve_type(value_id)
+		actual := tc.mutable_value_type(value_id, tc.resolve_type(value_id))
 		tc.infer_generic_type_text_from_type(field_type_text, actual, params, mut inferred)
 	}
 	return inferred
@@ -9796,6 +9796,17 @@ fn (tc &TypeChecker) ident_is_module_selector_base(id flat.NodeId) bool {
 	return tc.valid_node_id(parent_id) && tc.a.node(parent_id).kind == .selector && tc.a.child(tc.a.node(parent_id), 0) == current_id
 }
 
+// selector_base_names_import reports whether the ident names an imported module, as `os` in
+// `os.args`, even when another file of the module declares a function or constant of that name.
+fn (tc &TypeChecker) selector_base_names_import(id flat.NodeId) bool {
+	name := tc.a.node(id).value
+	if !tc.has_explicit_import(name) || tc.ident_resolves_to_value(name) {
+		return false
+	}
+	parent_id := tc.direct_parent_id(id)
+	return tc.valid_node_id(parent_id) && tc.a.node(parent_id).kind == .selector && tc.a.child(tc.a.node(parent_id), 0) == id
+}
+
 fn (tc &TypeChecker) ident_uses_forbidden_closure_capture(name string) bool {
 	if !tc.fn_context.closure_forbidden_captures[name]
 		|| tc.fn_context.closure_scope == unsafe { nil } {
@@ -10493,8 +10504,9 @@ fn (tc &TypeChecker) selector_fn_value_key(node flat.Node) ?string {
 	}
 	if base.kind == .selector && base.children_count > 0 {
 		if inner := tc.child_of_kind(base, 0, .ident) {
-			if tc.ident_resolves_to_value(inner.value) || inner.value in tc.const_types
-				|| tc.qualify_const_name(inner.value) in tc.const_types {
+			if tc.ident_resolves_to_value(inner.value) || (!tc.has_explicit_import(inner.value)
+				&& (inner.value in tc.const_types
+					|| tc.qualify_const_name(inner.value) in tc.const_types)) {
 				return none
 			}
 			mod_name := tc.resolve_import_alias(inner.value) or { inner.value }
@@ -12515,6 +12527,12 @@ fn (tc &TypeChecker) const_int_cast_text_value(text string, module_name string, 
 }
 
 fn (tc &TypeChecker) const_int_enum_selector_value(text string) ?int {
+	mut resolving := map[string]bool{}
+	return tc.const_int_enum_selector_value_resolving(text, mut resolving)
+}
+
+// const_int_enum_selector_value_resolving evaluates only the enum fields that the value needs.
+fn (tc &TypeChecker) const_int_enum_selector_value_resolving(text string, mut resolving map[string]bool) ?int {
 	expr := trimmed_space(text)
 	dot := expr.last_index_u8(`.`)
 	if dot <= 0 || dot >= expr.len - 1 {
@@ -12522,7 +12540,7 @@ fn (tc &TypeChecker) const_int_enum_selector_value(text string) ?int {
 	}
 	enum_name_id := tc.resolve_enum_name(flat.source_type_id(trimmed_space(expr[..dot]))) or { return none }
 	field := tc.enum_field_name(enum_name_id, trimmed_space(expr[dot + 1..])) or { return none }
-	for item in tc.comptime_static_enum_decl_value_cases(enum_name_id) {
+	for item in tc.comptime_static_enum_decl_value_cases_resolving(enum_name_id, field, mut resolving) {
 		if item.name == field && item.has_value {
 			if item.value_from_c {
 				return none
@@ -12537,6 +12555,14 @@ fn (tc &TypeChecker) const_int_enum_selector_value(text string) ?int {
 		}
 	}
 	return none
+}
+
+// ident_is_no_const_of_its_module reports that only constants of other modules have the bare
+// name of an identifier. It cannot name them: it is a local, or it is not defined.
+fn (tc &TypeChecker) ident_is_no_const_of_its_module(node &flat.Node, module_name string) bool {
+	return node.value in tc.const_suffixes && !node.value.contains('.')
+		&& tc.const_key_in_module(node.value, module_name) == none
+		&& tc.const_key_for_ident(node) == none
 }
 
 // const_int_expr supports const int expr handling for TypeChecker.
@@ -12555,6 +12581,9 @@ fn (tc &TypeChecker) const_int_expr(id flat.NodeId, module_name string, seen []s
 			return match_char_literal_value(node.value)
 		}
 		.ident {
+			if tc.ident_is_no_const_of_its_module(node, module_name) {
+				return none
+			}
 			return tc.const_int_value_in_module(node.value, module_name, seen)
 		}
 		.paren {
@@ -12584,8 +12613,7 @@ fn (tc &TypeChecker) const_int_expr(id flat.NodeId, module_name string, seen []s
 			return tc.const_int_enum_selector_value(node.value)
 		}
 		.selector {
-			return tc.const_int_value_in_module(tc.source_text_for_node(id), module_name,
-				seen)
+			return tc.const_int_value_in_module(tc.expr_key(id), module_name, seen)
 		}
 		.sizeof_expr {
 			return tc.const_sizeof_type_value(node.source_value_id())
@@ -12783,6 +12811,9 @@ fn (tc &TypeChecker) const_uint_expr(id flat.NodeId, module_name string, seen []
 			}
 		}
 		.ident {
+			if tc.ident_is_no_const_of_its_module(node, module_name) {
+				return none
+			}
 			if v := tc.const_uint_value_in_module(node.value, module_name, seen) {
 				return v
 			}
@@ -12820,8 +12851,7 @@ fn (tc &TypeChecker) const_uint_expr(id flat.NodeId, module_name string, seen []
 			}
 		}
 		.selector {
-			if v := tc.const_uint_value_in_module(tc.source_text_for_node(id), module_name,
-				seen) {
+			if v := tc.const_uint_value_in_module(tc.expr_key(id), module_name, seen) {
 				return v
 			}
 		}
@@ -19166,6 +19196,65 @@ fn (tc &TypeChecker) parse_scope_param_type(typ_id u32) Type {
 	return tc.parse_open_generic_struct_type(typ_id) or { return *tc.parse_type(typ_id) }
 }
 
+// fixed_array_of_length returns the type of `[length]elem`, as the current file writes it.
+fn (tc &TypeChecker) fixed_array_of_length(elem &Type, written_length_id u32) Type {
+	length_id := tc.module_length_text_in_file(written_length_id, tc.cur_file)
+	length := flat.source_type_syntax(length_id)
+	return Type(ArrayFixed{
+		elem_type: elem
+		len:       if length.decimal() { length.decimal_value() } else { 0 }
+		len_expr:  if length.decimal() { '' } else { flat.source_type_name(length_id) }
+	})
+}
+
+// module_length_text_in_file returns the fixed array length `length_id`, written in `file`, with
+// the full path of each module that it names by the last part of its path, or by the name of the
+// module of `file`. The text of a type is read again in other files, where that part can name
+// another module or none.
+pub fn (tc &TypeChecker) module_length_text_in_file(length_id u32, file string) u32 {
+	if !flat.source_type_shape(length_id).has(.dotted) {
+		return length_id
+	}
+	info := tc.file_imports_by_file[file] or { return length_id }
+	if isnil(info) {
+		return length_id
+	}
+	text := flat.source_type_name(length_id)
+	mut resolved := ''
+	mut done := 0
+	mut i := 0
+	for i < text.len {
+		start := i
+		for i < text.len && (text[i].is_alnum() || text[i] in [`_`, `.`]) {
+			i++
+		}
+		if i == start {
+			i++
+			continue
+		}
+		alias, name := text[start..i].split_once('.') or { continue }
+		if name.contains('.') && !name[0].is_capital() {
+			// The path of a module. An enum value is `alias.Enum.value`.
+			continue
+		}
+		module_name := info.imports[alias] or {
+			tc.resolve_own_module_alias(info, alias) or { continue }
+		}
+		if alias == info.own_module_alias || module_name.ends_with('.' + alias) {
+			resolved += text[done..start] + module_name
+			done = start + alias.len
+		}
+	}
+	return if done == 0 { length_id } else { flat.source_type_id(resolved + text[done..]) }
+}
+
+// const_length_value evaluates the fixed array length `length_id`, written in `file` of the module
+// `module_name`.
+pub fn (tc &TypeChecker) const_length_value(length_id u32, module_name string, file string) ?int {
+	length := flat.source_type_name(tc.module_length_text_in_file(length_id, file))
+	return tc.const_int_value_in_module(length, module_name, []string{})
+}
+
 fn (tc &TypeChecker) parse_open_generic_struct_type(typ_id u32) ?Type {
 	clean_id := trimmed_source_type_id(typ_id)
 	if clean_id == 0 {
@@ -19203,13 +19292,7 @@ fn (tc &TypeChecker) parse_open_generic_struct_type(typ_id u32) ?Type {
 	}
 	if shape.has(.leading_bracket) && syntax.bracket_closed() {
 		elem := tc.parse_open_generic_struct_type(syntax.bracket_suffix())?
-		len_id := syntax.bracket_inner()
-		len_syntax := flat.source_type_syntax(len_id)
-		return Type(ArrayFixed{
-			elem_type: tc.intern_type_reference(elem)
-			len:       len_syntax.decimal_value()
-			len_expr:  if len_syntax.decimal() { '' } else { flat.source_type_name(len_id) }
-		})
+		return tc.fixed_array_of_length(tc.intern_type_reference(elem), syntax.bracket_inner())
 	}
 	if !syntax.application_valid() || tc.generic_args_are_concrete(syntax.application_args()) {
 		return none
@@ -19390,21 +19473,11 @@ fn (tc &TypeChecker) parse_type_uncached(source_id u32) Type {
 		length_id := trimmed_source_type_id(syntax.last_bracket_span_inner())
 		length := flat.source_type_syntax(length_id)
 		if length.decimal() || flat.source_type_shape(syntax.last_bracket_prefix()).has(.bracketed) {
-			return Type(ArrayFixed{
-				elem_type: tc.parse_type(syntax.last_bracket_prefix())
-				len:       if length.decimal() { length.decimal_value() } else { 0 }
-				len_expr:  if length.decimal() { '' } else { flat.source_type_name(length_id) }
-			})
+			return tc.fixed_array_of_length(tc.parse_type(syntax.last_bracket_prefix()), length_id)
 		}
 	}
 	if shape.has(.leading_bracket) && syntax.first_bracket_closed() {
-		length_id := syntax.first_bracket_length()
-		length := flat.source_type_syntax(length_id)
-		return Type(ArrayFixed{
-			elem_type: tc.parse_type(syntax.first_bracket_base())
-			len:       if length.decimal() { length.decimal_value() } else { 0 }
-			len_expr:  if length.decimal() { '' } else { flat.source_type_name(length_id) }
-		})
+		return tc.fixed_array_of_length(tc.parse_type(syntax.first_bracket_base()), syntax.first_bracket_length())
 	}
 	if syntax.paren_prefix() && syntax.contains_comma() {
 		tuple_types := syntax.raw_tuple_parse_components().map(*tc.parse_type(trimmed_source_type_id(it)))
@@ -19635,13 +19708,7 @@ fn (tc &TypeChecker) parse_type_uncached(source_id u32) Type {
 	if shape.has(.bracketed) && !shape.has(.leading_bracket) && syntax.last_bracket_span_valid() {
 		// ArrayFixed renders the outermost dimension last, so recurse through
 		// the final bracket pair, retaining source expressions as expressions.
-		length_id := trimmed_source_type_id(syntax.last_bracket_span_inner())
-		length := flat.source_type_syntax(length_id)
-		return Type(ArrayFixed{
-			elem_type: tc.parse_type(syntax.last_bracket_prefix())
-			len:       if length.decimal() { length.decimal_value() } else { 0 }
-			len_expr:  if length.decimal() { '' } else { flat.source_type_name(length_id) }
-		})
+		return tc.fixed_array_of_length(tc.parse_type(syntax.last_bracket_prefix()), trimmed_source_type_id(syntax.last_bracket_span_inner()))
 	}
 	if qtyp_id != source_id {
 		return make_struct_type(qtyp_id)
@@ -20947,6 +21014,10 @@ fn (tc &TypeChecker) infer_unannotated_expr_type(id flat.NodeId, node &flat.Node
 				if typ := tc.cur_scope.lookup_before_id(name_id, tc.file_scope) {
 					return typ
 				}
+			}
+			// The module in `mod.name` has no type, even if a function or constant is named `mod`.
+			if tc.selector_base_names_import(id) {
+				return unknown_type_quoting('unknown identifier', name)
 			}
 			qname_id := tc.qualify_type_name(name_id)
 			if qname_id != name_id {
