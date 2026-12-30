@@ -1,0 +1,1 @@
+"$V" $F -nocolor -o p . 2>&1 | grep -cE "C compilation|\.c:[0-9]+"

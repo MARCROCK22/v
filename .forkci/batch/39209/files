@@ -1,0 +1,7 @@
+vlib/v/checker/tests/comptime_if_expr_operand_err.out
+vlib/v/checker/tests/comptime_if_expr_operand_err.vv
+vlib/v/parser/parser.v
+vlib/v/tests/comptime/comptime_for_if_cond_check_test.v
+vlib/v/transform/comptime.v
+vlib/v/transform/comptime_test.v
+vlib/v/types/checker_comptime.v

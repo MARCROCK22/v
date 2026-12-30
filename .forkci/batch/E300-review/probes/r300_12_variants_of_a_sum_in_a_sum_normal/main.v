@@ -1,0 +1,43 @@
+struct Inner {
+	low int
+}
+
+struct Circle {
+	radius int
+	inner  Inner
+}
+
+fn (c Circle) name() string {
+	return 'circle'
+}
+
+struct Square {
+	side int
+}
+
+enum Color {
+	red
+	green
+}
+
+type Shape = Circle | Color | Square
+
+interface Figure {
+	inner Inner
+}
+
+type Leaf = Circle | Square
+type Tree = Color | Leaf
+
+fn f(_ int, tree Tree) {
+	if tree is Leaf {
+		$for variant in tree.variants {
+			println(typeof(variant.typ).name)
+		}
+	}
+	println('end')
+}
+
+fn main() {
+	f(1, Leaf(Circle{ radius: 4 }))
+}

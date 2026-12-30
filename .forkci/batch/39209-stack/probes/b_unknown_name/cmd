@@ -1,0 +1,1 @@
+rm -f err.txt; "$V" $F run . 2> err.txt; echo "rc=$?"; grep -aoE "main.v:[0-9:]+ error: undefined ident: .*" err.txt | sort -u

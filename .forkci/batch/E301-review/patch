@@ -1,0 +1,172 @@
+diff --git a/vlib/v/tests/comptime/comptime_for_global_and_promoted_field_test.v b/vlib/v/tests/comptime/comptime_for_global_and_promoted_field_test.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..2b74aa64cf1668f300486419a7be7eb0ee98d601
+--- /dev/null
++++ b/vlib/v/tests/comptime/comptime_for_global_and_promoted_field_test.v
+@@ -0,0 +1,108 @@
++// The source of a `$for` loop can be a global, a field of one, or a field that is promoted from an
++// embedded struct. Such loops compiled, but were empty.
++@[has_globals]
++module main
++
++struct Inner {
++	low  int
++	high int
++}
++
++fn (i Inner) sum() int {
++	return i.low + i.high
++}
++
++struct Base {
++	promoted Inner
++}
++
++struct Middle {
++	Base
++	name string
++}
++
++struct Outer {
++	Middle
++	size int
++}
++
++enum Color {
++	red
++	green
++}
++
++__global app_state = Inner{
++	low:  1
++	high: 2
++}
++__global app_outer = Outer{}
++__global app_current = &Inner{}
++__global app_color = Color.red
++
++fn test_fields_of_a_global() {
++	mut found := []string{}
++	$for field in app_state.fields {
++		found << '${field.name}=${app_state.$(field.name)}'
++	}
++	assert found == ['low=1', 'high=2']
++}
++
++fn test_fields_of_a_global_reference() {
++	mut found := []string{}
++	$for field in app_current.fields {
++		found << field.name
++	}
++	assert found == ['low', 'high']
++}
++
++fn test_values_and_methods_of_a_global() {
++	mut found := []string{}
++	$for value in app_color.values {
++		found << value.name
++	}
++	$for method in app_state.methods {
++		found << method.name
++	}
++	assert found == ['red', 'green', 'sum']
++	assert app_state.sum() == 3
++}
++
++fn test_field_of_a_global() {
++	mut found := []string{}
++	$for field in app_outer.promoted.fields {
++		found << field.name
++	}
++	assert found == ['low', 'high']
++}
++
++fn test_promoted_field_of_a_variable() {
++	local := Outer{
++		Middle: Middle{
++			Base: Base{
++				promoted: Inner{
++					low: 5
++				}
++			}
++		}
++	}
++	mut found := []string{}
++	$for field in local.promoted.fields {
++		found << '${field.name}=${local.promoted.$(field.name)}'
++	}
++	assert found == ['low=5', 'high=0']
++}
++
++fn names[T](value T) []string {
++	mut found := []string{}
++	$for field in value.promoted.fields {
++		found << field.name
++	}
++	$for field in app_state.fields {
++		found << field.name
++	}
++	return found
++}
++
++fn test_generic_function() {
++	assert names(Outer{}) == ['low', 'high', 'low', 'high']
++}
+diff --git a/vlib/v/transform/comptime.v b/vlib/v/transform/comptime.v
+index a42fbe0cc8a15daab37275c1f28b98ae2de4febe..cc189a69f5d73a3d0f78d35df28a2f0445c1ae44 100644
+--- a/vlib/v/transform/comptime.v
++++ b/vlib/v/transform/comptime.v
+@@ -277,7 +277,9 @@ fn (t &Transformer) comptime_for_value_source_type(raw_id u32) ?u32 {
+ 	if clean_id == 0 { return none }
+ 	parts := source_type_syntax(clean_id).dotted_parts()
+ 	if parts.len == 0 { return none }
+-	mut typ := t.comptime_for_var_source_type(source_type_name(parts[0])) or { return none }
++	mut typ := t.comptime_for_var_source_type(source_type_name(parts[0])) or {
++		return t.comptime_for_global_source_type(parts)
++	}
+ 	for field in parts[1..] {
+ 		typ = t.comptime_for_field_source_type(typ, source_type_name(field)) or { return none }
+ 	}
+@@ -292,6 +294,29 @@ fn (t &Transformer) comptime_for_var_source_type(name string) ?u32 {
+ 	return none
+ }
+ 
++// comptime_for_global_source_type returns the type of the source `parts` if it starts with a global:
++// `state.limits`, or `config.state.limits` for a global of the imported module `config`.
++fn (t &Transformer) comptime_for_global_source_type(parts []u32) ?u32 {
++	name := source_type_name(parts[0])
++	mut first_field := 1
++	mut typ := t.global_ident_type(name) or { u32(0) }
++	if typ == 0 && parts.len > 1 {
++		if module_name := t.file_import_module(t.cur_file, name) {
++			typ = t.global_ident_type('${module_name}.${source_type_name(parts[1])}') or { u32(0) }
++			first_field = 2
++		}
++	}
++	if typ == 0 {
++		typ = t.globals.type_id(t.imported_global_name(name) or { return none }) or { return none }
++		first_field = 1
++	}
++	typ = t.comptime_for_value_type_base(typ)
++	for field in parts[first_field..] {
++		typ = t.comptime_for_field_source_type(typ, source_type_name(field)) or { return none }
++	}
++	return typ
++}
++
+ fn (t &Transformer) comptime_for_field_source_type(owner_type_id u32, field_name string) ?u32 {
+ 	base_id := t.comptime_normalize_type_alias_chain(t.comptime_for_value_type_base(owner_type_id))
+ 	info := t.lookup_struct_info(base_id) or {
+@@ -303,6 +328,12 @@ fn (t &Transformer) comptime_for_field_source_type(owner_type_id u32, field_name
+ 			return t.comptime_for_value_type_base(ftyp)
+ 		}
+ 	}
++	// The field can be promoted from an embedded struct.
++	for field in info.fields {
++		if field.is_embedded {
++			if typ := t.comptime_for_field_source_type(field.typ, field_name) { return typ }
++		}
++	}
+ 	return none
+ }
+ 

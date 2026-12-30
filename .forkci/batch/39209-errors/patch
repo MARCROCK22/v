@@ -1,0 +1,210 @@
+diff --git a/vlib/v/checker/tests/comptime_if_expr_operand_err.out b/vlib/v/checker/tests/comptime_if_expr_operand_err.out
+index 83d1ee6ce252b257e7d886c9a835746b398a3228..20e10efc663dd60e50c93a057487d563fa82183d 100644
+--- a/vlib/v/checker/tests/comptime_if_expr_operand_err.out
++++ b/vlib/v/checker/tests/comptime_if_expr_operand_err.out
+@@ -12,3 +12,10 @@ vlib/v/checker/tests/comptime_if_expr_operand_err.vv:16:7: error: cannot evaluat
+       |             ~~~~~~~~~~~~~~~~~~~~~
+    17 |             hits << 'index'
+    18 |         }
++vlib/v/checker/tests/comptime_if_expr_operand_err.vv:19:7: error: cannot evaluate `$if` condition `method.name[0] in [`l`]` at compile time; use a runtime `if` instead
++   17 |             hits << 'index'
++   18 |         }
++   19 |         $if method.name[0] in [`l`] {
++      |             ~~~~~~~~~~~~~~~~~~~~~~~
++   20 |             hits << 'list'
++   21 |         }
+diff --git a/vlib/v/checker/tests/comptime_if_expr_operand_err.vv b/vlib/v/checker/tests/comptime_if_expr_operand_err.vv
+index 4a85b8883e18b1ae00cc9940c0129a7ba8dae473..b782a927e07018844b515d0b67ab0de876acc9a3 100644
+--- a/vlib/v/checker/tests/comptime_if_expr_operand_err.vv
++++ b/vlib/v/checker/tests/comptime_if_expr_operand_err.vv
+@@ -16,6 +16,9 @@ fn main() {
+ 		$if method.name[0] != `x` {
+ 			hits << 'index'
+ 		}
++		$if method.name[0] in [`l`] {
++			hits << 'list'
++		}
+ 	}
+ 	println(hits)
+ }
+diff --git a/vlib/v/parser/parser.v b/vlib/v/parser/parser.v
+index 5e80618ce75b3006bfdf8b1af1a8a1458fe18f35..e9f900d3bc654f839a329b874e0b02a30d0e5010 100644
+--- a/vlib/v/parser/parser.v
++++ b/vlib/v/parser/parser.v
+@@ -6711,6 +6711,11 @@ fn comptime_cond_needs_space(prev string, cur string) bool {
+ 	if cur == '?' || cur == ']' || cur == '[' || cur == '.' || cur == '..' || cur == ',' {
+ 		return false
+ 	}
++	// The loops over fields and methods look for ` == ` in the text. `in` gets no space after `]`,
++	// because ` in[` is also the sign of a list of types (comptime_condition_space_before_in).
++	if prev == ']' && cur in ['==', '!=', '<', '>', '<=', '>='] {
++		return true
++	}
+ 	if prev == '\$' || prev == '[' || prev == ']' || prev == '.' || prev == '..' {
+ 		return false
+ 	}
+diff --git a/vlib/v/tests/comptime/comptime_for_if_cond_check_test.v b/vlib/v/tests/comptime/comptime_for_if_cond_check_test.v
+index 5f4551461f64794abb0d4e7e0324724c6251f6fd..9b6cd498234a4a23438f88b1aafbd0faf4387446 100644
+--- a/vlib/v/tests/comptime/comptime_for_if_cond_check_test.v
++++ b/vlib/v/tests/comptime/comptime_for_if_cond_check_test.v
+@@ -180,6 +180,74 @@ fn test_name_len() {
+ 	assert short == ['red', 'dark_red']
+ }
+ 
++fn test_slices_of_names() {
++	mut then_names := []string{}
++	mut else_names := []string{}
++	$for field in User.fields {
++		$if field.name[0..1] == 'i' {
++			then_names << field.name
++		} $else {
++			else_names << field.name
++		}
++	}
++	assert then_names == ['id']
++	assert else_names == ['name', 'email']
++	mut chain := []string{}
++	mut lists := []string{}
++	$for field in User.fields {
++		$if field.name[1..] != 'ame' && field.name.len < 5 {
++			chain << '${field.name}:not_equal'
++		} $else $if field.name[..2].to_upper()[1..] == 'M' {
++			chain << '${field.name}:upper'
++		}
++		$if field.name[0..1] in ['i', 'e'] {
++			lists << '${field.name}:in'
++		}
++		$if field.name[0..1] !in ['i', 'e'] || (field.name[1..2] in ['d']) {
++			lists << '${field.name}:not_in'
++		}
++	}
++	assert chain == ['id:not_equal', 'email:upper']
++	assert lists == ['id:in', 'id:not_in', 'name:not_in', 'email:in']
++	mut others := []string{}
++	$for method in Routes.methods {
++		$if method.name[..4] == 'get_' {
++			others << method.name
++		}
++		$for param in method.params {
++			$if param.name[0..1] in ['i'] {
++				others << param.name
++			}
++		}
++	}
++	$for value in Color.values {
++		$if value.name[0..1] == 'g' {
++			others << value.name
++		}
++	}
++	$for attr in User.attributes {
++		$if attr.arg[0..1] == 'u' {
++			others << attr.arg
++		}
++	}
++	assert others == ['get_user', 'id', 'green', 'users']
++}
++
++fn names_with_first_letter_i[T]() []string {
++	mut names := []string{}
++	$for field in T.fields {
++		$if field.name[0..1] == 'i' && field.name[0..1] in ['e', 'i'] {
++			names << field.name
++		}
++	}
++	return names
++}
++
++fn test_slices_of_names_in_a_generic_function() {
++	assert names_with_first_letter_i[User]() == ['id']
++	assert names_with_first_letter_i[Point]() == []string{}
++}
++
+ fn test_literals_with_brackets() {
+ 	mut hits := []string{}
+ 	$for method in Routes.methods {
+diff --git a/vlib/v/transform/comptime.v b/vlib/v/transform/comptime.v
+index a42fbe0cc8a15daab37275c1f28b98ae2de4febe..9d9f1cd7d1da7605b05d260346d2894bd95e17bd 100644
+--- a/vlib/v/transform/comptime.v
++++ b/vlib/v/transform/comptime.v
+@@ -3308,9 +3308,10 @@ fn subst_method_attrs_access_cond(cond string, var_name string, method MethodMet
+ 			} else {
+ 				"''"
+ 			}
+-			// the guard is serialized as `method.attrs[0]== 'x'`; comparisons need ` == `,
+-			// while a method call (`.starts_with(...)`) or a closing paren must stay attached
+-			if end < result.len && result[end] !in [` `, `.`, `)`] {
++			// the guard is serialized as `method.attrs[0]in['x']`; the list needs ` in`,
++			// while a method call (`.starts_with(...)`), a slice or a closing paren must stay
++			// attached
++			if end < result.len && result[end] !in [` `, `.`, `[`, `)`] {
+ 				replacement += ' '
+ 			}
+ 			result = result[..start] + replacement + result[end..]
+@@ -6448,7 +6449,8 @@ fn (t &Transformer) comptime_if_source_cond(pos token.Pos) ?(string, token.Pos)
+ // `==`/`!=`, integer ordering, `&&`/`||`/`!`, bare bool, and the string literal members of
+ // comptime_cond_string_member). Returns none when it cannot be decided statically.
+ fn (mut t Transformer) eval_field_cond(cond string) ?bool {
+-	clean := comptime_condition_strip_outer_parens(trimmed_transform_text(cond))
++	text := comptime_condition_strip_outer_parens(trimmed_transform_text(cond))
++	clean := types.comptime_condition_space_before_in(text)
+ 	if clean == 'true' { return true }
+ 	if clean == 'false' { return false }
+ 	if or_idx := comptime_top_index(clean, '||') {
+diff --git a/vlib/v/transform/comptime_test.v b/vlib/v/transform/comptime_test.v
+index 6f1e30ee3a0e5d9dc02ce88abca67934a4f63fee..586defb3dd5beed38175cc52a3e6a0756f2d0ed8 100644
+--- a/vlib/v/transform/comptime_test.v
++++ b/vlib/v/transform/comptime_test.v
+@@ -571,11 +571,14 @@ fn test_comptime_method_attrs_index_cond_keeps_member_access_attached() {
+ 		name:  'one'
+ 		attrs: ['GET /a', 'flag']
+ 	}
+-	// `==` follows the index without a space in the serialized guard
++	// `in` follows the index without a space in the serialized guard
++	assert subst_method_attrs_access_cond("method.attrs[0]in['GET /a']", 'method', method) == "'GET /a' in['GET /a']"
+ 	assert subst_method_attrs_access_cond("method.attrs[0]== 'GET /a'", 'method', method) == "'GET /a' == 'GET /a'"
+-	// a method call or a closing paren must stay attached to the literal
++	assert subst_method_attrs_access_cond("method.attrs[0] == 'GET /a'", 'method', method) == "'GET /a' == 'GET /a'"
++	// a method call, a slice or a closing paren must stay attached to the literal
+ 	assert subst_method_attrs_access_cond("method.attrs[0].starts_with ( 'GET' )", 'method',
+ 		method) == "'GET /a'.starts_with ( 'GET' )"
++	assert subst_method_attrs_access_cond("method.attrs[1][..1] == 'f'", 'method', method) == "'flag'[..1] == 'f'"
+ 	assert subst_method_attrs_access_cond('method.attrs[2].len == 0', 'method', method) == "''.len == 0"
+ 	assert subst_method_attrs_access_cond("(method.attrs[1]) == 'flag'", 'method', method) == "('flag') == 'flag'"
+ }
+diff --git a/vlib/v/types/checker_comptime.v b/vlib/v/types/checker_comptime.v
+index f8c084071bb3a230ee16ffdb986935de48bfb5ff..9ff8463b69283eb2d8239943ac9a8269988f7402 100644
+--- a/vlib/v/types/checker_comptime.v
++++ b/vlib/v/types/checker_comptime.v
+@@ -8476,7 +8476,7 @@ fn (tc &TypeChecker) eval_comptime_condition(cond string, mode ComptimeCondition
+ 		}
+ 	}
+ 	if mode == .field {
+-		return tc.eval_comptime_field_term(clean)
++		return tc.eval_comptime_field_term(comptime_condition_space_before_in(clean))
+ 	}
+ 	if mode == .types {
+ 		return tc.eval_comptime_type_term(clean)
+@@ -8762,6 +8762,23 @@ fn comptime_condition_strip_outer_parens(cond string) string {
+ 	return clean
+ }
+ 
++// comptime_condition_space_before_in returns `cond` with a space between a slice and `in`, as
++// between other operands: `'id'[0..1] in['i']`. The parser writes `'id'[0..1]in['i']`. With a
++// space there, a condition that cannot be computed would be taken for a list of types that does
++// not match.
++pub fn comptime_condition_space_before_in(cond string) string {
++	if !cond.contains(']in') && !cond.contains(']!in') {
++		return cond
++	}
++	for op in [']in[', ']in ', ']!in[', ']!in '] {
++		idx := comptime_condition_top_level_index(cond, op)
++		if idx >= 0 {
++			return cond[..idx + 1] + ' ' + cond[idx + 1..]
++		}
++	}
++	return cond
++}
++
+ fn comptime_condition_top_level_index(s string, needle string) int {
+ 	if needle == '' || s.len < needle.len {
+ 		return -1

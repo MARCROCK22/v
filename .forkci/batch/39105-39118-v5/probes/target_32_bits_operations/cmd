@@ -1,0 +1,4 @@
+"$V" $F -os linux -arch arm32 -o out.c . > log 2>&1 || { tail -5 log; exit 1; }
+for name in rest_of_square half_of_square large_negation small_sum; do
+	grep -E "(#define|const ).*$name" out.c | grep -c '(i64)' | sed 's/^[1-9][0-9]*$/some/' || true
+done

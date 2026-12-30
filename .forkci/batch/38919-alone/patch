@@ -1,0 +1,245 @@
+diff --git a/vlib/v/parser/parser.v b/vlib/v/parser/parser.v
+index 5e80618ce7..c8d58efc2c 100644
+--- a/vlib/v/parser/parser.v
++++ b/vlib/v/parser/parser.v
+@@ -15271,7 +15271,43 @@ fn (mut p Parser) pointer_cast_expr_from_current_depth(depth int, start int) ?fl
+ 	return none
+ }
+ 
+-fn (mut p Parser) selector_or_method(lhs flat.NodeId) flat.NodeId {
++// selector_base returns the base of `receiver.name`: `receiver` without the parentheses around
++// a name such as `mod` or `mod.Type`. The later passes look for a module, a type or a variable
++// in an identifier there, so `(mod).name` must be the same tree as `mod.name`.
++fn (mut p Parser) selector_base(receiver flat.NodeId) flat.NodeId {
++	if p.prefs.is_fmt || int(receiver) < 0 || p.a.nodes[int(receiver)].kind != .paren {
++		return receiver
++	}
++	mut base := receiver
++	for {
++		node := p.a.node(base)
++		if node.kind != .paren || node.children_count != 1 || node.value_text().len > 0 {
++			break
++		}
++		base = p.a.child(node, 0)
++	}
++	mut root := p.a.node(base)
++	for root.kind == .selector && root.children_count == 1 {
++		root = p.a.child_node(root, 0)
++	}
++	if root.kind != .ident {
++		return receiver
++	}
++	// The dropped nodes must not stay parents of the name.
++	mut paren := receiver
++	for paren != base {
++		inner := p.a.child(p.a.node(paren), 0)
++		p.a.nodes[int(paren)] = flat.Node{
++			kind: .empty
++			pos:  p.a.nodes[int(paren)].pos
++		}
++		paren = inner
++	}
++	return base
++}
++
++fn (mut p Parser) selector_or_method(receiver flat.NodeId) flat.NodeId {
++	lhs := p.selector_base(receiver)
+ 	p.next() // skip '.'
+ 	if p.tok != .name && !p.tok.is_keyword() && p.tok != .dollar {
+ 		p.record_diagnostic_span('unexpected token `${p.tok}`, expecting name', p.tok_pos,
+@@ -15314,7 +15350,7 @@ fn (mut p Parser) selector_or_method(lhs flat.NodeId) flat.NodeId {
+ 			value:          selector_value
+ 			children_start: sel_start
+ 			children_count: 2
+-		}, lhs)
++		}, receiver)
+ 		if formatter_shorthand.len > 0 {
+ 			p.a.formatter_sources[int(sel)] = formatter_shorthand
+ 		}
+@@ -15327,19 +15363,19 @@ fn (mut p Parser) selector_or_method(lhs flat.NodeId) flat.NodeId {
+ 	field_name := p.expect_name_or_keyword()
+ 	if sum := p.named_variant_owner(lhs, field_name) {
+ 		if p.tok == .lpar {
+-			return p.named_variant_constructor(sum, field_name, lhs)
++			return p.named_variant_constructor(sum, field_name, receiver)
+ 		}
+-		return p.named_variant_value(sum, field_name, lhs)
++		return p.named_variant_value(sum, field_name, receiver)
+ 	}
+ 	sel_start := p.add_child(lhs)
+-	// Anchor the selector at its receiver (lhs) so it spans `recv.field` rather
++	// Anchor the selector at its receiver so it spans `recv.field` rather
+ 	// than the `(`/`[` that follows; call/index nodes built on it inherit this.
+ 	sel := p.add_node_from(flat.Node{
+ 		kind:           .selector
+ 		value:          field_name
+ 		children_start: sel_start
+ 		children_count: 1
+-	}, lhs)
++	}, receiver)
+ 	p.mark_formatter_local_selector(sel, lhs)
+ 	if p.tok == .lpar {
+ 		if field_name.starts_with('@') {
+@@ -15349,7 +15385,11 @@ fn (mut p Parser) selector_or_method(lhs flat.NodeId) flat.NodeId {
+ 			p.a.nodes[int(sel)].value = field_name[1..]
+ 		}
+ 		lhs_node := p.a.nodes[int(lhs)]
+-		if lhs_node.kind == .ident && lhs_node.value != 'C' && field_name.len > 0
++		// `(value).Name(arg)` calls a field, which can have such a name in a C struct. Only with
++		// the name of a module in the parentheses it is a cast.
++		may_be_cast := lhs == receiver || (p.imported_module_names[lhs_node.value]
++			&& !p.is_local_binding(lhs_node.value))
++		if may_be_cast && lhs_node.kind == .ident && lhs_node.value != 'C' && field_name.len > 0
+ 			&& field_name[0] >= `A` && field_name[0] <= `Z` {
+ 			full_name := '${lhs_node.value}.${field_name}'
+ 			p.next() // skip (
+@@ -15361,7 +15401,7 @@ fn (mut p Parser) selector_or_method(lhs flat.NodeId) flat.NodeId {
+ 				source_value:   flat.source_type_id(full_name)
+ 				children_start: cstart
+ 				children_count: 1
+-			}, lhs)
++			}, receiver)
+ 		}
+ 		return p.call_args(sel)
+ 	}
+diff --git a/vlib/v/tests/c_struct_capitalized_fn_field_test.c.v b/vlib/v/tests/c_struct_capitalized_fn_field_test.c.v
+new file mode 100644
+index 0000000000..8ecaad913f
+--- /dev/null
++++ b/vlib/v/tests/c_struct_capitalized_fn_field_test.c.v
+@@ -0,0 +1,26 @@
++// vfmt off
++// (v fmt removes the parentheses around a name)
++import time
++
++#include "@DIR/c_struct_capitalized_fn_field_test.h"
++
++@[typedef]
++struct C.CapitalizedFnField {
++	Run fn (i32) i32
++}
++
++fn twice(n i32) i32 {
++	return n * 2
++}
++
++// `(value).Name(arg)` calls the field. `(module).Name(arg)` is a cast.
++fn test_call_of_capitalized_fn_field() {
++	table := C.CapitalizedFnField{
++		Run: twice
++	}
++	assert (table).Run(4) == 8
++	assert (&table).Run(5) == 10
++	pointer := &table
++	assert (pointer).Run(6) == 12
++	assert (time).Duration(7) == time.Duration(7)
++}
+diff --git a/vlib/v/tests/c_struct_capitalized_fn_field_test.h b/vlib/v/tests/c_struct_capitalized_fn_field_test.h
+new file mode 100644
+index 0000000000..f8f1454a0f
+--- /dev/null
++++ b/vlib/v/tests/c_struct_capitalized_fn_field_test.h
+@@ -0,0 +1,3 @@
++typedef struct {
++    int (*Run)(int);
++} CapitalizedFnField;
+diff --git a/vlib/v/tests/parenthesized_import_name_test.v b/vlib/v/tests/parenthesized_import_name_test.v
+new file mode 100644
+index 0000000000..df4b45701c
+--- /dev/null
++++ b/vlib/v/tests/parenthesized_import_name_test.v
+@@ -0,0 +1,57 @@
++// vfmt off
++// (v fmt removes the parentheses around a name)
++import time
++import math.bits as mb
++
++const minute = (time).seconds_per_minute + 1
++const seconds = (time).seconds_per_minute
++
++struct Pair {
++mut:
++	first int
++}
++
++fn (p Pair) double() int {
++	return (p).first * 2
++}
++
++struct Holder {
++	seconds int = (time).seconds_per_minute
++}
++
++fn generic_seconds[T](value T) T {
++	return value + (time).seconds_per_minute
++}
++
++// Issue #38919: `(module).name` is `module.name`.
++fn test_parenthesized_import_name() {
++	assert (time).seconds_per_minute == 60
++	assert ((time)).seconds_per_minute == 60
++	assert '${(time).seconds_per_minute}' == '60'
++	assert (mb).two32 == 0x100000000
++	assert minute == 61
++	assert [seconds]int{}.len == 60
++	assert Holder{}.seconds == 60
++	assert generic_seconds(1) == 61
++}
++
++fn test_parenthesized_import_name_of_functions_and_types() {
++	assert (time).is_leap_year(2024)
++	is_leap := (time).is_leap_year
++	assert !is_leap(2023)
++	assert (time).Duration(5) == time.Duration(5)
++	assert (time).FormatDelimiter.dot == time.FormatDelimiter.dot
++	assert (time.FormatDelimiter).dot == time.FormatDelimiter.dot
++	assert ((time).FormatDelimiter).dot == time.FormatDelimiter.dot
++}
++
++fn test_parenthesized_local_name() {
++	mut p := Pair{3}
++	assert (p).first == 3
++	assert (p).double() == 6
++	(p).first = 4
++	assert ((p)).first == 4
++	for time in [Pair{7}] {
++		assert (time).first == 7
++	}
++}
+diff --git a/vlib/v/types/checker.v b/vlib/v/types/checker.v
+index c2f90368a2..ff6ab30805 100644
+--- a/vlib/v/types/checker.v
++++ b/vlib/v/types/checker.v
+@@ -19482,7 +19482,7 @@ fn (tc &TypeChecker) attribute_schema_int_default_is_faithful(id flat.NodeId, mo
+ 		return false
+ 	}
+ 	if node.kind in [.ident, .selector] {
+-		const_name := if node.kind == .ident { node.value } else { tc.source_text_for_node(id) }
++		const_name := tc.expr_key(id)
+ 		if const_name in seen {
+ 			return false
+ 		}
+diff --git a/vlib/v/types/checker_tail_stmt.v b/vlib/v/types/checker_tail_stmt.v
+index 6dd8416c15..723e523415 100644
+--- a/vlib/v/types/checker_tail_stmt.v
++++ b/vlib/v/types/checker_tail_stmt.v
+@@ -12584,8 +12584,7 @@ fn (tc &TypeChecker) const_int_expr(id flat.NodeId, module_name string, seen []s
+ 			return tc.const_int_enum_selector_value(node.value)
+ 		}
+ 		.selector {
+-			return tc.const_int_value_in_module(tc.source_text_for_node(id), module_name,
+-				seen)
++			return tc.const_int_value_in_module(tc.expr_key(id), module_name, seen)
+ 		}
+ 		.sizeof_expr {
+ 			return tc.const_sizeof_type_value(node.source_value_id())
+@@ -12820,8 +12819,7 @@ fn (tc &TypeChecker) const_uint_expr(id flat.NodeId, module_name string, seen []
+ 			}
+ 		}
+ 		.selector {
+-			if v := tc.const_uint_value_in_module(tc.source_text_for_node(id), module_name,
+-				seen) {
++			if v := tc.const_uint_value_in_module(tc.expr_key(id), module_name, seen) {
+ 				return v
+ 			}
+ 		}

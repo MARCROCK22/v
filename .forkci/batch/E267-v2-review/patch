@@ -1,0 +1,178 @@
+diff --git a/vlib/v/markused/decl_cache_and_const_roots_test.v b/vlib/v/markused/decl_cache_and_const_roots_test.v
+index 82e25736b21702da4376f5114581c0bae67a760f..cccd22604cc848c7adc436bf2ba640e33bc1ab13 100644
+--- a/vlib/v/markused/decl_cache_and_const_roots_test.v
++++ b/vlib/v/markused/decl_cache_and_const_roots_test.v
+@@ -236,6 +236,47 @@ fn main() {
+ 	assert used['Bag.[]=']
+ }
+ 
++fn test_field_defaults_of_a_missing_map_key_are_used() {
++	declarations := 'module main
++struct Item {
++	text string = same("item")
++	size int    = 3
++}
++struct Outer {
++	item Item
++}
++type Data = map[string]Item | int
++fn same(value string) string {
++	return value
++}
++'
++	for name, body in {
++		'value':        'items := map[string]Item{}
++	println(items["a"].text)'
++		'fixed_array':  'items := map[string][2]Item{}
++	println(items["a"][0].text)'
++		'nested_map':   'items := map[string]map[string]Item{}
++	println(items["a"]["b"].text)'
++		'struct_field': 'outers := map[string]Outer{}
++	println(outers["a"].item.text)'
++		'option':       'items := ?map[string]Item(map[string]Item{})
++	if items != none {
++		println(items["a"].text)
++	}'
++		'sum_type':     'data := Data(map[string]Item{})
++	if data is map[string]Item {
++		println(data["a"].text)
++	}'
++	} {
++		a, tc := checked_entry_source('missing_key_${name}', declarations + 'fn main() {\n\t' +
++			body + '\n}\n')
++		assert mark_used(a, tc)['same'], name
++	}
++	plain, plain_tc := checked_entry_source('missing_key_of_no_map', declarations +
++		'fn main() {\n\titems := []Item{}\n\tprintln(items[0].text)\n}\n')
++	assert !mark_used(plain, plain_tc)['same']
++}
++
+ fn test_module_initializers_follow_reachable_modules_and_skip_cleanup_methods() {
+ 	a, tc := checked_entry_files('init_roots', {
+ 		'main.v': 'module main
+diff --git a/vlib/v/markused/markused.v b/vlib/v/markused/markused.v
+index 02ce19ac082781f74fba6256b43a1047165c4e09..e8cd217306824285a934b65d5a9305d09385448a 100644
+--- a/vlib/v/markused/markused.v
++++ b/vlib/v/markused/markused.v
+@@ -6955,6 +6955,7 @@ fn (c &CallCollector) collect_calls_with_locals_and_generics(node &flat.Node, cu
+ 				}
+ 				c.collect_index_operator_method(child_id, '[]', cur_module, imports, local_values, local_types, mut calls)
+ 				c.collect_index_overload_getter_method(child, cur_module, local_types, mut calls)
++				c.collect_missing_key_default_calls(child_id, child, cur_module, imports, mut calls)
+ 			}
+ 			.assign, .selector_assign, .index_assign {
+ 				if resolved := c.tc.resolved_call_name(child_id) {
+@@ -8438,6 +8439,7 @@ fn (c &CallCollector) collect_top_level_expr_calls(id flat.NodeId, cur_module st
+ 			}
+ 			.index {
+ 				c.collect_index_overload_getter_method(child, cur_module, local_types, mut calls)
++				c.collect_missing_key_default_calls(child_id, child, cur_module, imports, mut calls)
+ 			}
+ 			.infix {
+ 				if child.op == .plus {
+@@ -11677,6 +11679,30 @@ fn (c &CallCollector) collect_zero_struct_default_calls(typ types.Type, cur_modu
+ 	c.collect_struct_default_calls_for_type(type_name_source_id_13, cur_module, imports, mut calls)
+ }
+ 
++// collect_missing_key_default_calls collects the field defaults of the value that `items['a']`
++// gives for a missing key. The transformer builds that value only after markused.
++fn (c &CallCollector) collect_missing_key_default_calls(index_id flat.NodeId, index &flat.Node, cur_module string, imports map[string]string, mut calls []string) {
++	if index.children_count < 2 || index.value == 'range' {
++		return
++	}
++	mut base_type := types.unalias_type(types.unwrap_pointer(c.node_type(c.a.child(index, 0))))
++	// A name that a condition narrowed can have its declared type here. Only a narrowed option
++	// or sum type can be indexed.
++	if base_type is types.OptionType {
++		base_type = types.unalias_type(types.unwrap_pointer(base_type.base_type))
++	}
++	if base_type !is types.Map && base_type !is types.SumType {
++		return
++	}
++	value_type := if base_type is types.Map {
++		*base_type.value_type
++	} else {
++		c.node_type(index_id)
++	}
++	mut value_defaults := map[u64]bool{}
++	c.collect_value_struct_default_calls(value_type, cur_module, imports, mut value_defaults, mut calls)
++}
++
+ // zero_value_struct_type_name supports zero value struct type name handling for markused.
+ fn zero_value_struct_type_name(typ types.Type) u32 {
+ 	mut clean := typ
+diff --git a/vlib/v/tests/skip_unused/missing_map_key_default.run.out b/vlib/v/tests/skip_unused/missing_map_key_default.run.out
+new file mode 100644
+index 0000000000000000000000000000000000000000..8d5e319c1e7e4b18a7b509c24220e785a30c433d
+--- /dev/null
++++ b/vlib/v/tests/skip_unused/missing_map_key_default.run.out
+@@ -0,0 +1,5 @@
++text
++first
++text
++option
++sum type
+diff --git a/vlib/v/tests/skip_unused/missing_map_key_default.vv b/vlib/v/tests/skip_unused/missing_map_key_default.vv
+new file mode 100644
+index 0000000000000000000000000000000000000000..c59a1325327df4435aa90c712b3f86b651f25487
+--- /dev/null
++++ b/vlib/v/tests/skip_unused/missing_map_key_default.vv
+@@ -0,0 +1,58 @@
++module main
++
++const words = ['first', 'last']
++
++struct Config {
++	text string = same('text')
++	word string = words.first()
++}
++
++struct Outer {
++	config Config
++}
++
++struct OptionItem {
++	text string = optional('option')
++}
++
++struct VariantItem {
++	text string = varied('sum type')
++}
++
++type Data = map[string]VariantItem | int
++
++fn same(value string) string {
++	return value
++}
++
++fn optional(value string) string {
++	return value
++}
++
++fn varied(value string) string {
++	return value
++}
++
++fn read_option(items ?map[string]OptionItem) string {
++	if items != none {
++		return items['x'].text
++	}
++	return 'none'
++}
++
++fn read_data(data Data) string {
++	if data is map[string]VariantItem {
++		return data['x'].text
++	}
++	return 'int'
++}
++
++fn main() {
++	by_name := map[string]Config{}
++	println(by_name['x'].text)
++	println(by_name['x'].word)
++	outers := map[string][2]Outer{}
++	println(outers['x'][1].config.text)
++	println(read_option(map[string]OptionItem{}))
++	println(read_data(Data(map[string]VariantItem{})))
++}

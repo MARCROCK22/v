@@ -1,0 +1,7 @@
+array parameter true [9, 1, 2] [9, 1, 2]
+map parameter true {9: 9, 1: 1, 2: 2} {9: 9, 1: 1, 2: 2}
+struct parameter true 13 13
+fixed array parameter true [13, 20] [13, 20]
+array 11012 11012 [9] [9]
+struct 11013 11013 10 10
+fixed array 31033 31033 [13, 20] [13, 20]

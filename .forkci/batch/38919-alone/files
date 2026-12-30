@@ -1,0 +1,6 @@
+vlib/v/parser/parser.v
+vlib/v/tests/c_struct_capitalized_fn_field_test.c.v
+vlib/v/tests/c_struct_capitalized_fn_field_test.h
+vlib/v/tests/parenthesized_import_name_test.v
+vlib/v/types/checker.v
+vlib/v/types/checker_tail_stmt.v

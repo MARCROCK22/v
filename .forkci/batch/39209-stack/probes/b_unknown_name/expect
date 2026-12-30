@@ -1,0 +1,2 @@
+rc=1
+main.v:10:12: error: undefined ident: `unknown_name`

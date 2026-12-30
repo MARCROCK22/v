@@ -1,0 +1,2 @@
+vlib/v/tests/comptime/comptime_for_global_and_promoted_field_test.v
+vlib/v/transform/comptime.v

@@ -1,0 +1,31 @@
+fn yes() bool {
+	return true
+}
+
+fn half(n int) ?int {
+	if n % 2 == 0 {
+		return n / 2
+	}
+	return none
+}
+
+fn word(n int) ?string {
+	if n % 2 == 0 {
+		return 'w${n}'
+	}
+	return none
+}
+
+const x = if yes() {
+	mut n := ''
+	for i in 0 .. 4 {
+		n += word(i) or { '-' }
+	}
+	n
+} else {
+	''
+}
+
+fn main() {
+	println(x)
+}

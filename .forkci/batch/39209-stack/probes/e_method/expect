@@ -1,0 +1,2 @@
+rc=1
+main.v:9:7: error: cannot evaluate `$if` condition `field.name.repeat(2)[0..1] in ['i']`
