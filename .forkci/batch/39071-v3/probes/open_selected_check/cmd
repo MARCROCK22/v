@@ -1,0 +1,1 @@
+"$V" $F -check . > out.txt 2>&1 && echo accepted || { echo refused; grep -m1 -oE "error: .*" out.txt >&2; }

@@ -1,0 +1,1 @@
+"$V" $F -o app . && ./app && "$V" $F -o app.c . && test -s app.c && echo c

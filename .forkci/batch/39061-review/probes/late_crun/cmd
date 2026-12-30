@@ -1,0 +1,1 @@
+"$V" $F crun main.v; "$V" $F crun main.v; sed -i "s/'one'/'two'/" main.v; "$V" $F crun main.v

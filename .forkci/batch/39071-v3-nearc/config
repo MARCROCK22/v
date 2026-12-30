@@ -1,0 +1,10 @@
+BASE_SHA=8b5595c7eeecc1e94fedbda81ae32bc64e9a4a28
+BASE_RUN_CFG=52624607664
+OSES='ubuntu-24.04'
+NEW_PROD=0
+PROBE_JOBS=6
+FLAGS='default'
+SELF=0
+NEAR='vlib/v/tests/module_cache_reuse_test.v vlib/v/tests/module_cache_reflection vlib/v/tests/main_type_named_like_module_type_in_generics vlib/v/tests/module_type_named_like_main_type vlib/v/tests/generic_box_of_main_type_named_like_lib_type vlib/v/tests/non_exhaustive_external_with_else_test.v vlib/v/compiler_tests/module_cache_declarations_test.v vlib/v/compiler_tests/module_cache_incremental_test.v vlib/v/compiler_tests/module_cache_inputs_test.v vlib/v/compiler_tests/module_cache_test.v vlib/v/compiler_tests/module_cache_units_test.v vlib/v/compiler_tests/native_and_builtin_module_cache_reuse_test.v vlib/v/compiler_tests/imported_enum_struct_default_array_test.v vlib/v/compiler_tests/default_clone_imported_enum_test.v vlib/v/compiler_tests/same_named_nested_imports_test.v vlib/v/compiler_tests/check_generic_instances_test.v vlib/v/compiler_tests/check_instance_in_match_arm_test.v vlib/v/compiler_tests/enum_match_return_checker_test.v vlib/v/compiler_tests/type_checker_errors_test.v'
+CDIFF=''
+

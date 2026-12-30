@@ -1,0 +1,1 @@
+"$V" $F run . 2> err.txt; grep -c "unused variable" err.txt
