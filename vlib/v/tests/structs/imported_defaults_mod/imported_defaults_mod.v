@@ -1,6 +1,6 @@
 module imported_defaults_mod
 
-import imported_defaults_dep
+import imported_defaults_dep { Group }
 
 pub struct LengthOrAuto {
 pub mut:
@@ -40,4 +40,14 @@ pub mut:
 	id         int
 	horizontal imported_defaults_dep.Scrollbar = imported_defaults_dep.Scrollbar.create(.horizontal)
 	vertical   imported_defaults_dep.Scrollbar = imported_defaults_dep.Scrollbar.create(.vertical)
+}
+
+pub struct Figure {
+pub:
+	width     int
+	shape     imported_defaults_dep.Shape   = imported_defaults_dep.Shape{}
+	reference &imported_defaults_dep.Shape  = &imported_defaults_dep.Shape{}
+	optional  ?imported_defaults_dep.Shape  = imported_defaults_dep.Shape{}
+	list      []imported_defaults_dep.Shape = [imported_defaults_dep.Shape{}]
+	group     Group                         = Group{}
 }

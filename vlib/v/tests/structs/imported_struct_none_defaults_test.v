@@ -74,3 +74,36 @@ fn test_nested_struct_none_defaults_in_main() {
 	assert value.edges.top.value or { 0.0 } == 2.5
 	assert value.edges.bottom.value == none
 }
+
+// `Shape{}` in a default of another module is the `Shape` of that module.
+type Shape = int | string
+
+struct Drawing {
+	figure imported_defaults_mod.Figure
+	shape  Shape = Shape{}
+}
+
+struct Page {
+	drawing Drawing
+}
+
+fn radius(shape imported_defaults_dep.Shape) int {
+	return if shape is imported_defaults_dep.Circle { shape.radius } else { -1 }
+}
+
+fn test_imported_struct_sum_type_defaults() {
+	figure := imported_defaults_mod.Figure{}
+	assert radius(figure.shape) == 7
+	assert radius(*figure.reference) == 7
+	assert radius(figure.optional or { imported_defaults_dep.Square{} }) == 7
+	assert radius(figure.list[0]) == 7
+	assert figure.group is []imported_defaults_dep.Shape
+	assert radius(imported_defaults_mod.Figure{ width: 1 }.shape) == 7
+	assert radius([]imported_defaults_mod.Figure{len: 2}[1].shape) == 7
+}
+
+fn test_nested_struct_sum_type_defaults_in_main() {
+	page := Page{}
+	assert page.drawing.shape is int
+	assert radius(page.drawing.figure.shape) == 7
+}

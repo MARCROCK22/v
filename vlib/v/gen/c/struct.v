@@ -862,6 +862,12 @@ fn (mut g FlatGen) gen_struct_init(id flat.NodeId) {
 		g.write('(${name})${initializer}')
 		return
 	}
+	if effective_type is types.SumType && node.children_count == 0 {
+		// The transformer lowers `Sum{}` to its first variant in a function body, but a field
+		// default that is emitted from its declaration still has the literal as it was written.
+		g.gen_default_value_for_type(effective_type)
+		return
+	}
 	if init_semantic_type !is types.OptionType && init_semantic_type !is types.ResultType
 		&& (effective_type !is types.Struct || g.struct_init_is_lowered_sum_literal(node))
 		&& g.gen_lowered_sum_init(node) {
@@ -2059,6 +2065,13 @@ fn (mut g FlatGen) gen_heap_struct_init(node flat.Node) {
 	// struct, it took another module's struct of that name, v.reflection's `SumType`
 	// for the program's own, and dropped the tag and variant as unknown fields.
 	if clean_init_type is types.SumType {
+		if node.children_count == 0 {
+			// `&Sum{}` in a field default, see gen_struct_init.
+			g.gen_default_value_for_type(types.Type(types.Pointer{
+				base_type: types.new_type_reference(clean_init_type)
+			}))
+			return
+		}
 		sum_ct := g.value_c_type(clean_init_type)
 		sum_name := g.resolve_sum_name(clean_init_type.source_type_id())
 		g.write('(${sum_ct}*)${g.heap_copy_fn(clean_init_type)}(&(${sum_ct}){')
