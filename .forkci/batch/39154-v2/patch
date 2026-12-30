@@ -1,0 +1,425 @@
+diff --git a/vlib/v/markused/decl_cache_and_const_roots_test.v b/vlib/v/markused/decl_cache_and_const_roots_test.v
+index 82e25736b21702da4376f5114581c0bae67a760f..a4eadf4f2ed1659206b824e171448c76a97fab95 100644
+--- a/vlib/v/markused/decl_cache_and_const_roots_test.v
++++ b/vlib/v/markused/decl_cache_and_const_roots_test.v
+@@ -184,6 +184,131 @@ fn main() {
+ 	assert full['f32.str']
+ }
+ 
++fn test_generic_usage_detection_follows_comparison_operators() {
++	declarations := 'module main
++struct Version {
++	n int
++}
++struct Release {
++	version Version
++}
++struct Box[T] {
++	value T
++}
++fn show[T](value T) string {
++	return "show \${value}"
++}
++fn same_text(a Version, b Version) bool {
++	return show(a.n) == show(b.n)
++}
++fn (a Box[T]) == (b Box[T]) bool {
++	return a.value == b.value
++}
++'
++	generic_equal := 'fn (a Version) == (b Version) bool {
++	return same_text(a, b)
++}
++'
++	generic_less := 'fn (a Version) < (b Version) bool {
++	return show(a.n) < show(b.n)
++}
++'
++	plain_equal := 'fn (a Version) == (b Version) bool {
++	return a.n == b.n
++}
++'
++	for i, case in [
++		[generic_equal, 'println(Version{1} in [Version{1}])', 'true'],
++		[generic_equal, 'println([Version{1}].contains(Version{1}))', 'true'],
++		[generic_equal, 'println(Release{Version{1}} == Release{Version{1}})', 'true'],
++		[generic_less, 'mut versions := [Version{2}, Version{1}]
++	versions.sort()', 'true'],
++		[plain_equal, 'println(Version{1} in [Version{1}])', 'false'],
++	] {
++		a, tc := checked_entry_source('comparison_operator_${i}', declarations + case[0] +
++			'fn main() {\n\t' + case[1] + '\n}\n')
++		_, uses_generics := mark_used_with_generic_usage(a, tc)
++		assert uses_generics.str() == case[2], case[1]
++	}
++}
++
++// The operators of these programs call a method of an interface field.
++fn test_generic_usage_detection_follows_interface_calls_of_comparison_operators() {
++	declarations := 'module main
++interface Named {
++	name() string
++}
++interface Labeled {
++	Named
++}
++struct Plain {
++	n int
++}
++struct Unused {}
++struct Item {
++	tag Named
++}
++struct Wrapped {
++	label Labeled
++}
++fn show[T](value T) string {
++	return "show \${value}"
++}
++fn (p Plain) name() string {
++	return "plain"
++}
++fn (u Unused) text() string {
++	return show(1)
++}
++'
++	generic_tag := 'struct Tag {
++	n int
++}
++fn (t Tag) name() string {
++	return show(t.n)
++}
++'
++	generic_base := 'struct Base {
++	n int
++}
++struct Tag {
++	Base
++}
++fn (b Base) name() string {
++	return show(b.n)
++}
++'
++	item_equal := 'fn (a Item) == (b Item) bool {
++	return a.tag.name() == b.tag.name()
++}
++'
++	item_less := 'fn text_of(tag Named) string {
++	return tag.name()
++}
++fn (a Item) < (b Item) bool {
++	return text_of(a.tag) < text_of(b.tag)
++}
++'
++	wrapped_equal := 'fn (a Wrapped) == (b Wrapped) bool {
++	return a.label.name() == b.label.name()
++}
++'
++	for i, case in [
++		[generic_tag + item_equal, 'println(Item{Tag{1}} in [Item{Tag{1}}])', 'true'],
++		[generic_base + item_equal, 'tag := Tag{Base: Base{1}}
++	println(Item{tag} in [Item{tag}])', 'true'],
++		[generic_tag + item_less, 'mut items := [Item{Tag{2}}, Item{Tag{1}}]
++	items.sort()', 'true'],
++		[generic_tag + wrapped_equal, 'println(Wrapped{Tag{1}} in [Wrapped{Tag{1}}])', 'true'],
++		[item_equal, 'println(Item{Plain{1}} in [Item{Plain{1}}])', 'false'],
++	] {
++		a, tc := checked_entry_source('interface_call_of_operator_${i}', declarations + case[0] +
++			'fn main() {\n\t' + case[1] + '\n}\n')
++		_, uses_generics := mark_used_with_generic_usage(a, tc)
++		assert uses_generics.str() == case[2], case[1]
++	}
++}
++
+ fn test_generic_usage_detection_follows_generic_struct_fields() {
+ 	a, tc := checked_entry_source('generic_detection', 'module main
+ struct Box[T] {
+diff --git a/vlib/v/markused/markused.v b/vlib/v/markused/markused.v
+index 02ce19ac082781f74fba6256b43a1047165c4e09..ad5dd3b9a674437d020e485d9071e1c7886b955a 100644
+--- a/vlib/v/markused/markused.v
++++ b/vlib/v/markused/markused.v
+@@ -1953,6 +1953,7 @@ fn mark_used_with_test_files(a &flat.FlatAst, tc &types.TypeChecker, test_files
+ 	}
+ 	if collector.detect_generics && !uses_generics {
+ 		uses_generics = collector.emitted_type_declarations_use_generics()
++			|| collector.comparison_operators_use_generics(fn_decl_lists)
+ 	}
+ 	if trace_markused {
+ 		eprintln('total_callees:')
+@@ -5581,6 +5582,82 @@ fn (c &CallCollector) emitted_type_declarations_use_generics() bool {
+ 	return false
+ }
+ 
++// comparison_operators_use_generics reports whether an overloaded `==` or `<` reaches generic code.
++// The lowering also calls these operators where the source does not name them: for `in`, `contains`,
++// `sort` and the comparison of a value that contains the type. It marks them as used itself, but
++// their generic calls need the monomorphization that this pass decides.
++// `fn_decl_lists` has every declaration of a name: `V.==` of an imported module does not hide the
++// one of `main`.
++fn (c &CallCollector) comparison_operators_use_generics(fn_decl_lists map[string][]FnDeclInfo) bool {
++	mut seen := map[int]bool{}
++	mut seen_interface_calls := map[string]bool{}
++	mut pending := []FnDeclInfo{}
++	for name, infos in fn_decl_lists {
++		if !name.ends_with('.==') && !name.ends_with('.<') { continue }
++		for info in infos {
++			if seen[int(info.node_id)] { continue }
++			seen[int(info.node_id)] = true
++			// The use of a concrete type of a generic receiver counts on its own.
++			if c.a.node(info.node_id).value.contains('[') { continue }
++			pending << info
++		}
++	}
++	for pending.len > 0 {
++		info := pending.pop()
++		node := c.a.node(info.node_id)
++		if node.generic_params().len > 0 { continue }
++		body := c.collect_body_with_generic_detection(node, info.module, c.imports(info.import_context), true)
++		if body.uses_generics { return true }
++		mut callees := c.tc.direct_dependencies(int(info.node_id))
++		callees << body.calls
++		for callee in callees {
++			for method_info in c.interface_call_decl_infos(callee, info.module, fn_decl_lists, mut seen_interface_calls) {
++				if !seen[int(method_info.node_id)] {
++					seen[int(method_info.node_id)] = true
++					pending << method_info
++				}
++			}
++			last_info := c.fn_decls[callee] or { continue }
++			callee_info := markused_alias_decl_info(callee, last_info, info.module, fn_decl_lists)
++			if !seen[int(callee_info.node_id)] {
++				seen[int(callee_info.node_id)] = true
++				pending << callee_info
++			}
++		}
++	}
++	return false
++}
++
++// interface_call_decl_infos returns the declarations that a call of `callee` can run if it is a
++// method of an interface, as in `a.tag.name()`: the method of every type that implements the
++// interface. `seen_calls` has the interface methods that were asked for before; they return nothing.
++fn (c &CallCollector) interface_call_decl_infos(callee string, caller_module string, fn_decl_lists map[string][]FnDeclInfo, mut seen_calls map[string]bool) []FnDeclInfo {
++	name := interface_dispatch_dotted_name(callee, c.tc) or { return []FnDeclInfo{} }
++	receiver_id := flat.source_type_existing_id(name.all_before_last('.')) or {
++		return []FnDeclInfo{}
++	}
++	iface_id := interface_name_for_receiver(receiver_id, caller_module, c.tc) or {
++		return []FnDeclInfo{}
++	}
++	method := name.all_after_last('.')
++	call_name := '${flat.source_type_name(iface_id)}.${method}'
++	if seen_calls[call_name] {
++		return []FnDeclInfo{}
++	}
++	seen_calls[call_name] = true
++	impls := if markused_is_ierror_interface_name(iface_id) {
++		c.tc.ierror_impl_names()
++	} else {
++		markused_interface_impl_names(iface_id, c.tc)
++	}
++	mut infos := []FnDeclInfo{}
++	for impl in impls {
++		impl_method := c.tc.concrete_method_signature_key(impl, method) or { continue }
++		infos << fn_decl_infos_for_queue_name(impl_method, fn_decl_lists, c.a, false)
++	}
++	return infos
++}
++
+ fn (c &CallCollector) parsed_type_uses_concrete_generics(typ types.Type, depth int) bool {
+ 	if depth > 16 {
+ 		return false
+diff --git a/vlib/v/tests/generic_call_in_operator_with_module_homonym/generic_call_in_operator_with_module_homonym_test.v b/vlib/v/tests/generic_call_in_operator_with_module_homonym/generic_call_in_operator_with_module_homonym_test.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..5ec427ebe01f2e584bab6e43af7640cba6220a60
+--- /dev/null
++++ b/vlib/v/tests/generic_call_in_operator_with_module_homonym/generic_call_in_operator_with_module_homonym_test.v
+@@ -0,0 +1,57 @@
++module main
++
++import versions
++
++// The module declares a `Version.==`, a `Release.==` and a `text_of` too, without generic calls.
++// The only generic calls of this program are in the declarations of this file with those names.
++struct Version {
++	n int
++}
++
++struct Release {
++	n int
++}
++
++struct Tag {
++	n int
++}
++
++fn show[T](value T) string {
++	return 'show ${value}'
++}
++
++fn (a Version) == (b Version) bool {
++	return show(a.n % 10) == show(b.n % 10)
++}
++
++fn text_of(release Release) string {
++	return show(release.n % 10)
++}
++
++fn (a Release) == (b Release) bool {
++	return text_of(a) == text_of(b)
++}
++
++fn (tags []Tag) text() string {
++	return show(tags[0].n % 10)
++}
++
++fn (a Tag) == (b Tag) bool {
++	return [a].text() == [b].text()
++}
++
++fn test_operator_named_like_one_of_the_module() {
++	assert Version{1} in [Version{3}, Version{11}]
++	assert Version{2} !in [Version{3}, Version{11}]
++	assert versions.Version{1} !in [versions.Version{11}]
++}
++
++fn test_callee_named_like_one_of_the_module() {
++	assert Release{1} in [Release{3}, Release{11}]
++	assert versions.Release{1} !in [versions.Release{11}]
++}
++
++fn test_method_of_an_array() {
++	assert Tag{1} in [Tag{3}, Tag{11}]
++	assert Tag{2} !in [Tag{3}, Tag{11}]
++}
+diff --git a/vlib/v/tests/generic_call_in_operator_with_module_homonym/v.mod b/vlib/v/tests/generic_call_in_operator_with_module_homonym/v.mod
+new file mode 100644
+index 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
+diff --git a/vlib/v/tests/generic_call_in_operator_with_module_homonym/versions/versions.v b/vlib/v/tests/generic_call_in_operator_with_module_homonym/versions/versions.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..bdf016339416dee3d676d1084741455d122a6bf5
+--- /dev/null
++++ b/vlib/v/tests/generic_call_in_operator_with_module_homonym/versions/versions.v
+@@ -0,0 +1,23 @@
++module versions
++
++pub struct Version {
++pub:
++	n int
++}
++
++pub fn (a Version) == (b Version) bool {
++	return a.n == b.n
++}
++
++pub struct Release {
++pub:
++	n int
++}
++
++pub fn (a Release) == (b Release) bool {
++	return text_of(a) == text_of(b)
++}
++
++fn text_of(release Release) string {
++	return release.n.str()
++}
+diff --git a/vlib/v/tests/generics/generic_call_in_interface_method_of_operator_test.v b/vlib/v/tests/generics/generic_call_in_interface_method_of_operator_test.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..281d0ba8945fa36a8fd0d1ce611515be09306bf2
+--- /dev/null
++++ b/vlib/v/tests/generics/generic_call_in_interface_method_of_operator_test.v
+@@ -0,0 +1,45 @@
++// https://github.com/vlang/v/issues/39154
++// The only generic call of this program is in `Tag.name`. Only the operators of `Item` reach it,
++// through an interface field, and no expression names these operators or the method.
++interface Named {
++	name() string
++}
++
++struct Tag {
++	n int
++}
++
++struct Item {
++	n   int
++	tag Named
++}
++
++fn show[T](value T) string {
++	return 'show ${value}'
++}
++
++fn (t Tag) name() string {
++	return show(t.n % 10)
++}
++
++fn (a Item) == (b Item) bool {
++	return a.tag.name() == b.tag.name()
++}
++
++fn (a Item) < (b Item) bool {
++	return a.tag.name() < b.tag.name()
++}
++
++fn test_in_and_contains() {
++	items := [Item{3, Tag{3}}, Item{11, Tag{11}}]
++	assert Item{1, Tag{1}} in items
++	assert Item{2, Tag{2}} !in items
++	assert items.contains(Item{13, Tag{13}})
++	assert items.index(Item{21, Tag{21}}) == 1
++}
++
++fn test_sort() {
++	mut items := [Item{3, Tag{3}}, Item{11, Tag{11}}, Item{2, Tag{2}}]
++	items.sort()
++	assert items.map(it.n) == [11, 2, 3]
++}
+diff --git a/vlib/v/tests/generics/generic_call_in_operator_reached_by_lowering_test.v b/vlib/v/tests/generics/generic_call_in_operator_reached_by_lowering_test.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..283d38d330530f0a2f77ba6d2234ef790123b8b9
+--- /dev/null
++++ b/vlib/v/tests/generics/generic_call_in_operator_reached_by_lowering_test.v
+@@ -0,0 +1,42 @@
++// https://github.com/vlang/v/issues/38923
++// The only generic calls of this program are in overloaded operators that no expression names.
++struct Version {
++	n int
++}
++
++struct Release {
++	version Version
++}
++
++fn show[T](value T) string {
++	return 'show ${value}'
++}
++
++fn (a Version) == (b Version) bool {
++	return show(a.n % 10) == show(b.n % 10)
++}
++
++fn (a Version) < (b Version) bool {
++	return show(a.n) < show(b.n)
++}
++
++fn test_in_and_contains() {
++	versions := [Version{3}, Version{11}]
++	assert Version{1} in versions
++	assert Version{2} !in versions
++	assert versions.contains(Version{13})
++	assert versions.index(Version{21}) == 1
++}
++
++fn test_a_struct_that_contains_the_type() {
++	same := Release{Version{1}} == Release{Version{11}}
++	assert same
++	other := Release{Version{1}} == Release{Version{2}}
++	assert !other
++}
++
++fn test_sort() {
++	mut versions := [Version{3}, Version{11}, Version{2}]
++	versions.sort()
++	assert versions.map(it.n) == [11, 2, 3]
++}

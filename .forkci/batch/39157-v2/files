@@ -1,0 +1,4 @@
+vlib/v/tests/generics/generics_from_modules/genericmodule/holder.v
+vlib/v/tests/generics/generics_from_modules/infer_struct_from_generic_field_homonym_test.v
+vlib/v/tests/generics/generics_from_modules/infer_struct_from_generic_field_test.v
+vlib/v/types/checker_tail_stmt.v

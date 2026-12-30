@@ -1,0 +1,18 @@
+type Id = int
+
+struct Box[T] {
+	item T
+}
+
+fn maybe[T](x T) ?T {
+	return x
+}
+
+fn item_of[U](x Box[U]) U {
+	y := x
+	return y.item
+}
+
+fn main() {
+	println(item_of(Box[Id]{1}))
+}
