@@ -1,0 +1,1 @@
+"$V" $F -nocolor -o prog . > log 2>&1; echo "rc=$?"; grep -oE "error: .*" log | head -4; grep -c "C compilation" log

@@ -1,0 +1,5 @@
+a int int int
+b string string string
+l []int []int []int
+int int
+[2]

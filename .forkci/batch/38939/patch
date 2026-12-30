@@ -1,0 +1,199 @@
+diff --git a/vlib/v/tests/imported_module_named_like_foreign_const/items/items.v b/vlib/v/tests/imported_module_named_like_foreign_const/items/items.v
+new file mode 100644
+index 0000000000..883731daef
+--- /dev/null
++++ b/vlib/v/tests/imported_module_named_like_foreign_const/items/items.v
+@@ -0,0 +1,32 @@
++module items
++
++pub fn clone() int {
++	return 200
++}
++
++pub fn reverse() string {
++	return 'module reverse'
++}
++
++pub fn first() int {
++	return 201
++}
++
++pub fn last() !int {
++	return 202
++}
++
++pub fn index(n int) ?int {
++	if n == 0 {
++		return none
++	}
++	return 203 + n
++}
++
++pub fn contains(n int) string {
++	return 'module contains ${n}'
++}
++
++pub fn repeat(n int) string {
++	return 'module repeat ${n}'
++}
+diff --git a/vlib/v/tests/imported_module_named_like_foreign_const/main_test.v b/vlib/v/tests/imported_module_named_like_foreign_const/main_test.v
+new file mode 100644
+index 0000000000..e05e3d7571
+--- /dev/null
++++ b/vlib/v/tests/imported_module_named_like_foreign_const/main_test.v
+@@ -0,0 +1,39 @@
++module main
++
++import items
++import store
++import words
++
++fn test_functions_named_like_array_methods() {
++	x := items.clone()
++	assert x == 200
++	assert items.reverse() == 'module reverse'
++	assert items.first() == 201
++	assert items.last()! == 202
++	assert items.index(1) or { 0 } == 204
++	assert items.index(0) or { 5 } == 5
++	assert items.contains(2) == 'module contains 2'
++	assert items.repeat(2) == 'module repeat 2'
++	assert '${items.clone()} ${items.contains(1)}' == '200 module contains 1'
++}
++
++fn test_functions_named_like_string_methods() {
++	assert words.to_upper() == 'module to_upper'
++	assert words.to_upper() + '!' == 'module to_upper!'
++	assert words.contains('w') == 'module contains w'
++	assert words.repeat(2) == 'module repeat 2'
++}
++
++fn generic[T](value T) string {
++	return '${value} ${items.clone()} ${words.to_upper()}'
++}
++
++fn test_generic_function() {
++	assert generic(1) == '1 200 module to_upper'
++	assert generic('a') == 'a 200 module to_upper'
++}
++
++fn test_the_constants_keep_their_methods() {
++	assert store.total() == 9
++	assert store.text() == 'OWNownown'
++}
+diff --git a/vlib/v/tests/imported_module_named_like_foreign_const/store/store.v b/vlib/v/tests/imported_module_named_like_foreign_const/store/store.v
+new file mode 100644
+index 0000000000..53b64d90ba
+--- /dev/null
++++ b/vlib/v/tests/imported_module_named_like_foreign_const/store/store.v
+@@ -0,0 +1,17 @@
++module store
++
++// main imports modules of these names and cannot see the constants.
++const items = [1, 2, 3]
++const words = 'own'
++
++pub fn total() int {
++	mut sum := 0
++	for item in items.clone() {
++		sum += item
++	}
++	return sum + items.first() + items.index(3)
++}
++
++pub fn text() string {
++	return words.to_upper() + words.repeat(2)
++}
+diff --git a/vlib/v/tests/imported_module_named_like_foreign_const/v.mod b/vlib/v/tests/imported_module_named_like_foreign_const/v.mod
+new file mode 100644
+index 0000000000..657879cdf3
+--- /dev/null
++++ b/vlib/v/tests/imported_module_named_like_foreign_const/v.mod
+@@ -0,0 +1,3 @@
++Module {
++	name: 'imported_module_named_like_foreign_const'
++}
+diff --git a/vlib/v/tests/imported_module_named_like_foreign_const/words/words.v b/vlib/v/tests/imported_module_named_like_foreign_const/words/words.v
+new file mode 100644
+index 0000000000..a806fab7e2
+--- /dev/null
++++ b/vlib/v/tests/imported_module_named_like_foreign_const/words/words.v
+@@ -0,0 +1,13 @@
++module words
++
++pub fn to_upper() string {
++	return 'module to_upper'
++}
++
++pub fn contains(s string) string {
++	return 'module contains ${s}'
++}
++
++pub fn repeat(n int) string {
++	return 'module repeat ${n}'
++}
+diff --git a/vlib/v/transform/comptime_string.v b/vlib/v/transform/comptime_string.v
+index 8b789c0213..5653663fe7 100644
+--- a/vlib/v/transform/comptime_string.v
++++ b/vlib/v/transform/comptime_string.v
+@@ -38,7 +38,8 @@ fn (t &Transformer) comptime_scalar_expr_in_context(id NodeId, depth int, module
+ 			}
+ 		}
+ 		.selector {
+-			if node.value == 'len' && node.children_count == 1 {
++			if node.value == 'len' && node.children_count == 1
++				&& !t.selector_base_is_module(node, allow_locals) {
+ 				base := t.comptime_scalar_expr_in_context(t.first_child(node), depth + 1, module_name, file, allow_locals) or { return none }
+ 				if base.typ == flat.source_type_string {
+ 					return ComptimeStringScalar{flat.source_type_int, base.value.len.str()}
+@@ -112,7 +113,10 @@ fn (t &Transformer) comptime_scalar_expr_in_context(id NodeId, depth int, module
+ 		.call {
+ 			if node.children_count == 0 { return none }
+ 			callee := t.first_child_node(node)
+-			if callee.kind != .selector || callee.children_count != 1 { return none }
++			if callee.kind != .selector || callee.children_count != 1
++				|| t.selector_base_is_module(callee, allow_locals) {
++				return none
++			}
+ 			receiver := t.comptime_scalar_expr_in_context(t.first_child(callee), depth + 1, module_name, file, allow_locals) or { return none }
+ 			if receiver.typ != flat.source_type_string { return none }
+ 			mut args := []string{}
+diff --git a/vlib/v/transform/fn.v b/vlib/v/transform/fn.v
+index 7c728e6ccc..7bcdf1d1b2 100644
+--- a/vlib/v/transform/fn.v
++++ b/vlib/v/transform/fn.v
+@@ -13239,6 +13239,25 @@ fn (mut t Transformer) add_generated_fn_decl_context(module_name string) {
+ 	}
+ }
+ 
++// selector_base_is_module reports whether `mod` in `mod.name` is an import of the file that the
++// selector was written in. A constant `mod`, of this module or of another one, is not the base
++// then. `allow_locals` is false for code outside of the current function, like a constant.
++fn (t &Transformer) selector_base_is_module(selector &Node, allow_locals bool) bool {
++	base := t.first_child_node(selector)
++	if base.kind != .ident || (allow_locals && t.raw_var_type(base.value) != 0) { return false }
++	// Template code belongs to the file that expands the template.
++	mut file_id := base.pos.id
++	for _ in 0 .. 8 {
++		call_site := t.a.template_call_sites[file_id] or { break }
++		file_id = call_site.id
++	}
++	mut file := t.cur_file
++	if source := t.a.source_files[file_id] {
++		file = source.name
++	}
++	return t.has_file_import(file, base.value) && t.current_module_global_type(base.value) == none
++}
++
+ // try_lower_builtin_call checks if a call is to a builtin that needs special lowering.
+ // Returns none for most calls so the caller falls through to generic call transform.
+ fn (mut t Transformer) try_lower_builtin_call(_id NodeId, node Node) ?NodeId {
+@@ -13266,7 +13285,7 @@ fn (mut t Transformer) try_lower_builtin_call(_id NodeId, node Node) ?NodeId {
+ 	}
+ 	if static_call := t.try_lower_static_assoc_call(_id, node) { return static_call }
+ 	method_callee := t.first_child_node(node)
+-	if is_selector(method_callee) {
++	if is_selector(method_callee) && !t.selector_base_is_module(method_callee, true) {
+ 		if move_call := t.try_lower_move_method_call(_id, node) { return move_call }
+ 		if channel_call := t.try_lower_channel_method_call(_id, node) { return channel_call }
+ 		if map_call := t.try_lower_map_method_call(_id, node) { return map_call }

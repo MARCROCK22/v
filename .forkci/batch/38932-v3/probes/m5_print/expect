@@ -1,0 +1,7 @@
+1
+generic{
+    n: 3
+}
+[generic{
+    n: 4
+}]

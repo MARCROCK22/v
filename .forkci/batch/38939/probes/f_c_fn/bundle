@@ -1,0 +1,356 @@
+@@@ ctl/v.mod
+Module {
+	name: 'repro'
+}
+@@@ ctl/a/shape/shape.v
+module shape
+
+pub fn pop_left() string {
+	return 'm_pop_left'
+}
+
+pub fn len() string {
+	return 'm_len'
+}
+
+pub fn runes() string {
+	return 'm_runes'
+}
+
+pub fn trim_space() string {
+	return 'm_trim_space'
+}
+
+pub fn to_upper() string {
+	return 'm_to_upper'
+}
+
+pub fn to_lower() string {
+	return 'm_to_lower'
+}
+
+pub fn capitalize() string {
+	return 'm_capitalize'
+}
+
+pub fn bytestr() string {
+	return 'm_bytestr'
+}
+
+pub fn fields() string {
+	return 'm_fields'
+}
+
+pub fn sort_with_compare(v int) string {
+	return 'm_sort_with_compare ${v}'
+}
+
+pub fn insert(v int) string {
+	return 'm_insert ${v}'
+}
+
+pub fn reserve(v int) string {
+	return 'm_reserve ${v}'
+}
+
+pub fn trim_n(v int) string {
+	return 'm_trim_n ${v}'
+}
+
+pub fn get(v int) string {
+	return 'm_get ${v}'
+}
+
+pub fn exists(v int) string {
+	return 'm_exists ${v}'
+}
+
+pub fn bin(v int) string {
+	return 'm_bin ${v}'
+}
+
+pub fn str_base(v int) string {
+	return 'm_str_base ${v}'
+}
+
+@@@ ctl/a/sites/sites.v
+module sites
+
+import a.shape
+
+fn gen[T](v T) {
+	println(v)
+	println(shape.pop_left())
+	println(shape.len())
+	println(shape.runes())
+	println(shape.trim_space())
+	println(shape.to_upper())
+	println(shape.to_lower())
+	println(shape.capitalize())
+	println(shape.bytestr())
+	println(shape.fields())
+	println(shape.sort_with_compare(3))
+	println(shape.insert(3))
+	println(shape.reserve(3))
+	println(shape.trim_n(3))
+	println(shape.get(3))
+	println(shape.exists(3))
+	println(shape.bin(3))
+	println(shape.str_base(3))
+	println(shape.pop_left() + '!')
+	println(shape.len() + '!')
+	println(shape.runes() + '!')
+	println(shape.trim_space() + '!')
+	println(shape.to_upper() + '!')
+	println(shape.to_lower() + '!')
+	println(shape.capitalize() + '!')
+	println(shape.bytestr() + '!')
+	println(shape.fields() + '!')
+	println(shape.sort_with_compare(3) + '!')
+	println(shape.insert(3) + '!')
+	println(shape.reserve(3) + '!')
+	println(shape.trim_n(3) + '!')
+	println(shape.get(3) + '!')
+	println(shape.exists(3) + '!')
+	println(shape.bin(3) + '!')
+	println(shape.str_base(3) + '!')
+}
+
+pub fn run() {
+	x := shape.pop_left()
+	println(x.len)
+	println(shape.pop_left())
+	println(shape.len())
+	println(shape.runes())
+	println(shape.trim_space())
+	println(shape.to_upper())
+	println(shape.to_lower())
+	println(shape.capitalize())
+	println(shape.bytestr())
+	println(shape.fields())
+	println(shape.sort_with_compare(3))
+	println(shape.insert(3))
+	println(shape.reserve(3))
+	println(shape.trim_n(3))
+	println(shape.get(3))
+	println(shape.exists(3))
+	println(shape.bin(3))
+	println(shape.str_base(3))
+	println(shape.pop_left() + '!')
+	println(shape.len() + '!')
+	println(shape.runes() + '!')
+	println(shape.trim_space() + '!')
+	println(shape.to_upper() + '!')
+	println(shape.to_lower() + '!')
+	println(shape.capitalize() + '!')
+	println(shape.bytestr() + '!')
+	println(shape.fields() + '!')
+	println(shape.sort_with_compare(3) + '!')
+	println(shape.insert(3) + '!')
+	println(shape.reserve(3) + '!')
+	println(shape.trim_n(3) + '!')
+	println(shape.get(3) + '!')
+	println(shape.exists(3) + '!')
+	println(shape.bin(3) + '!')
+	println(shape.str_base(3) + '!')
+	gen(1)
+	gen('s')
+}
+@@@ ctl/a/owner/owner.v
+module owner
+
+fn other() int {
+	return 77
+}
+
+pub fn n() int {
+	return 1
+}
+@@@ ctl/main.v
+module main
+
+import a.owner
+import a.sites
+
+fn main() {
+	println(owner.n())
+	sites.run()
+}
+@@@ clash/v.mod
+Module {
+	name: 'repro'
+}
+@@@ clash/a/shape/shape.v
+module shape
+
+pub fn pop_left() string {
+	return 'm_pop_left'
+}
+
+pub fn len() string {
+	return 'm_len'
+}
+
+pub fn runes() string {
+	return 'm_runes'
+}
+
+pub fn trim_space() string {
+	return 'm_trim_space'
+}
+
+pub fn to_upper() string {
+	return 'm_to_upper'
+}
+
+pub fn to_lower() string {
+	return 'm_to_lower'
+}
+
+pub fn capitalize() string {
+	return 'm_capitalize'
+}
+
+pub fn bytestr() string {
+	return 'm_bytestr'
+}
+
+pub fn fields() string {
+	return 'm_fields'
+}
+
+pub fn sort_with_compare(v int) string {
+	return 'm_sort_with_compare ${v}'
+}
+
+pub fn insert(v int) string {
+	return 'm_insert ${v}'
+}
+
+pub fn reserve(v int) string {
+	return 'm_reserve ${v}'
+}
+
+pub fn trim_n(v int) string {
+	return 'm_trim_n ${v}'
+}
+
+pub fn get(v int) string {
+	return 'm_get ${v}'
+}
+
+pub fn exists(v int) string {
+	return 'm_exists ${v}'
+}
+
+pub fn bin(v int) string {
+	return 'm_bin ${v}'
+}
+
+pub fn str_base(v int) string {
+	return 'm_str_base ${v}'
+}
+
+@@@ clash/a/sites/sites.v
+module sites
+
+import a.shape
+
+fn gen[T](v T) {
+	println(v)
+	println(shape.pop_left())
+	println(shape.len())
+	println(shape.runes())
+	println(shape.trim_space())
+	println(shape.to_upper())
+	println(shape.to_lower())
+	println(shape.capitalize())
+	println(shape.bytestr())
+	println(shape.fields())
+	println(shape.sort_with_compare(3))
+	println(shape.insert(3))
+	println(shape.reserve(3))
+	println(shape.trim_n(3))
+	println(shape.get(3))
+	println(shape.exists(3))
+	println(shape.bin(3))
+	println(shape.str_base(3))
+	println(shape.pop_left() + '!')
+	println(shape.len() + '!')
+	println(shape.runes() + '!')
+	println(shape.trim_space() + '!')
+	println(shape.to_upper() + '!')
+	println(shape.to_lower() + '!')
+	println(shape.capitalize() + '!')
+	println(shape.bytestr() + '!')
+	println(shape.fields() + '!')
+	println(shape.sort_with_compare(3) + '!')
+	println(shape.insert(3) + '!')
+	println(shape.reserve(3) + '!')
+	println(shape.trim_n(3) + '!')
+	println(shape.get(3) + '!')
+	println(shape.exists(3) + '!')
+	println(shape.bin(3) + '!')
+	println(shape.str_base(3) + '!')
+}
+
+pub fn run() {
+	x := shape.pop_left()
+	println(x.len)
+	println(shape.pop_left())
+	println(shape.len())
+	println(shape.runes())
+	println(shape.trim_space())
+	println(shape.to_upper())
+	println(shape.to_lower())
+	println(shape.capitalize())
+	println(shape.bytestr())
+	println(shape.fields())
+	println(shape.sort_with_compare(3))
+	println(shape.insert(3))
+	println(shape.reserve(3))
+	println(shape.trim_n(3))
+	println(shape.get(3))
+	println(shape.exists(3))
+	println(shape.bin(3))
+	println(shape.str_base(3))
+	println(shape.pop_left() + '!')
+	println(shape.len() + '!')
+	println(shape.runes() + '!')
+	println(shape.trim_space() + '!')
+	println(shape.to_upper() + '!')
+	println(shape.to_lower() + '!')
+	println(shape.capitalize() + '!')
+	println(shape.bytestr() + '!')
+	println(shape.fields() + '!')
+	println(shape.sort_with_compare(3) + '!')
+	println(shape.insert(3) + '!')
+	println(shape.reserve(3) + '!')
+	println(shape.trim_n(3) + '!')
+	println(shape.get(3) + '!')
+	println(shape.exists(3) + '!')
+	println(shape.bin(3) + '!')
+	println(shape.str_base(3) + '!')
+	gen(1)
+	gen('s')
+}
+@@@ clash/a/owner/owner.v
+module owner
+
+fn shape() int {
+	return 77
+}
+
+pub fn n() int {
+	return 1
+}
+@@@ clash/main.v
+module main
+
+import a.owner
+import a.sites
+
+fn main() {
+	println(owner.n())
+	sites.run()
+}

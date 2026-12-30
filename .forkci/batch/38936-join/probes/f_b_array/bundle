@@ -1,0 +1,256 @@
+@@@ ctl/v.mod
+Module {
+	name: 'repro'
+}
+@@@ ctl/a/shape/shape.v
+module shape
+
+pub fn str() string {
+	return 'm_str'
+}
+
+pub fn free() string {
+	return 'm_free'
+}
+
+pub fn wait() string {
+	return 'm_wait'
+}
+
+pub fn move() string {
+	return 'm_move'
+}
+
+pub fn hex() string {
+	return 'm_hex'
+}
+
+pub fn to_owned() string {
+	return 'm_to_owned'
+}
+
+pub fn clear() string {
+	return 'm_clear'
+}
+
+pub fn any(v int) string {
+	return 'm_any ${v}'
+}
+
+pub fn all(v int) string {
+	return 'm_all ${v}'
+}
+
+pub fn filter(v int) string {
+	return 'm_filter ${v}'
+}
+
+pub fn try_push(v int) string {
+	return 'm_try_push ${v}'
+}
+
+@@@ ctl/a/sites/sites.v
+module sites
+
+import a.shape
+
+fn gen[T](v T) {
+	println(v)
+	println(shape.str())
+	println(shape.free())
+	println(shape.wait())
+	println(shape.move())
+	println(shape.hex())
+	println(shape.to_owned())
+	println(shape.clear())
+	println(shape.any(3))
+	println(shape.all(3))
+	println(shape.filter(3))
+	println(shape.try_push(3))
+	println(shape.str() + '!')
+	println(shape.free() + '!')
+	println(shape.wait() + '!')
+	println(shape.move() + '!')
+	println(shape.hex() + '!')
+	println(shape.to_owned() + '!')
+	println(shape.clear() + '!')
+	println(shape.any(3) + '!')
+	println(shape.all(3) + '!')
+	println(shape.filter(3) + '!')
+	println(shape.try_push(3) + '!')
+}
+
+pub fn run() {
+	x := shape.str()
+	println(x.len)
+	println(shape.str())
+	println(shape.free())
+	println(shape.wait())
+	println(shape.move())
+	println(shape.hex())
+	println(shape.to_owned())
+	println(shape.clear())
+	println(shape.any(3))
+	println(shape.all(3))
+	println(shape.filter(3))
+	println(shape.try_push(3))
+	println(shape.str() + '!')
+	println(shape.free() + '!')
+	println(shape.wait() + '!')
+	println(shape.move() + '!')
+	println(shape.hex() + '!')
+	println(shape.to_owned() + '!')
+	println(shape.clear() + '!')
+	println(shape.any(3) + '!')
+	println(shape.all(3) + '!')
+	println(shape.filter(3) + '!')
+	println(shape.try_push(3) + '!')
+	gen(1)
+	gen('s')
+}
+@@@ ctl/a/owner/owner.v
+module owner
+
+const other = [1, 2]
+
+pub fn n() int {
+	return 1
+}
+@@@ ctl/main.v
+module main
+
+import a.owner
+import a.sites
+
+fn main() {
+	println(owner.n())
+	sites.run()
+}
+@@@ clash/v.mod
+Module {
+	name: 'repro'
+}
+@@@ clash/a/shape/shape.v
+module shape
+
+pub fn str() string {
+	return 'm_str'
+}
+
+pub fn free() string {
+	return 'm_free'
+}
+
+pub fn wait() string {
+	return 'm_wait'
+}
+
+pub fn move() string {
+	return 'm_move'
+}
+
+pub fn hex() string {
+	return 'm_hex'
+}
+
+pub fn to_owned() string {
+	return 'm_to_owned'
+}
+
+pub fn clear() string {
+	return 'm_clear'
+}
+
+pub fn any(v int) string {
+	return 'm_any ${v}'
+}
+
+pub fn all(v int) string {
+	return 'm_all ${v}'
+}
+
+pub fn filter(v int) string {
+	return 'm_filter ${v}'
+}
+
+pub fn try_push(v int) string {
+	return 'm_try_push ${v}'
+}
+
+@@@ clash/a/sites/sites.v
+module sites
+
+import a.shape
+
+fn gen[T](v T) {
+	println(v)
+	println(shape.str())
+	println(shape.free())
+	println(shape.wait())
+	println(shape.move())
+	println(shape.hex())
+	println(shape.to_owned())
+	println(shape.clear())
+	println(shape.any(3))
+	println(shape.all(3))
+	println(shape.filter(3))
+	println(shape.try_push(3))
+	println(shape.str() + '!')
+	println(shape.free() + '!')
+	println(shape.wait() + '!')
+	println(shape.move() + '!')
+	println(shape.hex() + '!')
+	println(shape.to_owned() + '!')
+	println(shape.clear() + '!')
+	println(shape.any(3) + '!')
+	println(shape.all(3) + '!')
+	println(shape.filter(3) + '!')
+	println(shape.try_push(3) + '!')
+}
+
+pub fn run() {
+	x := shape.str()
+	println(x.len)
+	println(shape.str())
+	println(shape.free())
+	println(shape.wait())
+	println(shape.move())
+	println(shape.hex())
+	println(shape.to_owned())
+	println(shape.clear())
+	println(shape.any(3))
+	println(shape.all(3))
+	println(shape.filter(3))
+	println(shape.try_push(3))
+	println(shape.str() + '!')
+	println(shape.free() + '!')
+	println(shape.wait() + '!')
+	println(shape.move() + '!')
+	println(shape.hex() + '!')
+	println(shape.to_owned() + '!')
+	println(shape.clear() + '!')
+	println(shape.any(3) + '!')
+	println(shape.all(3) + '!')
+	println(shape.filter(3) + '!')
+	println(shape.try_push(3) + '!')
+	gen(1)
+	gen('s')
+}
+@@@ clash/a/owner/owner.v
+module owner
+
+const shape = [1, 2]
+
+pub fn n() int {
+	return 1
+}
+@@@ clash/main.v
+module main
+
+import a.owner
+import a.sites
+
+fn main() {
+	println(owner.n())
+	sites.run()
+}

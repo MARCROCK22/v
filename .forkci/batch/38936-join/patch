@@ -1,0 +1,2528 @@
+diff --git a/vlib/v/driver/driver.v b/vlib/v/driver/driver.v
+index 08b23bd832..2b49323126 100644
+--- a/vlib/v/driver/driver.v
++++ b/vlib/v/driver/driver.v
+@@ -16588,6 +16588,7 @@ pub fn run(args []string) {
+ 		}
+ 	}
+ 	p.resolve_comptime_string_declarations()
++	p.resolve_comptime_import_conditions()
+ 	p.release_source_storage()
+ 	diagnostic_root := if is_selfhost {
+ 		diagnostic_root_for_input(input_file, user_files)
+diff --git a/vlib/v/flat/flat.v b/vlib/v/flat/flat.v
+index 1003f68c54..a545be5f35 100644
+--- a/vlib/v/flat/flat.v
++++ b/vlib/v/flat/flat.v
+@@ -1120,7 +1120,8 @@ pub mut:
+ 	comptime_skipped_decl_names map[string]bool
+ 	// Every name that qualifies another (`name.`) in such a skipped body, keyed by
+ 	// comptime_skipped_decl_key. An import used only on another target, as in
+-	// `$if prealloc { platform.enter_persistent() }`, is not unused.
++	// `$if prealloc { platform.enter_persistent() }`, is not unused. Neither is one
++	// that only a `$if` condition reads, as in `$if config.size == 5`.
+ 	comptime_skipped_qualifiers map[string]bool
+ 	// Goto label operands use the same key format, but are not local-name uses.
+ 	comptime_skipped_goto_labels map[string]bool
+diff --git a/vlib/v/gen/c/cleanc.v b/vlib/v/gen/c/cleanc.v
+index 02c48e4a7c..bc9b12ba85 100644
+--- a/vlib/v/gen/c/cleanc.v
++++ b/vlib/v/gen/c/cleanc.v
+@@ -15928,7 +15928,7 @@ fn (mut g FlatGen) sum_cast_actual_type(id flat.NodeId) types.Type {
+ 					return scope_type
+ 				}
+ 			}
+-			if const_type := g.const_ident_type(node.value) {
++			if const_type := g.const_ident_type(node) {
+ 				if const_type !is types.Void && const_type !is types.Unknown {
+ 					return const_type
+ 				}
+@@ -16788,28 +16788,52 @@ fn (g &FlatGen) is_const_alias_name(name string) bool {
+ 	return g.const_primary_name(name) != name
+ }
+ 
+-// const_ref_name supports const ref name handling for FlatGen.
+-fn (g &FlatGen) const_ref_name(name string) string {
+-	if !name.contains('.') {
+-		cur_qname := g.const_storage_name(g.tc.cur_module, name)
+-		if cur_qname in g.const_vals {
+-			return cur_qname
++// const_ref_name_in_module returns the constant that the bare `name` names in `file`, a file
++// of `module_name`: one of that module, of builtin or, in a V script, of `os`. It is never one
++// of another module.
++fn (g &FlatGen) const_ref_name_in_module(name string, module_name string, file string) string {
++	qname := g.const_storage_name(module_name, name)
++	if qname in g.const_vals {
++		return qname
++	}
++	if name in g.const_vals {
++		mod := g.const_modules[name] or { '' }
++		if mod.len == 0 || mod == module_name || mod == 'builtin' || (module_name in ['', 'main',
++			'builtin'] && mod in ['', 'main', 'builtin']) {
++			return g.const_primary_name(name)
+ 		}
+-		if name in g.const_vals {
+-			mod := g.const_modules[name] or { '' }
+-			if mod.len == 0 || mod == g.tc.cur_module || mod == 'builtin' || (g.tc.cur_module in [
+-				'',
+-				'main',
+-				'builtin',
+-			] && mod in ['', 'main', 'builtin']) {
+-				return g.const_primary_name(name)
+-			}
++	}
++	if key := g.tc.vsh_os_const_key_in_file(name, file) {
++		if key in g.const_vals {
++			return key
+ 		}
+-		if !name.contains('__') {
+-			if unique := g.unique_const_ref_name(name) {
+-				return unique
+-			}
+-			return ''
++	}
++	return ''
++}
++
++// const_ref_name_for_ident returns the constant that an identifier names. The module that
++// the identifier was written in decides: a field default, a constant initializer or a generic
++// body can be generated while another module is current.
++fn (g &FlatGen) const_ref_name_for_ident(node &flat.Node) string {
++	name := node.value
++	if name.contains('.') || name.contains('__') {
++		return g.const_ref_name(name)
++	}
++	if !g.is_const_short_name(name) {
++		return ''
++	}
++	file := g.tc.source_file_at(node.pos) or {
++		return g.const_ref_name_in_module(name, g.tc.cur_module, g.tc.cur_file)
++	}
++	return g.const_ref_name_in_module(name, g.tc.module_of_file(file), file)
++}
++
++// const_ref_name returns the constant that `name` names in the current module.
++fn (g &FlatGen) const_ref_name(name string) string {
++	if !name.contains('.') {
++		const_name := g.const_ref_name_in_module(name, g.tc.cur_module, g.tc.cur_file)
++		if const_name.len > 0 || !name.contains('__') {
++			return const_name
+ 		}
+ 	}
+ 	if name in g.const_vals {
+@@ -16850,6 +16874,24 @@ fn (g &FlatGen) const_ref_name(name string) string {
+ 	return ''
+ }
+ 
++// is_const_short_name reports whether a constant of any module has the short name `name`.
++fn (g &FlatGen) is_const_short_name(name string) bool {
++	if isnil(g.const_short_index) || !g.const_short_index.built {
++		return true
++	}
++	return name in g.const_short_index.entries || name in g.const_vals
++}
++
++// fixed_array_len_const_name returns the constant that a bare name in the text of an array
++// length names. The text does not say in which module it was written.
++fn (g &FlatGen) fixed_array_len_const_name(name string) string {
++	const_name := g.const_ref_name(name)
++	if const_name.len > 0 || name.contains('.') || name.contains('__') {
++		return const_name
++	}
++	return g.unique_const_ref_name(name) or { '' }
++}
++
+ fn (g &FlatGen) unique_const_ref_name(short_name string) ?string {
+ 	// Iterating every const per query cost ~70us a call. Normal generation
+ 	// freezes the short-name index before workers start; the lazy build remains
+@@ -16929,7 +16971,7 @@ fn (g &FlatGen) const_ref_name_from_node(node &flat.Node) string {
+ 		return g.const_ref_name_from_node(g.a.node(g.a.child(node, 0)))
+ 	}
+ 	if node.kind == .ident {
+-		return g.const_ref_name(node.value)
++		return g.const_ref_name_for_ident(node)
+ 	}
+ 	if node.kind == .selector && node.children_count > 0 {
+ 		base := g.a.node(g.a.child(node, 0))
+@@ -16971,35 +17013,11 @@ fn (g &FlatGen) build_unique_const_ref_names() map[string]string {
+ 	return unique_index
+ }
+ 
+-fn (g &FlatGen) const_ref_name_fast_for_collect(name string, unique_index map[string]string) string {
+-	if name.contains('.') || name.contains('__') {
+-		return g.const_ref_name(name)
+-	}
+-	cur_qname := g.const_storage_name(g.tc.cur_module, name)
+-	if cur_qname in g.const_vals {
+-		return cur_qname
+-	}
+-	if name in g.const_vals {
+-		mod := g.const_modules[name] or { '' }
+-		if mod.len == 0 || mod == g.tc.cur_module || mod == 'builtin' || (g.tc.cur_module in [
+-			'',
+-			'main',
+-			'builtin',
+-		] && mod in ['', 'main', 'builtin']) {
+-			return g.const_primary_name(name)
+-		}
+-	}
+-	if unique := unique_index[name] {
+-		return unique
+-	}
+-	return ''
+-}
+-
+-// cgen_name_may_be_const_ref is false when const_ref_name_fast_for_collect
+-// cannot resolve `name`, or a selector member `name`, to any const: every const
+-// it can return is named `name` in its last component, and such short names are
+-// either bare const keys or keys of the unique short-name index (which has every
+-// short name of a qualified const, ambiguous ones included).
++// cgen_name_may_be_const_ref is false when const_ref_name cannot resolve `name`, or a
++// selector member `name`, to any const: every const it can return is named `name` in its
++// last component, and such short names are either bare const keys or keys of the unique
++// short-name index (which has every short name of a qualified const, ambiguous ones
++// included).
+ @[inline]
+ fn cgen_name_may_be_const_ref(name string, unique_index map[string]string, const_vals map[string]flat.NodeId) bool {
+ 	if name.contains('.') || name.contains('__') {
+@@ -17023,7 +17041,7 @@ fn (g &FlatGen) const_ref_name_from_node_cached_for_collect(node flat.Node, uniq
+ 		if cached := cache[cache_key] {
+ 			return cached
+ 		}
+-		const_name := g.const_ref_name_fast_for_collect(node.value, unique_index)
++		const_name := g.const_ref_name(node.value)
+ 		cache[cache_key] = const_name
+ 		return const_name
+ 	}
+@@ -17049,7 +17067,7 @@ fn (g &FlatGen) const_ref_name_from_node_cached_for_collect(node flat.Node, uniq
+ 		resolved_base := g.selector_base_module_for_member(base.value, node.value) or {
+ 			base.value
+ 		}
+-		const_name := g.const_ref_name_fast_for_collect('${resolved_base}.${node.value}', unique_index)
++		const_name := g.const_ref_name('${resolved_base}.${node.value}')
+ 		cache[cache_key] = const_name
+ 		return const_name
+ 	}
+@@ -18238,7 +18256,7 @@ fn (mut g FlatGen) fixed_array_len_raw(raw_len string, fallback int) string {
+ 	if expr := g.fixed_array_len_c_expr(raw_len) {
+ 		return expr
+ 	}
+-	const_name := g.const_ref_name(raw_len)
++	const_name := g.fixed_array_len_const_name(raw_len)
+ 	if const_name.len > 0 {
+ 		expr := g.const_expr_to_string(g.const_vals[const_name], []string{})
+ 		if trimmed_space(expr).len > 0 {
+@@ -18291,7 +18309,7 @@ fn (mut g FlatGen) fixed_array_len_c_expr(raw_len string) ?string {
+ 					continue
+ 				}
+ 			}
+-			const_name := g.const_ref_name(ident)
++			const_name := g.fixed_array_len_const_name(ident)
+ 			if const_name.len > 0 {
+ 				expr := g.const_expr_to_string(g.const_vals[const_name], []string{})
+ 				if trimmed_space(expr).len > 0 {
+@@ -18984,7 +19002,7 @@ fn (mut g FlatGen) gen_nonliteral_expr(id flat.NodeId, node &flat.Node) {
+ 			const_name := if current_const_name.len > 0 {
+ 				current_const_name
+ 			} else if !is_local && global_name.len == 0 {
+-				g.const_ref_name(ident_value)
++				g.const_ref_name_for_ident(node)
+ 			} else {
+ 				''
+ 			}
+@@ -30364,7 +30382,7 @@ fn (mut g FlatGen) is_const_expr_inner(id flat.NodeId, mut visiting map[int]bool
+ 			// A param or local is never a compile-time constant, even when a const
+ 			// with the same name exists in this or another module.
+ 			!g.ident_is_local_binding(node.value)
+-				&& g.const_ref_is_static(node.value, mut visiting)
++				&& g.const_ref_is_static(g.const_ref_name_from_node(node), mut visiting)
+ 		}
+ 		.selector {
+ 			const_name := g.const_ref_name_from_node(node)
+@@ -30437,8 +30455,7 @@ fn (mut g FlatGen) cast_target_is_interface(target_type_id u32) bool {
+ 	return cgen_unalias_type(g.tc.parse_type(target_type_id)) is types.Interface
+ }
+ 
+-fn (mut g FlatGen) const_ref_is_static(name string, mut visiting map[int]bool) bool {
+-	const_name := g.const_ref_name(name)
++fn (mut g FlatGen) const_ref_is_static(const_name string, mut visiting map[int]bool) bool {
+ 	if const_name.len == 0 {
+ 		return false
+ 	}
+diff --git a/vlib/v/gen/c/const_call_name_filter_test.v b/vlib/v/gen/c/const_call_name_filter_test.v
+index d0f17abd98..acfcb443f0 100644
+--- a/vlib/v/gen/c/const_call_name_filter_test.v
++++ b/vlib/v/gen/c/const_call_name_filter_test.v
+@@ -79,8 +79,11 @@ fn test_const_call_name_filter_preserves_function_constants_and_local_shadowing(
+ 	g.const_vals['library.callback'] = target
+ 	g.const_modules['library.callback'] = 'library'
+ 	g.precompute_const_short_index()
+-	assert g.call_target_name(alias) == 'target'
+ 	assert g.call_target_name(selector) == 'target'
++	// The bare name is the constant only in the code of its own module.
++	assert g.call_target_name(alias) == 'callback'
++	tc.cur_module = 'library'
++	assert g.call_target_name(alias) == 'target'
+ 	// A same-spelled function declaration wins over a module constant.
+ 	tc.fn_ret_types['callback'] = types.Type(types.int_)
+ 	assert g.call_target_name(alias) == 'callback'
+diff --git a/vlib/v/gen/c/fn.v b/vlib/v/gen/c/fn.v
+index 8dd34187e4..f5f7df91b9 100644
+--- a/vlib/v/gen/c/fn.v
++++ b/vlib/v/gen/c/fn.v
+@@ -2777,6 +2777,24 @@ fn (g &FlatGen) selector_base_is_local_value(name string) bool {
+ 	return false
+ }
+ 
++// selector_base_names_import reports whether the ident is the module in `mod.name`, although a
++// constant may have that name too. As in gen_selector, the imports of the file come first.
++fn (g &FlatGen) selector_base_names_import(id flat.NodeId, node &flat.Node) bool {
++	if g.const_call_name_is_absent(node) {
++		return false
++	}
++	if g.import_alias_module_for_file(node.value, g.cur_fn_source_file) == none
++		&& g.import_alias_module_for_file(node.value, g.tc.cur_file) == none {
++		return false
++	}
++	parent_id := g.a.parent(id)
++	if int(parent_id) < 0 {
++		return false
++	}
++	parent := g.a.node(parent_id)
++	return parent.kind == .selector && g.a.child(parent, 0) == id
++}
++
+ fn (g &FlatGen) has_import_alias(alias string) bool {
+ 	if _ := g.import_alias_module(alias) {
+ 		return true
+@@ -4206,7 +4224,7 @@ fn (g &FlatGen) c_string_pointer_arg(arg_node flat.Node, expected &types.Type) b
+ 		return arg_node.value.starts_with('c:')
+ 	}
+ 	if arg_node.kind == .ident {
+-		const_name := g.const_ref_name(arg_node.value)
++		const_name := g.const_ref_name_for_ident(arg_node)
+ 		if const_name.len == 0 {
+ 			return false
+ 		}
+@@ -11319,29 +11337,15 @@ fn (g &FlatGen) global_name_for_ident(name string) ?string {
+ 	return none
+ }
+ 
+-fn (g &FlatGen) const_ident_type(name string) ?types.Type {
+-	if typ := g.tc.const_types[name] {
+-		return typ
+-	}
+-	qname := qualify_name_in_module(g.tc.cur_module, name)
+-	if qname != name {
+-		if typ := g.tc.const_types[qname] {
+-			return typ
+-		}
+-	}
+-	if key := g.tc.const_suffixes[name] {
+-		if key.len > 0 {
+-			if typ := g.tc.const_types[key] {
+-				return typ
+-			}
+-		}
+-	}
+-	return none
++// const_ident_type returns the type of the constant that an identifier names.
++fn (g &FlatGen) const_ident_type(node &flat.Node) ?types.Type {
++	key := g.tc.const_key_for_ident(node)?
++	return g.tc.const_types[key] or { return none }
+ }
+ 
+ fn (g &FlatGen) const_type_for_arg_node(node flat.Node) ?types.Type {
+ 	if node.kind == .ident {
+-		return g.const_ident_type(node.value)
++		return g.const_ident_type(node)
+ 	}
+ 	if node.kind == .selector && node.children_count > 0 {
+ 		base := g.a.child_node(&node, 0)
+@@ -12056,6 +12060,12 @@ fn (g &FlatGen) const_fn_call_type(node flat.Node, key string, expr_id flat.Node
+ }
+ 
+ fn (g &FlatGen) const_key_for_call_target(node &flat.Node) ?string {
++	if node.kind == .index && node.children_count > 0 {
++		return g.const_key_for_call_target(g.a.child_node(node, 0))
++	}
++	if node.kind == .ident && !node.value.contains('.') {
++		return g.tc.const_key_for_ident(node)
++	}
+ 	name := g.call_target_key(node)
+ 	if name.len == 0 {
+ 		return none
+@@ -18487,7 +18497,7 @@ fn (g &FlatGen) arg_is_const_ident(arg_node flat.Node) bool {
+ 	if _ := g.current_param_type(arg_node.value) {
+ 		return false
+ 	}
+-	const_name := g.const_ref_name(arg_node.value)
++	const_name := g.const_ref_name_for_ident(arg_node)
+ 	if owner := g.tc.cur_scope.lookup_owner_id(arg_node.name_id()) {
+ 		key := owner.storage_key()
+ 		if !owner.belongs_to_scope(g.tc.file_scope) && key.len > 0
+@@ -18499,7 +18509,7 @@ fn (g &FlatGen) arg_is_const_ident(arg_node flat.Node) bool {
+ 	if const_name.len > 0 {
+ 		return true
+ 	}
+-	if _ := g.const_ident_type(arg_node.value) {
++	if _ := g.const_ident_type(arg_node) {
+ 		return true
+ 	}
+ 	return false
+diff --git a/vlib/v/gen/c/stmt.v b/vlib/v/gen/c/stmt.v
+index 468666ecea..1a112c216e 100644
+--- a/vlib/v/gen/c/stmt.v
++++ b/vlib/v/gen/c/stmt.v
+@@ -8287,12 +8287,16 @@ fn (g &FlatGen) usable_expr_type_reference_uncached(id flat.NodeId) &types.Type
+ 					return g.tc.intern_type_reference(typ)
+ 				}
+ 			}
++			// The module in `mod.name` has no type, even if a constant is named `mod`.
++			if !is_local && g.selector_base_names_import(id, node) {
++				return g.tc.intern_type_reference(types.Type(types.Unknown{}))
++			}
+ 			if is_local {
+ 				if typ := g.global_type_for_ident(node.value) {
+ 					return g.tc.intern_type_reference(typ)
+ 				}
+ 			}
+-			if typ := g.const_ident_type(node.value) {
++			if typ := g.const_ident_type(node) {
+ 				return g.tc.intern_type_reference(typ)
+ 			}
+ 			if typ := g.fn_value_type_for_ident(node.value) {
+diff --git a/vlib/v/gen/wasm/gen.v b/vlib/v/gen/wasm/gen.v
+index 22f31709d9..aca024d90f 100644
+--- a/vlib/v/gen/wasm/gen.v
++++ b/vlib/v/gen/wasm/gen.v
+@@ -1517,7 +1517,7 @@ fn (mut g Gen) gen_expr(id flat.NodeId) WType {
+ 				return g.global_wtype[gkey]
+ 			}
+ 			// Top-level consts are inlined from their recorded value expression.
+-			if cid := g.const_value_node(node.value) {
++			if cid := g.ident_const_node(node) {
+ 				return g.gen_expr(cid)
+ 			}
+ 			g.warn('unknown ident: ${node.value}')
+@@ -1566,7 +1566,7 @@ fn (mut g Gen) gen_expr(id flat.NodeId) WType {
+ // selector_const_node resolves a `module.name` selector to a top-level const's
+ // value expression. v3 keys module consts by the module declaration name, so we
+ // try the literal base, the resolved import path and its last component, then
+-// the bare field name as an unambiguous suffix.
++// the bare field name, for a const of main or builtin.
+ fn (g &Gen) selector_const_node(node flat.Node) ?flat.NodeId {
+ 	if node.children_count == 0 {
+ 		return none
+@@ -1585,12 +1585,23 @@ fn (g &Gen) selector_const_node(node flat.Node) ?flat.NodeId {
+ 	return g.const_value_node(field)
+ }
+ 
+-// const_value_node resolves an identifier to the value expression of a
+-// top-level const, if any (numeric/bool consts are inlined at the use site).
++// ident_const_node resolves an identifier to the value expression of the
++// top-level const that it names, if any (numeric/bool consts are inlined at the
++// use site).
++fn (g &Gen) ident_const_node(node &flat.Node) ?flat.NodeId {
++	key := g.tc.const_key_for_ident(node)?
++	return g.tc.const_exprs[key] or { return none }
++}
++
++// const_value_node returns the value expression of the const with the key `name`,
++// or with the module-qualified suffix `name`.
+ fn (g &Gen) const_value_node(name string) ?flat.NodeId {
+ 	if cid := g.tc.const_exprs[name] {
+ 		return cid
+ 	}
++	if !name.contains('.') {
++		return none
++	}
+ 	if key := g.tc.const_suffixes[name] {
+ 		if key.len > 0 {
+ 			if cid := g.tc.const_exprs[key] {
+@@ -2196,7 +2207,7 @@ fn (g &Gen) fold_const_int(id flat.NodeId) i64 {
+ 		}
+ 		.ident {
+ 			// A constant referenced by name folds to its own constant value.
+-			if cid := g.const_value_node(n.value) {
++			if cid := g.ident_const_node(n) {
+ 				return g.fold_const_int(cid)
+ 			}
+ 		}
+@@ -2399,7 +2410,7 @@ fn (g &Gen) fold_const_float(id flat.NodeId) f64 {
+ 			return f64(parse_int_literal(n.value))
+ 		}
+ 		.ident {
+-			if cid := g.const_value_node(n.value) {
++			if cid := g.ident_const_node(n) {
+ 				return g.fold_const_float(cid)
+ 			}
+ 		}
+diff --git a/vlib/v/parser/declaration_caches_and_expressions_test.v b/vlib/v/parser/declaration_caches_and_expressions_test.v
+index 1e03109983..8610c5a819 100644
+--- a/vlib/v/parser/declaration_caches_and_expressions_test.v
++++ b/vlib/v/parser/declaration_caches_and_expressions_test.v
+@@ -529,6 +529,77 @@ fn test_parallel_guard_names_survive_prepass_scopes_and_thread_fallback() {
+ 	}
+ }
+ 
++struct ImportedCondition {
++	source   string // the condition in the file
++	parsed   string // what the parser keeps while the imported module is unknown
++	resolved string // what is left once that module is parsed
++}
++
++fn test_conditions_on_imported_constants_wait_for_their_module() {
++	conditions := [
++		ImportedCondition{'dep.size == 5', 'dep.size == 5', 'true'},
++		ImportedCondition{'5 != dep.size', '5 != dep.size', 'false'},
++		ImportedCondition{'dep.size < 5', 'dep.size < 5', 'false'},
++		ImportedCondition{'dep.size >= 5', 'dep.size >= 5', 'true'},
++		ImportedCondition{'dep.on', 'dep.on', 'true'},
++		ImportedCondition{'!dep.on', '!(dep.on)', 'false'},
++		ImportedCondition{'!(dep.size > 5)', '!(dep.size > 5)', 'true'},
++		ImportedCondition{"dep.name == 'this is it'", "dep.name == 'this is it'", 'true'},
++		ImportedCondition{'dep.name.len == 10', 'dep.name.len == 10', 'true'},
++		ImportedCondition{'dep.ratio == 1.50', 'dep.ratio == 1.50', 'true'},
++		ImportedCondition{'dep.ratio > 2', 'dep.ratio > 2', 'false'},
++		ImportedCondition{'dep.letter != `a`', 'dep.letter != `a`', 'false'},
++		ImportedCondition{'dep.size == 5 && true', 'dep.size == 5', 'true'},
++		ImportedCondition{'dep.size == 5 && dep.Num is int', '(dep.size == 5) && (dep.Num is int)', 'dep.Num is int'},
++		ImportedCondition{'dep.Num is string || dep.size == 6', '(dep.Num is string) || (dep.size == 6)', 'dep.Num is string'},
++		ImportedCondition{'dep.Num is int', 'dep.Num is int', 'dep.Num is int'},
++		ImportedCondition{'dep.Num !is int', 'dep.Num !is int', 'dep.Num !is int'},
++		ImportedCondition{'dep.missing == 5', 'dep.missing == 5', 'dep.missing == 5'},
++	]
++	mut body := strings.new_builder(1000)
++	for condition in conditions {
++		body.write_string('\t\$if ${condition.source} {}\n')
++	}
++	// A constant of the module is known here already, and `dep` of a parameter is no module.
++	body.write_string('\t\$if dep == 44 {}\n}\nfn local(dep Local) {\n\t\$if dep.size == 5 {}\n')
++	root := os.join_path(os.vtmp_dir(), 'comptime_imported_conditions_${os.getpid()}')
++	os.mkdir_all(root)!
++	defer { os.rmdir_all(root) or {} }
++	contents := [
++		'module main\nconst dep = 44\nstruct Local { size int }\n',
++		'module main\nimport dep\nfn use() {\n${body.str()}}\n',
++		'module main\nimport dep\n\$if dep.size == 5 { const chosen = 1 } \$else { const chosen = 2 }\n\$if chosen == 1 { fn selected() {} } \$else { fn rejected() {} }\n',
++		"module dep\npub type Num = int\npub const size = 5\npub const on = true\npub const name = 'this is it'\npub const ratio = 1.5\npub const letter = `a`\n",
++	]
++	mut paths := []string{}
++	for i, content in contents {
++		path := os.join_path(root, '${i}.v')
++		write_comptime_guard_source(path, content)!
++		paths << path
++	}
++	for parallel in [false, true] {
++		mut p := Parser.new(pref.new_preferences())
++		if parallel { p.a.worker_pool = workers.new(3) }
++		_, used_parallel := p.parse_files_dispatch(paths, parallel)
++		assert used_parallel == parallel
++		assert p.diagnostics.len == 0, p.diagnostics.str()
++		mut parsed := conditions.map(it.parsed)
++		parsed << 'dep.size == 5' // of the parameter
++		parsed << ['dep.size == 5', 'chosen == 1'] // of the declarations
++		assert p.a.nodes.filter(it.kind == .comptime_if).map(it.value) == parsed
++		assert p.a.comptime_skipped_qualifiers[flat.comptime_skipped_decl_key(paths[1], 'dep')]
++		assert p.resolve_comptime_string_declarations().len == 0
++		p.resolve_comptime_import_conditions()
++		mut resolved := conditions.map(it.resolved)
++		resolved << 'dep.size == 5'
++		assert p.a.nodes.filter(it.kind == .comptime_if).map(it.value) == resolved
++		assert p.comptime_const_values[comptime_const_value_key('main', 'chosen')] == '1'
++		assert p.a.nodes.filter(it.kind == .fn_decl).map(it.value) == ['use', 'local', 'selected']
++		p.release_source_storage()
++		assert p.batch_source_buffers.len == 0
++	}
++}
++
+ fn test_comptime_metadata_headers_do_not_leave_orphan_selectors() {
+ 	mut p := Parser.new(pref.new_preferences())
+ 	p.parse_text('comptime_metadata_headers.v',
+diff --git a/vlib/v/parser/parser.v b/vlib/v/parser/parser.v
+index 5e80618ce7..d8f548c747 100644
+--- a/vlib/v/parser/parser.v
++++ b/vlib/v/parser/parser.v
+@@ -148,6 +148,7 @@ mut:
+ 	comptime_const_values        map[string]string
+ 	comptime_string_consts       map[string]bool
+ 	comptime_string_imports      map[string]string
++	comptime_import_conditions   []ComptimeImportCondition
+ 	comptime_local_values        map[string]string
+ 	imported_module_names        map[string]bool   // import aliases in the current file; not captured by inlined template closures
+ 	imported_module_aliases      map[string]string // import alias -> full module path, for alias-aware intrinsics
+@@ -359,6 +360,13 @@ struct DisabledFnRecord {
+ 	module string
+ }
+ 
++// ComptimeImportCondition is a `$if` node that reads a constant of an imported module. The import
++// resolver splices nodes in between files, so it is found again from the first node of its file.
++struct ComptimeImportCondition {
++	file   int // the index of the first node of its file in FlatAst.file_node_ids
++	offset int // of the `$if` node from that node
++}
++
+ // LocalBindingUndo keeps a source/AST-owned name for the current lexical scope.
+ struct LocalBindingUndo {
+ 	name string
+@@ -6007,6 +6015,7 @@ fn (mut p Parser) parse_comptime_match(is_top_level bool, is_expr bool) flat.Nod
+ 	subject_is_pseudo := p.tok == .name && p.lit.starts_with('@')
+ 	subject_start := p.tok_pos
+ 	subject, subject_is_literal := p.parse_comptime_match_subject()
++	p.record_comptime_cond_imports(subject)
+ 	subject_end := p.prev_tok_end
+ 	for p.tok == .semicolon {
+ 		p.next()
+@@ -6296,10 +6305,18 @@ fn (mut p Parser) comptime_if_node_at(cond string, then_block flat.NodeId, else_
+ 		children_start: start
+ 		children_count: flat.child_count(ids.len)
+ 	}
+-	if source_start >= 0 {
+-		return p.a.add_node(node.with_pos(p.span_to(source_start)))
++	id := if source_start >= 0 {
++		p.a.add_node(node.with_pos(p.span_to(source_start)))
++	} else {
++		p.add_node(node)
++	}
++	if p.comptime_cond_reads_imported_const(cond) && p.a.file_node_ids.len > 0 {
++		p.comptime_import_conditions << ComptimeImportCondition{
++			file:   p.a.file_node_ids.len - 1
++			offset: int(id) - int(p.a.file_node_ids.last())
++		}
+ 	}
+-	return p.add_node(node)
++	return id
+ }
+ 
+ fn (mut p Parser) top_level_block_stmt() flat.NodeId {
+@@ -6372,7 +6389,20 @@ fn (mut p Parser) parse_comptime_cond() string {
+ 		prev_and_starts_type = and_starts_type
+ 		p.next()
+ 	}
+-	return cond.str()
++	result := cond.str()
++	p.record_comptime_cond_imports(result)
++	return result
++}
++
++// record_comptime_cond_imports keeps the imports that a condition reads from being reported as
++// unused: the tree has no trace of a condition that was decided.
++fn (mut p Parser) record_comptime_cond_imports(cond string) {
++	if p.prefs.is_fmt { return }
++	for constant in comptime_cond_qualified_consts(cond) {
++		if !p.comptime_name_is_import(constant.qualifier) { continue }
++		key := flat.comptime_skipped_decl_key(p.cur_file, constant.qualifier)
++		p.a.comptime_skipped_qualifiers[key] = true
++	}
+ }
+ 
+ fn (mut p Parser) resolve_comptime_at_values(cond string) string {
+@@ -6816,7 +6846,7 @@ fn (p &Parser) comptime_cond_needs_loop_var(cond string) bool {
+ }
+ 
+ fn (p &Parser) comptime_cond_references_unresolved_local(cond string) bool {
+-	if comptime_cond_has_string_operation(cond) {
++	if comptime_cond_has_string_operation(cond) || p.comptime_cond_reads_imported_const(cond) {
+ 		return true
+ 	}
+ 	mut i := 0
+@@ -6965,9 +6995,11 @@ fn (mut p Parser) skip_comptime_else() {
+ 		}
+ 		p.next() // skip $
+ 		p.next() // skip if
++		cond_start := p.tok_pos
+ 		for p.tok != .lcbr && p.tok != .eof {
+ 			p.next()
+ 		}
++		p.record_comptime_cond_imports(p.s.src[cond_start..p.tok_pos])
+ 		p.skip_comptime_block()
+ 	}
+ }
+@@ -7798,7 +7830,9 @@ fn (p &Parser) resolve_comptime_cached_values_mode(cond string, preserve_flags b
+ 			}
+ 			is_protected_name := prev > 0 && (cond[prev - 1] == `.` || cond[prev - 1] == `$`)
+ 			is_comptime_flag := preserve_flags && p.comptime_cond_name_is_flag(cond, name, i)
+-			if !is_protected_name && !is_comptime_flag && name !in p.comptime_for_vars
++			is_module := i + 1 < cond.len && cond[i] == `.` && cond[i + 1] != `.`
++				&& p.comptime_name_is_import(name)
++			if !is_protected_name && !is_comptime_flag && !is_module && name !in p.comptime_for_vars
+ 				&& !(preserve_locals && p.is_local_binding(name)) {
+ 				if value := p.comptime_value(name) {
+ 					out.write_string(value)
+@@ -7934,7 +7968,7 @@ fn (p &Parser) comptime_selector_value(node flat.Node, depth int) ?string {
+ 		return none
+ 	}
+ 	base := p.a.child_node(&node, 0)
+-	if node.value == 'len' {
++	if node.value == 'len' && !(base.kind == .ident && p.comptime_name_is_import(base.value)) {
+ 		value := p.comptime_node_value_depth(p.a.child(&node, 0), depth + 1)?
+ 		if comptime_value_is_string(value) { return comptime_cond_value(value).len.str() }
+ 	}
+@@ -7990,6 +8024,10 @@ fn comptime_value_is_string(value string) bool {
+ 	return value.len >= 2 && value[0] in [`'`, `"`] && value[value.len - 1] == value[0]
+ }
+ 
++fn comptime_value_is_float(value string) bool {
++	return value.len > 0 && value[0].is_digit() && value.contains('.')
++}
++
+ // comptime_infix_value evaluates operations with proven literal operands.
+ fn (p &Parser) comptime_infix_value(node flat.Node, depth int) ?string {
+ 	if node.children_count != 2 { return none }
+@@ -8026,6 +8064,27 @@ fn (p &Parser) comptime_infix_value(node flat.Node, depth int) ?string {
+ 			else { none }
+ 		}
+ 	}
++	if left.starts_with('`') && right.starts_with('`') {
++		equal := comptime_cond_value(left) == comptime_cond_value(right)
++		return match node.op {
++			.eq { equal.str() }
++			.ne { (!equal).str() }
++			else { none }
++		}
++	}
++	if comptime_value_is_float(left) || comptime_value_is_float(right) {
++		a := strconv.atof64(left) or { return none }
++		b := strconv.atof64(right) or { return none }
++		return match node.op {
++			.eq { (a == b).str() }
++			.ne { (a != b).str() }
++			.lt { (a < b).str() }
++			.le { (a <= b).str() }
++			.gt { (a > b).str() }
++			.ge { (a >= b).str() }
++			else { none }
++		}
++	}
+ 	a := comptime_int_literal_value(left) or { return none }
+ 	b := comptime_int_literal_value(right) or { return none }
+ 	return match node.op {
+@@ -8098,7 +8157,13 @@ fn (p &Parser) comptime_scalar_condition_literal(cond string) ?string {
+ 	probe.comptime_const_values = p.comptime_const_values.clone()
+ 	probe.comptime_local_values = p.comptime_local_values.clone()
+ 	probe.local_binding_counts = p.local_binding_counts.clone()
+-	probe.comptime_string_imports = p.comptime_string_imports.clone()
++	probe.comptime_string_imports = if p.imported_module_aliases.len > 0 {
++		// While a file is parsed, a constant of `a.config` can only be found under the name
++		// `config`, which another module may have too. It waits for the resolver.
++		p.imported_module_aliases.clone()
++	} else {
++		p.comptime_string_imports.clone()
++	}
+ 	mut file_set := token.FileSet.new()
+ 	mut file := file_set.add_file('<comptime string condition>', cond.len)
+ 	file.index_line_starts(cond)
+@@ -20837,14 +20902,7 @@ pub fn (mut p Parser) resolve_comptime_string_declarations() map[int]bool {
+ 		for file_id in file_ids {
+ 			node := p.a.nodes[file_id]
+ 			if node.kind != .file || node.children_count == 0 { continue }
+-			p.cur_file = node.value
+-			p.cur_module = 'main'
+-			p.comptime_string_imports = map[string]string{}
+-			for child in p.a.children_of(&node) {
+-				decl := p.a.nodes[int(child)]
+-				if decl.kind == .module_decl { p.cur_module = decl.value }
+-				p.collect_comptime_string_import_aliases(child)
+-			}
++			p.enter_comptime_string_file(node)
+ 			for child in p.a.children_of(&node) {
+ 				values_changed, guards_changed := p.resolve_comptime_string_declaration(child)
+ 				changed = changed || values_changed || guards_changed
+@@ -20863,6 +20921,191 @@ pub fn (mut p Parser) resolve_comptime_string_declarations() map[int]bool {
+ 	return deferred_imports
+ }
+ 
++// enter_comptime_string_file sets the module and the imports that the conditions of a parsed
++// file see, in place of those of the last file that was parsed.
++fn (mut p Parser) enter_comptime_string_file(node flat.Node) {
++	p.cur_file = node.value
++	p.cur_module = 'main'
++	p.imported_module_names.clear()
++	p.imported_module_aliases.clear()
++	p.comptime_string_imports = map[string]string{}
++	for child in p.a.children_of(&node) {
++		decl := p.a.nodes[int(child)]
++		if decl.kind == .module_decl { p.cur_module = decl.value }
++		p.collect_comptime_string_import_aliases(child)
++	}
++}
++
++// resolve_comptime_import_conditions writes the constants of imported modules into the `$if`
++// conditions that were parsed before those modules. Call it once every module is parsed and
++// resolve_comptime_string_declarations has found the constants. Both branches stay in the tree,
++// as they do for a type test: the checker and the transformer select one.
++pub fn (mut p Parser) resolve_comptime_import_conditions() {
++	conditions := p.comptime_import_conditions
++	p.comptime_import_conditions = []ComptimeImportCondition{}
++	if conditions.len == 0 || p.prefs.is_fmt || p.prefs.preserve_comptime_conditionals { return }
++	saved_module := p.cur_module
++	saved_file := p.cur_file
++	saved_bindings := p.local_binding_counts
++	saved_imports := p.comptime_string_imports
++	defer {
++		p.cur_module = saved_module
++		p.cur_file = saved_file
++		p.local_binding_counts = saved_bindings
++		p.comptime_string_imports = saved_imports
++	}
++	p.local_binding_counts = map[string]int{}
++	mut entered := -1
++	for condition in conditions {
++		// The second node of a file lists its declarations. A file that could not be read has none.
++		if condition.file + 1 >= p.a.file_node_ids.len { break }
++		if entered != condition.file {
++			p.enter_comptime_string_file(p.a.nodes[p.a.file_node_ids[condition.file + 1]])
++			entered = condition.file
++		}
++		id := int(p.a.file_node_ids[condition.file]) + condition.offset
++		// A guard of declarations can be gone already, replaced by its selected branch.
++		if p.a.nodes[id].kind != .comptime_if { continue }
++		_, cond := p.a.intern_text(p.resolve_comptime_imported_consts(p.a.nodes[id].value))
++		p.a.nodes[id].value = cond
++	}
++}
++
++// resolve_comptime_imported_consts returns `cond` with the values of the constants of imported
++// modules, and without the parts that those values decide. Other names stay: the text does not
++// tell a local from a constant.
++fn (p &Parser) resolve_comptime_imported_consts(cond string) string {
++	clean := comptime_cond_strip_outer_parens(cond.trim_space())
++	for op in ['||', '&&'] {
++		left_cond, right_cond, has_op := comptime_cond_split_top_level(clean, op)
++		if !has_op { continue }
++		left := p.resolve_comptime_imported_consts(left_cond)
++		right := p.resolve_comptime_imported_consts(right_cond)
++		decisive := if op == '||' { 'true' } else { 'false' }
++		if left == decisive || right == decisive { return decisive }
++		if left in ['true', 'false'] { return right }
++		if right in ['true', 'false'] { return left }
++		return '(${left}) ${op} (${right})'
++	}
++	if clean.starts_with('!') {
++		operand := clean[1..].trim_space()
++		if comptime_cond_strip_outer_parens(operand).len < operand.len {
++			inner := p.resolve_comptime_imported_consts(operand)
++			return match inner {
++				'true' { 'false' }
++				'false' { 'true' }
++				else { '!(${inner})' }
++			}
++		}
++	}
++	// A type test asks for the type of an operand, not for its value.
++	for op in [' is ', ' !is '] {
++		_, _, is_type_test := comptime_cond_split_top_level(clean, op)
++		if is_type_test { return clean }
++	}
++	mut out := strings.new_builder(clean.len)
++	mut copied := 0
++	for constant in comptime_cond_qualified_consts(clean) {
++		if !p.comptime_name_is_import(constant.qualifier) { continue }
++		module_name := p.comptime_string_imports[constant.qualifier]
++		value := p.comptime_const_values[comptime_const_value_key(module_name, constant.name)] or {
++			return clean
++		}
++		out.write_string(clean[copied..constant.start])
++		out.write_string(value)
++		copied = constant.end
++	}
++	if copied == 0 { return clean }
++	out.write_string(clean[copied..])
++	resolved := out.str()
++	for name in comptime_cond_names(resolved) {
++		if !name.is_member && name.text !in ['true', 'false', 'in'] { return resolved }
++	}
++	return p.comptime_scalar_condition_literal(resolved) or { resolved }
++}
++
++// ComptimeCondName is a name in the text of a condition, at `start..end` of it.
++struct ComptimeCondName {
++	text      string
++	start     int
++	end       int
++	is_member bool // it follows a dot
++}
++
++// comptime_cond_names lists the names outside of the strings of a condition. A name with a sigil,
++// like `$int` or `@FN`, keeps it.
++fn comptime_cond_names(cond string) []ComptimeCondName {
++	mut names := []ComptimeCondName{}
++	mut i := 0
++	for i < cond.len {
++		start := i
++		c := cond[i]
++		i++
++		if c in [`'`, `"`, `\``] {
++			for i < cond.len && cond[i] != c {
++				i += if cond[i] == `\\` { 2 } else { 1 }
++			}
++			i++
++			continue
++		}
++		if !(c.is_letter() || c.is_digit() || c in [`_`, `$`, `@`]) { continue }
++		for i < cond.len && (cond[i].is_letter() || cond[i].is_digit() || cond[i] == `_`) {
++			i++
++		}
++		if c.is_digit() { continue }
++		names << ComptimeCondName{
++			text:      cond[start..i]
++			start:     start
++			end:       i
++			is_member: start > 0 && cond[start - 1] == `.` && (start == 1 || cond[start - 2] != `.`)
++		}
++	}
++	return names
++}
++
++// ComptimeCondConst is `qualifier.name` in the text of a condition, at `start..end` of it.
++struct ComptimeCondConst {
++	qualifier string
++	name      string
++	start     int
++	end       int
++}
++
++// comptime_cond_qualified_consts lists what can be a constant of another module in a condition,
++// like `config.size` in `config.size == 5`. Types and enums, which are no values, are capitalized.
++fn comptime_cond_qualified_consts(cond string) []ComptimeCondConst {
++	mut constants := []ComptimeCondConst{}
++	if cond.index_u8(`.`) < 0 { return constants }
++	names := comptime_cond_names(cond)
++	for i := 1; i < names.len; i++ {
++		qualifier := names[i - 1]
++		name := names[i]
++		if name.is_member && !qualifier.is_member && name.start == qualifier.end + 1
++			&& !name.text[0].is_capital() {
++			constants << ComptimeCondConst{
++				qualifier: qualifier.text
++				name:      name.text
++				start:     qualifier.start
++				end:       name.end
++			}
++		}
++	}
++	return constants
++}
++
++// comptime_name_is_import reports whether `name` is the module in `name.member`. An import of
++// the file comes before a constant that another file of the module declares with that name.
++fn (p &Parser) comptime_name_is_import(name string) bool {
++	return (name in p.imported_module_names || name in p.comptime_string_imports)
++		&& !p.is_local_binding(name) && name !in p.comptime_for_vars
++}
++
++// comptime_cond_reads_imported_const reports whether a condition has a constant of an imported
++// module. Its value is known only once that module is parsed, so the text cannot decide it yet.
++fn (p &Parser) comptime_cond_reads_imported_const(cond string) bool {
++	return comptime_cond_qualified_consts(cond).any(p.comptime_name_is_import(it.qualifier))
++}
++
+ fn (mut p Parser) collect_comptime_string_import_aliases(id flat.NodeId) {
+ 	if int(id) < 0 { return }
+ 	node := p.a.nodes[int(id)]
+diff --git a/vlib/v/parser/parser_parallel_notd_v3_no_parallel.v b/vlib/v/parser/parser_parallel_notd_v3_no_parallel.v
+index 3c38325f3f..d60f2d962b 100644
+--- a/vlib/v/parser/parser_parallel_notd_v3_no_parallel.v
++++ b/vlib/v/parser/parser_parallel_notd_v3_no_parallel.v
+@@ -1217,7 +1217,10 @@ fn (mut p Parser) parallel_comptime_branch_enabled(mut s scanner.Scanner, src st
+ 	} else {
+ 		p.comptime_string_consts.clone()
+ 	}
+-	if resolver.comptime_cond_references_unresolved_local(resolved) { return none }
++	if resolver.comptime_cond_references_unresolved_local(resolved)
++		|| comptime_cond_qualified_consts(resolved).len > 0 {
++		return none
++	}
+ 	return p.eval_comptime_cond(resolved)
+ }
+ 
+@@ -2038,6 +2041,12 @@ fn (mut p Parser) merge_parsed_worker_bookkeeping(mut w Parser, mut starts []int
+ 	for i in chunk_start .. chunk_end {
+ 		starts[i] += node_shift
+ 	}
++	for condition in w.comptime_import_conditions {
++		p.comptime_import_conditions << ComptimeImportCondition{
++			file:   p.a.file_node_ids.len + condition.file
++			offset: condition.offset
++		}
++	}
+ 	for fid in w.a.file_node_ids {
+ 		p.a.file_node_ids << fid + node_shift
+ 	}
+diff --git a/vlib/v/tests/comptime_if_imported_const/a/shape/shape.v b/vlib/v/tests/comptime_if_imported_const/a/shape/shape.v
+new file mode 100644
+index 0000000000..32a3dbecde
+--- /dev/null
++++ b/vlib/v/tests/comptime_if_imported_const/a/shape/shape.v
+@@ -0,0 +1,4 @@
++module shape
++
++pub const size = 7
++pub const name = 'nested'
+diff --git a/vlib/v/tests/comptime_if_imported_const/main_test.v b/vlib/v/tests/comptime_if_imported_const/main_test.v
+new file mode 100644
+index 0000000000..1b56d347f3
+--- /dev/null
++++ b/vlib/v/tests/comptime_if_imported_const/main_test.v
+@@ -0,0 +1,150 @@
++module main
++
++import a.shape as inner
++import shape
++import sites
++
++const own = 5
++
++$if shape.limit == 3 {
++	const declared = 'then'
++} $else {
++	const declared = 'else'
++}
++
++$if !shape.on || shape.ratio >= 2.5 {
++	fn selected() string {
++		return 'then'
++	}
++} $else {
++	fn selected() string {
++		return 'else'
++	}
++}
++
++fn test_every_operator_reads_the_imported_constant() {
++	mut seen := []string{}
++	$if own == 5 {
++		seen << 'own'
++	}
++	$if shape.size == 5 {
++		seen << '=='
++	}
++	$if 5 != shape.size {
++		seen << 'wrong !='
++	}
++	$if shape.size > 4 && shape.size >= 5 && shape.size < 6 && shape.size <= 5 {
++		seen << 'order'
++	}
++	$if shape.on {
++		seen << 'bool'
++	}
++	$if !shape.on {
++		seen << 'wrong !'
++	}
++	$if shape.name == 'x' {
++		seen << 'string'
++	}
++	$if shape.ratio == 1.5 {
++		seen << 'float'
++	}
++	$if shape.letter == `a` {
++		seen << 'rune'
++	}
++	$if own == 6 || shape.size == 5 {
++		seen << '||'
++	}
++	$if shape.Num is int && shape.size == 5 {
++		seen << 'type test'
++	}
++	assert seen == ['own', '==', 'order', 'bool', 'string', 'float', 'rune', '||', 'type test']
++}
++
++fn test_else_if_match_and_expression() {
++	mut seen := []string{}
++	$if shape.size == 6 {
++		seen << 'wrong then'
++	} $else $if shape.size == 5 {
++		seen << 'else if'
++	} $else {
++		seen << 'wrong else'
++	}
++	$match shape.size {
++		4 {
++			seen << 'wrong 4'
++		}
++		5 {
++			seen << 'match 5'
++		}
++		$else {
++			seen << 'wrong match'
++		}
++	}
++	$match shape.name {
++		'y' {
++			seen << 'wrong y'
++		}
++		'x' {
++			seen << 'match x'
++		}
++		$else {
++			seen << 'wrong match'
++		}
++	}
++	assert seen == ['else if', 'match 5', 'match x']
++	value := $if shape.size == 5 { 'text' } $else { 0 }
++	assert value.len == 4
++}
++
++fn generic[T]() string {
++	mut seen := 'neither'
++	$if T is int && shape.size == 5 {
++		seen = 'int'
++	} $else $if T is string && inner.size == 7 {
++		seen = 'string'
++	}
++	return seen
++}
++
++fn test_generic_function() {
++	assert generic[int]() == 'int'
++	assert generic[string]() == 'string'
++	assert generic[bool]() == 'neither'
++}
++
++fn test_declarations() {
++	assert declared == 'then'
++	assert selected() == 'else'
++}
++
++fn test_modules_with_the_same_last_name() {
++	mut seen := []string{}
++	$if inner.size == 7 {
++		seen << 'inner'
++	}
++	$if inner.size == shape.size {
++		seen << 'wrong size'
++	}
++	$if inner.name == 'nested' && shape.name != 'nested' {
++		seen << 'name'
++	}
++	assert seen == ['inner', 'name']
++}
++
++// The runtime of closures is an import that the compiler adds in between the modules.
++fn test_closure() {
++	base := own
++	add := fn [base] (n int) int {
++		mut sum := n
++		$if shape.size == 5 {
++			sum += base
++		}
++		return sum
++	}
++	assert add(2) == 7
++}
++
++fn test_constant_of_another_file_named_like_the_module() {
++	assert sites.imported_module() == ['is', '==', 'len']
++	assert sites.own_constant() == 45
++}
+diff --git a/vlib/v/tests/comptime_if_imported_const/shape/shape.v b/vlib/v/tests/comptime_if_imported_const/shape/shape.v
+new file mode 100644
+index 0000000000..306b29eea5
+--- /dev/null
++++ b/vlib/v/tests/comptime_if_imported_const/shape/shape.v
+@@ -0,0 +1,10 @@
++module shape
++
++pub type Num = int
++
++pub const size = 5
++pub const limit = 3
++pub const on = true
++pub const name = 'x'
++pub const ratio = 1.5
++pub const letter = `a`
+diff --git a/vlib/v/tests/comptime_if_imported_const/sites/names.v b/vlib/v/tests/comptime_if_imported_const/sites/names.v
+new file mode 100644
+index 0000000000..da5259e06e
+--- /dev/null
++++ b/vlib/v/tests/comptime_if_imported_const/sites/names.v
+@@ -0,0 +1,12 @@
++module sites
++
++// The other file of the module imports a module of this name.
++const shape = 44
++
++pub fn own_constant() int {
++	mut value := 0
++	$if shape == 44 {
++		value = shape + 1
++	}
++	return value
++}
+diff --git a/vlib/v/tests/comptime_if_imported_const/sites/sites.v b/vlib/v/tests/comptime_if_imported_const/sites/sites.v
+new file mode 100644
+index 0000000000..59d79af2cd
+--- /dev/null
++++ b/vlib/v/tests/comptime_if_imported_const/sites/sites.v
+@@ -0,0 +1,22 @@
++module sites
++
++import shape
++
++pub fn imported_module() []string {
++	mut seen := []string{}
++	$if shape.Num is int {
++		seen << 'is'
++	} $else {
++		seen << 'wrong is'
++	}
++	$if shape.Num !is int {
++		seen << 'wrong !is'
++	}
++	$if shape.size == 5 {
++		seen << '=='
++	}
++	$if shape.name.len == 1 {
++		seen << 'len'
++	}
++	return seen
++}
+diff --git a/vlib/v/tests/comptime_if_imported_const/v.mod b/vlib/v/tests/comptime_if_imported_const/v.mod
+new file mode 100644
+index 0000000000..b686ac964c
+--- /dev/null
++++ b/vlib/v/tests/comptime_if_imported_const/v.mod
+@@ -0,0 +1,3 @@
++Module {
++	name: 'comptime_if_imported_const'
++}
+diff --git a/vlib/v/tests/const_named_like_imported_module/a/other/other.v b/vlib/v/tests/const_named_like_imported_module/a/other/other.v
+index 71587b5139..b49051daa6 100644
+--- a/vlib/v/tests/const_named_like_imported_module/a/other/other.v
++++ b/vlib/v/tests/const_named_like_imported_module/a/other/other.v
+@@ -9,3 +9,50 @@ fn (s Server) start() ! {}
+ pub fn run() ! {
+ 	server.start()!
+ }
++
++struct Store {
++	names map[string]int
++	clear fn (int) int = unsafe { nil }
++}
++
++const triple = fn (n int) int {
++	return n * 300
++}
++
++const store = &Store{
++	clear: fn (n int) int {
++		return n + 100
++	}
++}
++
++const items = [1, 2, 3]
++
++const text = 'private'
++
++// Options has a default that reads a private constant of this module.
++@[params]
++pub struct Options {
++pub:
++	values []int = items
++}
++
++pub fn len() int {
++	return store.names.len + items.clone().len + text.clone().len + triple(1)
++}
++
++// call_field calls a function field of a constant of this module.
++pub fn call_field(n int) int {
++	return store.clear(n)
++}
++
++pub fn describe(o Options) string {
++	return o.values.str()
++}
++
++pub fn has[T](value T) string {
++	mut sum := 0
++	for item in items {
++		sum += item + items[0]
++	}
++	return '${value} ${items.contains(2)} ${items.clone()} ${sum} ${text.to_upper()}'
++}
+diff --git a/vlib/v/tests/const_named_like_imported_module/a/other/reader.v b/vlib/v/tests/const_named_like_imported_module/a/other/reader.v
+new file mode 100644
+index 0000000000..020879aa7b
+--- /dev/null
++++ b/vlib/v/tests/const_named_like_imported_module/a/other/reader.v
+@@ -0,0 +1,9 @@
++module other
++
++import a.store as items
++
++// read uses `items` as a value. It is the constant of this module, which another
++// file declares, although this file has an import with that name.
++pub fn read() string {
++	return '${items} ${items[1]} ${items.clear('text')}'
++}
+diff --git a/vlib/v/tests/const_named_like_imported_module/a/server/server.v b/vlib/v/tests/const_named_like_imported_module/a/server/server.v
+index ae7ae0ce41..2ad5124114 100644
+--- a/vlib/v/tests/const_named_like_imported_module/a/server/server.v
++++ b/vlib/v/tests/const_named_like_imported_module/a/server/server.v
+@@ -1,5 +1,29 @@
++@[has_globals]
+ module server
+ 
++pub const names = ['a', 'bc']
++
++pub struct Conn {
++pub:
++	id int
++}
++
++pub fn Conn.open(id int) Conn {
++	return Conn{
++		id: id
++	}
++}
++
++pub fn (c Conn) next() int {
++	return c.id + 1
++}
++
+ pub fn start() !int {
+ 	return 3
+ }
++
++pub __global ports = [80, 81]
++pub __global limit = 10
++pub __global last = Conn{
++	id: 8
++}
+diff --git a/vlib/v/tests/const_named_like_imported_module/a/shape/shape.v b/vlib/v/tests/const_named_like_imported_module/a/shape/shape.v
+new file mode 100644
+index 0000000000..48dd991652
+--- /dev/null
++++ b/vlib/v/tests/const_named_like_imported_module/a/shape/shape.v
+@@ -0,0 +1,51 @@
++@[has_globals]
++module shape
++
++pub const sides = [3, 4]
++pub const len = 5
++
++pub enum Color {
++	red
++	green
++}
++
++pub struct Box {
++pub mut:
++	size int
++}
++
++pub fn Box.new(size int) Box {
++	return Box{
++		size: size
++	}
++}
++
++pub fn make(size int) Box {
++	return Box{
++		size: size
++	}
++}
++
++// clone and contains have the names of array methods.
++pub fn clone() string {
++	return 'module'
++}
++
++pub fn contains(side int) bool {
++	return side in sides
++}
++
++// reverse, repeat and starts_with have the names of string methods.
++pub fn reverse() string {
++	return 'module'
++}
++
++pub fn repeat(count int) string {
++	return 'module ${count}'
++}
++
++pub fn starts_with(text string) bool {
++	return text == 'module'
++}
++
++pub __global counter = 10
+diff --git a/vlib/v/tests/const_named_like_imported_module/a/sites/names.v b/vlib/v/tests/const_named_like_imported_module/a/sites/names.v
+new file mode 100644
+index 0000000000..e557ff481b
+--- /dev/null
++++ b/vlib/v/tests/const_named_like_imported_module/a/sites/names.v
+@@ -0,0 +1,33 @@
++module sites
++
++// sites.v imports modules with these names. This file does not, so they are its own here.
++struct Info {
++	Shared
++	size  int
++	limit bool = true
++	last  Shared
++}
++
++struct Shared {
++	ports string
++	names int
++}
++
++const server = Info{
++	size: 20
++}
++
++const figure = [1, 2]
++
++const label = 'own'
++
++fn shape() Info {
++	return Info{
++		size: 10
++	}
++}
++
++pub fn own_sizes() []int {
++	f := shape
++	return [shape().size, f().size, server.size, figure.len, label.len]
++}
+diff --git a/vlib/v/tests/const_named_like_imported_module/a/sites/sites.v b/vlib/v/tests/const_named_like_imported_module/a/sites/sites.v
+new file mode 100644
+index 0000000000..1852cb04a7
+--- /dev/null
++++ b/vlib/v/tests/const_named_like_imported_module/a/sites/sites.v
+@@ -0,0 +1,70 @@
++module sites
++
++import a.server
++import a.shape
++import a.shape as figure
++import a.shape as label
++
++struct Defaults {
++	box   shape.Box   = shape.make(4)
++	color shape.Color = shape.Color.green
++}
++
++fn count(values []int) int {
++	return values.len
++}
++
++fn generic_body[T](value T) string {
++	open := server.Conn.open
++	return '${value} ${shape.sides[1]} ${shape.Color.green} ${open(5).id} ${server.limit} ${server.last.next()}'
++}
++
++pub fn function_name() []int {
++	mut res := [count(shape.sides), shape.sides.len, shape.Box.new(6).size, shape.Box{
++		size: 7
++	}.size]
++	for side in shape.sides {
++		res << side
++	}
++	shape.counter++
++	shape.counter += 2
++	res << [shape.counter, figure.counter]
++	return res
++}
++
++pub fn constant_name() ![]int {
++	open := server.Conn.open
++	for mut port in server.ports {
++		port++
++	}
++	server.ports[1] = 90
++	return [server.start()!, open(8).id, server.ports[0], server.ports[1]]
++}
++
++// constant_fields reads values of the module with the names of fields of the constant.
++pub fn constant_fields() []string {
++	value := server.limit
++	next := server.last.next
++	mut res := ['${server.limit} ${value + 1} ${server.limit.str()}',
++		'${server.last.next()} ${next()}', '${server.ports} ${server.ports.len}',
++		server.names[1] + server.names.len.str()]
++	for name in server.names {
++		res << name
++	}
++	return res
++}
++
++// array_method_names calls functions of the module that are named like methods of arrays.
++pub fn array_method_names() string {
++	return '${figure.clone()} ${figure.contains(1)} ${shape.clone()} ${shape.contains(4)}'
++}
++
++// string_method_names calls functions of the module that are named like methods of strings.
++pub fn string_method_names() []string {
++	return [label.reverse(), label.repeat(2), label.starts_with('o').str(), label.len.str()]
++}
++
++pub fn text() string {
++	defaults := Defaults{}
++	return generic_body('${defaults.box.size} ${defaults.color}')
++}
+diff --git a/vlib/v/tests/const_named_like_imported_module/a/store/store.v b/vlib/v/tests/const_named_like_imported_module/a/store/store.v
+new file mode 100644
+index 0000000000..c9286e1839
+--- /dev/null
++++ b/vlib/v/tests/const_named_like_imported_module/a/store/store.v
+@@ -0,0 +1,35 @@
++module store
++
++pub const limit = 9
++
++pub fn clear(name string) int {
++	return name.len
++}
++
++pub fn find(name string) ?int {
++	return if name == '' { none } else { name.len }
++}
++
++pub fn clone() int {
++	return 7
++}
++
++pub fn contains(n int) string {
++	return 'module ${n}'
++}
++
++pub fn str() string {
++	return 'module'
++}
++
++pub fn len() int {
++	return 5
++}
++
++pub fn to_upper() string {
++	return 'module upper'
++}
++
++pub fn starts_with(prefix string) string {
++	return 'module ${prefix}'
++}
+diff --git a/vlib/v/tests/const_named_like_imported_module/main_test.v b/vlib/v/tests/const_named_like_imported_module/main_test.v
+index 1f8fb5562e..991770d699 100644
+--- a/vlib/v/tests/const_named_like_imported_module/main_test.v
++++ b/vlib/v/tests/const_named_like_imported_module/main_test.v
+@@ -1,10 +1,93 @@
+ module main
+ 
++import a.store
++import a.store as items
++import a.store as text
+ import a.other
+ import a.server
+ 
++struct Library {
++	clear fn (int) int  = unsafe { nil }
++	find  fn (int) ?int = unsafe { nil }
++}
++
++const library = Library{
++	clear: fn (n int) int {
++		return n + 10
++	}
++	find:  fn (n int) ?int {
++		return n + 20
++	}
++}
++
+ fn test_imported_module_wins_over_const_with_method() {
+ 	other.run()!
+ 	n := server.start()!
+ 	assert n == 3
+ }
++
++// `other` has a private constant with the name of each module below, and
++// `Library` has function fields with the names of the called functions.
++fn test_imported_module_wins_over_private_const_of_another_module() {
++	assert store.clear('text') == 4
++	assert store.find('text') or { 0 } == 4
++	assert store.find('') or { -1 } == -1
++	assert store.str() == 'module'
++	assert other.len() == 310
++}
++
++// The names of these functions are also builtin methods of the constant's type.
++fn test_import_alias_wins_over_private_const_of_another_module() {
++	assert items.clear('text') == 4
++	assert items.clone() == 7
++	assert items.contains(2) == 'module 2'
++	assert items.str() == 'module'
++	assert text.clone() == 7
++	assert text.contains(2) == 'module 2'
++	assert text.str() == 'module'
++}
++
++// A call on a string constant with literal arguments is computed by the compiler.
++fn test_module_function_is_not_folded_from_a_private_string_const() {
++	assert text.starts_with('p') == 'module p'
++	assert text.to_upper() == 'module upper'
++	assert text.len() == 5
++	len := text.len
++	assert len() == 5
++}
++
++// The code of a template belongs to the file that expands it.
++fn test_imported_module_wins_in_a_template() {
++	names := ['a', 'bc']
++	lines := $tmpl('page.txt').split_into_lines()
++	assert lines == ['limit 9 9 9', 'call 4 module 2 module upper', 'a 1', 'bc 2']
++}
++
++fn triple(n int) int {
++	return n * 3
++}
++
++// `other` has a private constant with a function value and this name.
++fn test_own_function_wins_over_private_const_of_another_module() {
++	assert triple(4) == 12
++	assert [1, 2].map(triple(it)) == [3, 6]
++	call := triple
++	assert call(5) == 15
++}
++
++fn test_function_field_of_a_visible_const() {
++	assert library.clear(1) == 11
++	assert library.find(1)? == 21
++	assert other.call_field(1) == 101
++}
++
++fn test_const_of_the_same_module_wins_over_import() {
++	assert other.read() == '[1, 2, 3] 2 4'
++}
++
++// These expressions belong to `other`, where `items` is a constant, and are
++// expanded in this file, where it is a module.
++fn test_default_values_and_generic_bodies_keep_their_own_imports() {
++	assert other.describe() == '[1, 2, 3]'
++	assert other.has('x') == 'x true [1, 2, 3] 9 PRIVATE'
++}
+diff --git a/vlib/v/tests/const_named_like_imported_module/names_of_other_files_test.v b/vlib/v/tests/const_named_like_imported_module/names_of_other_files_test.v
+new file mode 100644
+index 0000000000..e3d11ee7bb
+--- /dev/null
++++ b/vlib/v/tests/const_named_like_imported_module/names_of_other_files_test.v
+@@ -0,0 +1,15 @@
++module main
++
++import a.sites
++
++// Issue #35891: the imports of a file come before the functions and constants
++// that other files of its module declare with the same names.
++fn test_import_wins_over_names_of_other_files_of_the_module() {
++	assert sites.function_name() == [2, 2, 6, 7, 3, 4, 13, 13]
++	assert sites.constant_name()! == [3, 8, 81, 90]
++	assert sites.constant_fields() == ['10 11 10', '9 9', '[81, 90] 2', 'bc2', 'a', 'bc']
++	assert sites.text() == '4 green 4 green 5 10 9'
++	assert sites.array_method_names() == 'module false module true'
++	assert sites.string_method_names() == ['module', 'module 2', 'false', '5']
++	assert sites.own_sizes() == [10, 10, 20, 2, 3]
++}
+diff --git a/vlib/v/tests/const_named_like_imported_module/page.txt b/vlib/v/tests/const_named_like_imported_module/page.txt
+new file mode 100644
+index 0000000000..0619ce6726
+--- /dev/null
++++ b/vlib/v/tests/const_named_like_imported_module/page.txt
+@@ -0,0 +1,5 @@
++limit @{store.limit} @{items.limit} @{text.limit}
++call @{store.clear('text')} @{items.contains(2)} @{text.to_upper()}
++@for name in names
++@{name} @{store.clear(name)}
++@end
+diff --git a/vlib/v/tests/imported_module_named_like_foreign_const/items/items.v b/vlib/v/tests/imported_module_named_like_foreign_const/items/items.v
+new file mode 100644
+index 0000000000..883731daef
+--- /dev/null
++++ b/vlib/v/tests/imported_module_named_like_foreign_const/items/items.v
+@@ -0,0 +1,32 @@
++module items
++
++pub fn clone() int {
++	return 200
++}
++
++pub fn reverse() string {
++	return 'module reverse'
++}
++
++pub fn first() int {
++	return 201
++}
++
++pub fn last() !int {
++	return 202
++}
++
++pub fn index(n int) ?int {
++	if n == 0 {
++		return none
++	}
++	return 203 + n
++}
++
++pub fn contains(n int) string {
++	return 'module contains ${n}'
++}
++
++pub fn repeat(n int) string {
++	return 'module repeat ${n}'
++}
+diff --git a/vlib/v/tests/imported_module_named_like_foreign_const/main_test.v b/vlib/v/tests/imported_module_named_like_foreign_const/main_test.v
+new file mode 100644
+index 0000000000..e05e3d7571
+--- /dev/null
++++ b/vlib/v/tests/imported_module_named_like_foreign_const/main_test.v
+@@ -0,0 +1,39 @@
++module main
++
++import items
++import store
++import words
++
++fn test_functions_named_like_array_methods() {
++	x := items.clone()
++	assert x == 200
++	assert items.reverse() == 'module reverse'
++	assert items.first() == 201
++	assert items.last()! == 202
++	assert items.index(1) or { 0 } == 204
++	assert items.index(0) or { 5 } == 5
++	assert items.contains(2) == 'module contains 2'
++	assert items.repeat(2) == 'module repeat 2'
++	assert '${items.clone()} ${items.contains(1)}' == '200 module contains 1'
++}
++
++fn test_functions_named_like_string_methods() {
++	assert words.to_upper() == 'module to_upper'
++	assert words.to_upper() + '!' == 'module to_upper!'
++	assert words.contains('w') == 'module contains w'
++	assert words.repeat(2) == 'module repeat 2'
++}
++
++fn generic[T](value T) string {
++	return '${value} ${items.clone()} ${words.to_upper()}'
++}
++
++fn test_generic_function() {
++	assert generic(1) == '1 200 module to_upper'
++	assert generic('a') == 'a 200 module to_upper'
++}
++
++fn test_the_constants_keep_their_methods() {
++	assert store.total() == 9
++	assert store.text() == 'OWNownown'
++}
+diff --git a/vlib/v/tests/imported_module_named_like_foreign_const/store/store.v b/vlib/v/tests/imported_module_named_like_foreign_const/store/store.v
+new file mode 100644
+index 0000000000..53b64d90ba
+--- /dev/null
++++ b/vlib/v/tests/imported_module_named_like_foreign_const/store/store.v
+@@ -0,0 +1,17 @@
++module store
++
++// main imports modules of these names and cannot see the constants.
++const items = [1, 2, 3]
++const words = 'own'
++
++pub fn total() int {
++	mut sum := 0
++	for item in items.clone() {
++		sum += item
++	}
++	return sum + items.first() + items.index(3)
++}
++
++pub fn text() string {
++	return words.to_upper() + words.repeat(2)
++}
+diff --git a/vlib/v/tests/imported_module_named_like_foreign_const/v.mod b/vlib/v/tests/imported_module_named_like_foreign_const/v.mod
+new file mode 100644
+index 0000000000..657879cdf3
+--- /dev/null
++++ b/vlib/v/tests/imported_module_named_like_foreign_const/v.mod
+@@ -0,0 +1,3 @@
++Module {
++	name: 'imported_module_named_like_foreign_const'
++}
+diff --git a/vlib/v/tests/imported_module_named_like_foreign_const/words/words.v b/vlib/v/tests/imported_module_named_like_foreign_const/words/words.v
+new file mode 100644
+index 0000000000..a806fab7e2
+--- /dev/null
++++ b/vlib/v/tests/imported_module_named_like_foreign_const/words/words.v
+@@ -0,0 +1,13 @@
++module words
++
++pub fn to_upper() string {
++	return 'module to_upper'
++}
++
++pub fn contains(s string) string {
++	return 'module contains ${s}'
++}
++
++pub fn repeat(n int) string {
++	return 'module repeat ${n}'
++}
+diff --git a/vlib/v/transform/comptime_string.v b/vlib/v/transform/comptime_string.v
+index 8b789c0213..2870da3ba3 100644
+--- a/vlib/v/transform/comptime_string.v
++++ b/vlib/v/transform/comptime_string.v
+@@ -30,6 +30,8 @@ fn (t &Transformer) comptime_scalar_expr_in_context(id NodeId, depth int, module
+ 				if value := t.comptime_scalar_locals[node.value] { return value }
+ 			}
+ 			if allow_locals && t.var_type(node.value) != 0 { return none }
++			// `mod` in `mod.repeat(2)` is not a constant that another file declares.
++			if t.selector_base_names_import(id) { return none }
+ 			return t.comptime_scalar_named_const(node.value, depth, module_name, file)
+ 		}
+ 		.paren {
+@@ -38,7 +40,8 @@ fn (t &Transformer) comptime_scalar_expr_in_context(id NodeId, depth int, module
+ 			}
+ 		}
+ 		.selector {
+-			if node.value == 'len' && node.children_count == 1 {
++			if node.value == 'len' && node.children_count == 1
++				&& !t.selector_base_is_module(node, allow_locals) {
+ 				base := t.comptime_scalar_expr_in_context(t.first_child(node), depth + 1, module_name, file, allow_locals) or { return none }
+ 				if base.typ == flat.source_type_string {
+ 					return ComptimeStringScalar{flat.source_type_int, base.value.len.str()}
+@@ -112,7 +115,10 @@ fn (t &Transformer) comptime_scalar_expr_in_context(id NodeId, depth int, module
+ 		.call {
+ 			if node.children_count == 0 { return none }
+ 			callee := t.first_child_node(node)
+-			if callee.kind != .selector || callee.children_count != 1 { return none }
++			if callee.kind != .selector || callee.children_count != 1
++				|| t.selector_base_is_module(callee, allow_locals) {
++				return none
++			}
+ 			receiver := t.comptime_scalar_expr_in_context(t.first_child(callee), depth + 1, module_name, file, allow_locals) or { return none }
+ 			if receiver.typ != flat.source_type_string { return none }
+ 			mut args := []string{}
+diff --git a/vlib/v/transform/expr.v b/vlib/v/transform/expr.v
+index b9f412a845..d964fb3b1a 100644
+--- a/vlib/v/transform/expr.v
++++ b/vlib/v/transform/expr.v
+@@ -133,17 +133,9 @@ fn (mut t Transformer) transform_infix_string_ops(_id NodeId, node Node) ?NodeId
+ fn (t &Transformer) expr_is_char_const(id NodeId) bool {
+ 	node := t.checked_node(id) or { return false }
+ 	if node.kind == .char_literal { return true }
+-	mut name := ''
+-	if node.kind == .ident {
+-		name = node.value
+-	} else if is_selector(node) {
+-		base := t.first_child_node(node)
+-		if base.kind == .ident {
+-			name = '${base.value}.${node.value}'
+-		}
+-	}
+-	if name == '' || isnil(t.tc) { return false }
+-	key := t.const_type_key_in_context(name, t.cur_module, t.cur_file) or { return false }
++	if node.kind != .ident && !is_selector(node) { return false }
++	if is_selector(node) && t.first_child_node(node).kind != .ident { return false }
++	key := t.const_key_for_expr(id, t.cur_module, t.cur_file) or { return false }
+ 	expr_id := t.tc.const_exprs[key] or { return false }
+ 	return t.a.nodes[expr_id].kind == .char_literal
+ }
+diff --git a/vlib/v/transform/fn.v b/vlib/v/transform/fn.v
+index 7c728e6ccc..4dcaf2c1dd 100644
+--- a/vlib/v/transform/fn.v
++++ b/vlib/v/transform/fn.v
+@@ -1195,9 +1195,7 @@ fn (t &Transformer) raw_const_type_name_for_expr(id NodeId) ?u32 {
+ 	if node.kind == .ident && (t.raw_var_type(node.value) != 0 || t.ident_compiles_to_global_symbol(node.value)) {
+ 		return none
+ 	}
+-	name := t.expr_key(id)
+-	if name.len == 0 { return none }
+-	key := t.const_type_key_in_context(name, t.cur_module, t.cur_file) or { return none }
++	key := t.const_key_for_expr(id, t.cur_module, t.cur_file) or { return none }
+ 	typ := t.tc.const_types[key] or { return none }
+ 	return t.semantic_type_name(typ)
+ }
+@@ -3058,6 +3056,7 @@ fn (t &Transformer) static_assoc_fn_name(base_id NodeId, method string) ?string
+ fn (t &Transformer) static_assoc_ident_is_value(id NodeId) bool {
+ 	name := t.a.node(id).value
+ 	if t.var_type(name) != 0 || t.current_module_global_type(name) != none { return true }
++	if t.has_file_import(t.cur_file, name) { return false }
+ 	const_name := if !qualifies_names(t.cur_module) {
+ 		name
+ 	} else {
+@@ -3066,7 +3065,7 @@ fn (t &Transformer) static_assoc_ident_is_value(id NodeId) bool {
+ 	if !isnil(t.tc) && const_name in t.tc.const_types { return true }
+ 	if t.is_import_alias_ident(id) { return false }
+ 	return t.imported_global_name(name) != none
+-		|| t.const_type_key_in_context(name, t.cur_module, t.cur_file) != none
++		|| t.const_key_for_ident(t.a.node(id), t.cur_module, t.cur_file) != none
+ }
+ 
+ // static_fn_value_name returns the static type method that a `Type.method` or
+@@ -5313,15 +5312,7 @@ fn (mut t Transformer) transform_const_array_arg_for_param(arg_id NodeId, param_
+ fn (t &Transformer) const_expr_for_arg(arg_id NodeId) ?NodeId {
+ 	if isnil(t.tc) || arg_id < 0 { return none }
+ 	node := t.node_value(arg_id)
+-	if node.kind == .ident {
+-		if t.var_type(node.value) != 0 { return none }
+-		if qualifies_names(t.cur_module) {
+-			if expr_id := t.const_expr_for_name('${t.cur_module}.${node.value}') {
+-				return expr_id
+-			}
+-		}
+-		return t.const_expr_for_name(node.value)
+-	}
++	if node.kind == .ident { return t.const_expr_for_ident(arg_id) }
+ 	if is_selector(node) && !t.selector_const_base_is_value(node) {
+ 		base := t.first_child_node(node)
+ 		return t.const_expr_for_name_in_context('${base.value}.${node.value}', t.cur_module, t.cur_file)
+@@ -11094,7 +11085,11 @@ fn (mut t Transformer) try_lower_array_method_call(call_id NodeId, node Node) ?N
+ 	if (!is_array_type(base_type) && !t.is_fixed_array_type(base_type))
+ 		|| (base_node.kind == .call && t.generic_arg_is_unresolved_collection_type(base_type)) {
+ 		if base_node.kind in [.ident, .call, .selector, .as_expr] {
++			// The module in `mod.clone()` must not become a constant or function `mod`.
++			old_in_selector_base := t.in_selector_base
++			t.in_selector_base = old_in_selector_base || t.selector_base_names_import(base_id)
+ 			new_base := t.transform_expr(base_id)
++			t.in_selector_base = old_in_selector_base
+ 			new_base_type_id := t.node_type(new_base)
+ 			new_base_type_shape := source_type_shape(new_base_type_id)
+ 			if (new_base_type_shape.has(.array_type) || t.is_fixed_array_type(new_base_type_id))
+@@ -13239,6 +13234,25 @@ fn (mut t Transformer) add_generated_fn_decl_context(module_name string) {
+ 	}
+ }
+ 
++// selector_base_is_module reports whether `mod` in `mod.name` is an import of the file that the
++// selector was written in. A constant `mod`, of this module or of another one, is not the base
++// then. `allow_locals` is false for code outside of the current function, like a constant.
++fn (t &Transformer) selector_base_is_module(selector &Node, allow_locals bool) bool {
++	base := t.first_child_node(selector)
++	if base.kind != .ident || (allow_locals && t.raw_var_type(base.value) != 0) { return false }
++	// Template code belongs to the file that expands the template.
++	mut file_id := base.pos.id
++	for _ in 0 .. 8 {
++		call_site := t.a.template_call_sites[file_id] or { break }
++		file_id = call_site.id
++	}
++	mut file := t.cur_file
++	if source := t.a.source_files[file_id] {
++		file = source.name
++	}
++	return t.has_file_import(file, base.value) && t.current_module_global_type(base.value) == none
++}
++
+ // try_lower_builtin_call checks if a call is to a builtin that needs special lowering.
+ // Returns none for most calls so the caller falls through to generic call transform.
+ fn (mut t Transformer) try_lower_builtin_call(_id NodeId, node Node) ?NodeId {
+@@ -13266,7 +13280,7 @@ fn (mut t Transformer) try_lower_builtin_call(_id NodeId, node Node) ?NodeId {
+ 	}
+ 	if static_call := t.try_lower_static_assoc_call(_id, node) { return static_call }
+ 	method_callee := t.first_child_node(node)
+-	if is_selector(method_callee) {
++	if is_selector(method_callee) && !t.selector_base_is_module(method_callee, true) {
+ 		if move_call := t.try_lower_move_method_call(_id, node) { return move_call }
+ 		if channel_call := t.try_lower_channel_method_call(_id, node) { return channel_call }
+ 		if map_call := t.try_lower_map_method_call(_id, node) { return map_call }
+diff --git a/vlib/v/transform/map.v b/vlib/v/transform/map.v
+index b9a859c425..35396db7bb 100644
+--- a/vlib/v/transform/map.v
++++ b/vlib/v/transform/map.v
+@@ -37,12 +37,7 @@ fn (t &Transformer) collection_const_expr_for_ident(id NodeId) ?NodeId {
+ 	node := t.node_value(id)
+ 	if node.kind != .ident || node.value.len == 0 { return none }
+ 	if _ := t.local_binding_before(node.value, id) { return none }
+-	if qualifies_names(t.cur_module) {
+-		if expr_id := t.const_expr_for_name('${t.cur_module}.${node.value}') {
+-			return expr_id
+-		}
+-	}
+-	return t.const_expr_for_name(node.value)
++	return t.const_expr_for_ident_node(node)
+ }
+ 
+ // returned_const_map recognizes direct reads of a constant map, including a
+@@ -632,17 +627,22 @@ fn (t &Transformer) const_expr_for_ident(id NodeId) ?NodeId {
+ 	if id < 0 || isnil(t.tc) { return none }
+ 	node := t.node_value(id)
+ 	if node.kind != .ident || node.value.len == 0 || t.var_type(node.value) != 0 { return none }
+-	if qualifies_names(t.cur_module) {
+-		qname := '${t.cur_module}.${node.value}'
+-		if expr_id := t.tc.const_exprs[qname] { return expr_id }
+-	}
+-	if key := t.tc.shadowed_builtin_const_key_in_module(node.value, t.cur_module) {
+-		return t.tc.const_exprs[key] or { return none }
++	return t.const_expr_for_ident_node(node)
++}
++
++// const_expr_for_ident_node returns the initializer of the constant that an identifier names
++// in the module that it was written in, whatever locals are in scope.
++fn (t &Transformer) const_expr_for_ident_node(node &Node) ?NodeId {
++	mut file := t.cur_file
++	mut module_name := t.cur_module
++	if source_file := t.tc.source_file_at(node.pos) {
++		file = source_file
++		module_name = t.tc.module_of_file(file)
+ 	}
+-	if expr_id := t.tc.const_exprs[node.value] {
+-		if t.tc.bare_const_key_is_visible_in_module(node.value, t.cur_module) { return expr_id }
++	if qualifies_names(module_name) {
++		if expr_id := t.tc.const_exprs['${module_name}.${node.value}'] { return expr_id }
+ 	}
+-	return none
++	return t.const_expr_for_name_in_context(node.value, module_name, file)
+ }
+ 
+ // const_map_source_for_ident picks the container a `const` map identifier should
+diff --git a/vlib/v/transform/monomorphize.v b/vlib/v/transform/monomorphize.v
+index f745a6e6d8..323e54a2f7 100644
+--- a/vlib/v/transform/monomorphize.v
++++ b/vlib/v/transform/monomorphize.v
+@@ -12111,7 +12111,14 @@ fn (mut t Transformer) clone_generic_node_from(node Node, args_ids []u32, is_roo
+ 	}
+ 	mut cloned_op := node.op
+ 	if node.kind == .selector && children.len > 0 {
+-		base_type := t.node_type(children[0])
++		base := t.first_child_node(node)
++		// The clone of the base has no parent yet, so ask about its source.
++		base_type := if base.kind == .ident && t.current_module_declares_const(base.value_text())
++			&& t.selector_base_names_import(t.first_child(node)) {
++			u32(0)
++		} else {
++			t.node_type(children[0])
++		}
+ 		base_type_shape_2 := source_type_shape(base_type)
+ 		if field_type := t.lookup_struct_field_type(base_type, node.value_text()) {
+ 			cloned_typ = field_type
+@@ -16636,6 +16643,29 @@ fn (t &Transformer) has_file_import(file string, alias string) bool {
+ 	return false
+ }
+ 
++// selector_base_names_import reports whether `id` is the module in `mod.name`: an ident that
++// names an import of the file it was written in, whatever other files of its module declare
++// with that name.
++fn (t &Transformer) selector_base_names_import(id NodeId) bool {
++	node := t.a.node(id)
++	if node.kind != .ident || t.raw_var_type(node.value_text()) != 0 { return false }
++	// Template code belongs to the file that expands the template.
++	mut file_id := node.pos.id
++	for _ in 0 .. 8 {
++		call_site := t.a.template_call_sites[file_id] or { break }
++		file_id = call_site.id
++	}
++	mut file := t.cur_file
++	if file_id > 0 {
++		if source := t.a.source_files[file_id] {
++			file = source.name
++		}
++	}
++	if !t.has_file_import(file, node.value_text()) { return false }
++	parent := t.checked_node(t.a.parent(id)) or { return false }
++	return is_selector(parent) && t.first_child(parent) == id
++}
++
+ // qualified_name_equals reports whether `name` is `owner.member`, without
+ // building that string.
+ @[inline]
+diff --git a/vlib/v/transform/transform.v b/vlib/v/transform/transform.v
+index f2536fff8d..7a29250ce8 100644
+--- a/vlib/v/transform/transform.v
++++ b/vlib/v/transform/transform.v
+@@ -15955,9 +15955,7 @@ fn (mut t Transformer) fixed_array_value_to_dynamic(value_id NodeId, target_type
+ 
+ fn (mut t Transformer) const_array_literal_storage_type_name_for_expr(id NodeId) ?u32 {
+ 	if id < 0 || isnil(t.tc) { return none }
+-	name := t.expr_key(id)
+-	if name.len == 0 { return none }
+-	key := t.const_type_key_in_context(name, t.cur_module, t.cur_file) or { return none }
++	key := t.const_key_for_expr(id, t.cur_module, t.cur_file) or { return none }
+ 	expr_id := t.tc.const_exprs[key] or { return none }
+ 	expr := t.checked_node(expr_id) or { return none }
+ 	if expr.kind != .array_literal || expr.children_count == 0 { return none }
+@@ -16120,7 +16118,7 @@ fn (t &Transformer) const_array_candidate_for_expr(id NodeId, module_name string
+ 		return t.const_array_candidate_for_expr(t.first_child(node), module_name, file, candidates, candidate_names)
+ 	}
+ 	if node.kind !in [.ident, .selector] || !candidate_names[node.value_text()] { return none }
+-	key := t.const_type_key_in_context(t.expr_key(id), module_name, file) or { return none }
++	key := t.const_key_for_expr(id, module_name, file) or { return none }
+ 	return candidates[key] or { return none }
+ }
+ 
+@@ -16230,12 +16228,7 @@ fn (t &Transformer) const_ref_matches_key_in_context(id NodeId, module_name stri
+ 	name := t.expr_key(id)
+ 	if name.len == 0 || key == '' || isnil(t.tc) { return false }
+ 	if !name.contains('.') {
+-		if qualifies_names(module_name)
+-			&& qualified_const_key_matches(key, module_name, name) {
+-			return true
+-		}
+-		if name == key { return true }
+-		return (t.const_suffixes[name] or { '' }) == key
++		return (t.const_key_for_expr(id, module_name, file) or { '' }) == key
+ 	}
+ 	if name == key { return true }
+ 	base := name.all_before_last('.')
+@@ -28020,6 +28013,7 @@ fn (t &Transformer) raw_expr_type_without_smartcast(id NodeId) u32 {
+ 			typ_id := t.normalize_type_alias(t.raw_var_type(node.value_text()))
+ 			if typ_id != 0 { return typ_id }
+ 			if t.current_module_declares_const(node.value_text()) {
++				if t.selector_base_names_import(id) { return t.normalize_type_alias(node.typ) }
+ 				return t.const_owned_expr_type(node.value_text(), node.typ)
+ 			}
+ 			if global_type := t.current_module_global_type(node.value_text()) {
+@@ -28028,7 +28022,7 @@ fn (t &Transformer) raw_expr_type_without_smartcast(id NodeId) u32 {
+ 			if global_name := t.imported_global_name(node.value_text()) {
+ 				return t.normalize_type_alias(t.globals.value_id(global_name))
+ 			}
+-			if const_key := t.const_type_key_in_context(node.value_text(), t.cur_module, t.cur_file) {
++			if const_key := t.const_key_for_ident(node, t.cur_module, t.cur_file) {
+ 				if const_type := t.const_type_name(const_key) {
+ 					return t.normalize_type_alias(const_type)
+ 				}
+@@ -29478,7 +29472,7 @@ fn (mut t Transformer) transform_ident_expr(id NodeId, node Node) NodeId {
+ 				&& t.has_file_import(t.cur_file, node.value_text())
+ 			if typ == 0 && !is_global && !is_file_import_selector_base
+ 				&& (!t.in_call_callee || !t.ident_is_direct_function_callee(node.value_text())) {
+-				if key := t.const_type_key_in_context(node.value_text(), t.cur_module, t.cur_file) {
++				if key := t.const_key_for_ident(node, t.cur_module, t.cur_file) {
+ 					t.tc.clear_resolved_fn_value(id)
+ 					mut const_name := key
+ 					if !const_name.contains('.')
+@@ -29500,7 +29494,7 @@ fn (mut t Transformer) transform_ident_expr(id NodeId, node Node) NodeId {
+ 			// Idents are the most common node; re-annotating them in place (rather than
+ 			// allocating a fresh node) avoids cascading rebuilds of every enclosing
+ 			// expression and the associated allocations (critical under -gc none).
+-			if !t.in_call_callee {
++			if !t.in_call_callee && !is_file_import_selector_base {
+ 				if fn_name := t.resolved_ident_fn_value_after_checker(id, node.value_text(),
+ 					checker_fn_value_missing)
+ 				{
+@@ -30868,13 +30862,17 @@ fn (t &Transformer) raw_call_return_type_name(ret_name_id u32, node Node) u32 {
+ 	return typ
+ }
+ 
+-// resolve_ident_expr_type needs only the name, so identifiers avoid copying the full node.
+-fn (t &Transformer) resolve_ident_expr_type(name string) u32 {
++// resolve_ident_expr_type takes the name, so identifiers avoid copying the full node.
++fn (t &Transformer) resolve_ident_expr_type(id NodeId, name string) u32 {
+ 	if sc := t.find_smartcast(name) { return t.smartcast_target_type(sc) }
+ 	local_type := t.normalized_var_type(name)
+ 
+ 	if local_type != 0 { return local_type }
+-	if t.current_module_declares_const(name) { return t.const_owned_expr_type(name, 0) }
++	if t.current_module_declares_const(name) {
++		// The module in `mod.name` has no type, even if a constant is named `mod`.
++		if t.selector_base_names_import(id) { return 0 }
++		return t.const_owned_expr_type(name, 0)
++	}
+ 	if global_type := t.current_module_global_type(name) {
+ 		return t.normalize_type_alias(global_type)
+ 	}
+@@ -30904,7 +30902,7 @@ fn (t &Transformer) resolve_ident_expr_type(name string) u32 {
+ fn (t &Transformer) resolve_expr_type(id NodeId) u32 {
+ 	if id < 0 { return 0 }
+ 	if t.a.nodes[id].kind == .ident {
+-		return t.resolve_ident_expr_type(t.a.nodes[id].value_text())
++		return t.resolve_ident_expr_type(id, t.a.nodes[id].value_text())
+ 	}
+ 	return t.resolve_nonident_expr_type(id)
+ }
+@@ -31522,12 +31520,9 @@ fn (t &Transformer) const_type_key_in_context(name string, module_name string, f
+ 		if name in t.tc.const_types && t.tc.bare_const_key_is_visible_in_module(name, module_name) {
+ 			return name
+ 		}
+-		if key := t.const_suffixes[name] {
+-			if key.len > 0 && t.tc.bare_const_key_is_visible_in_module(key, module_name) {
+-				return key
+-			}
+-		}
+-		return none
++		// A constant of another module is not visible without its module, except one of `os`
++		// in a V script.
++		return t.tc.vsh_os_const_key_in_file(name, file)
+ 	}
+ 	if name in t.tc.const_types { return name }
+ 	base := name.all_before_last('.')
+@@ -31552,6 +31547,30 @@ fn (t &Transformer) const_type_key_in_context(name string, module_name string, f
+ 	return none
+ }
+ 
++// const_key_for_ident returns the key of the constant that an identifier names. The module
++// that the identifier was written in decides: a field default, a constant initializer or a
++// node that a lowering appended can be read while another module is current. `module_name`
++// and `file` are for a synthesized identifier.
++fn (t &Transformer) const_key_for_ident(node &Node, module_name string, file string) ?string {
++	if isnil(t.tc) || !t.const_selector_may_match(node.value) { return none }
++	source_file := t.tc.source_file_at(node.pos) or {
++		return t.const_type_key_in_context(node.value, module_name, file)
++	}
++	return t.const_type_key_in_context(node.value, t.tc.module_of_file(source_file), source_file)
++}
++
++// const_key_for_expr returns the key of the constant that an identifier or a selector names
++// in the code of `module_name`.
++fn (t &Transformer) const_key_for_expr(id NodeId, module_name string, file string) ?string {
++	if !t.valid_node_id(id) { return none }
++	node := t.a.node(id)
++	if node.kind == .ident { return t.const_key_for_ident(node, module_name, file) }
++	if node.kind in [.as_expr, .paren] && node.children_count > 0 {
++		return t.const_key_for_expr(t.first_child(node), module_name, file)
++	}
++	return t.const_type_key_in_context(t.expr_key(id), module_name, file)
++}
++
+ // const_entry_type_name supports const entry type name handling for Transformer.
+ fn (t &Transformer) const_entry_type_name(name string, typ types.Type) ?u32 {
+ 	tname_id := t.normalize_type_alias(typ.source_type_id())
+diff --git a/vlib/v/transform/type_propagation.v b/vlib/v/transform/type_propagation.v
+index 1257f27760..2513cf2cf7 100644
+--- a/vlib/v/transform/type_propagation.v
++++ b/vlib/v/transform/type_propagation.v
+@@ -2196,7 +2196,7 @@ fn (t &Transformer) is_string_type(id NodeId) bool {
+ 		}
+ 	}
+ 	if node.kind == .ident && !isnil(t.tc) {
+-		if key := t.const_type_key_in_context(node.value, t.cur_module, t.cur_file) {
++		if key := t.const_key_for_ident(node, t.cur_module, t.cur_file) {
+ 			if expr_id := t.tc.const_exprs[key] {
+ 				const_expr := t.node_value(expr_id)
+ 				if const_expr.kind == .char_literal { return false }
+diff --git a/vlib/v/types/checker.v b/vlib/v/types/checker.v
+index c2f90368a2..7d60a56679 100644
+--- a/vlib/v/types/checker.v
++++ b/vlib/v/types/checker.v
+@@ -7044,6 +7044,61 @@ pub fn (tc &TypeChecker) bare_const_key_is_visible_in_module(key string, module_
+ 	return owner == 'builtin'
+ }
+ 
++// const_key_in_module returns the key of the constant that the bare `name` names in the
++// code of `module_name`: one of that module or of builtin, never one of another module.
++pub fn (tc &TypeChecker) const_key_in_module(name string, module_name string) ?string {
++	if module_name != 'builtin' && !is_main_module_name(module_name) {
++		key := '${module_name}.${name}'
++		if key in tc.const_types { return key }
++	}
++	if key := tc.shadowed_builtin_const_key_in_module(name, module_name) { return key }
++	if name in tc.const_types && tc.bare_const_key_is_visible_in_module(name, module_name) {
++		return name
++	}
++	return none
++}
++
++// const_key_for_ident returns the key of the constant that an identifier names. The module
++// that the identifier was written in decides: a field default, a constant initializer or a
++// generic body can be lowered while another module is current.
++pub fn (tc &TypeChecker) const_key_for_ident(node &flat.Node) ?string {
++	name := node.value
++	if name.contains('.') {
++		if name in tc.const_types { return name }
++		return none
++	}
++	if tc.const_suffix_key_count == tc.const_types.len && name !in tc.const_suffixes
++		&& name !in tc.const_types {
++		return none
++	}
++	mut file := tc.cur_file
++	mut module_name := tc.cur_module
++	if source_file := tc.source_file_at(node.pos) {
++		file = source_file
++		module_name = tc.module_of_file(file)
++	}
++	if key := tc.const_key_in_module(name, module_name) { return key }
++	return tc.vsh_os_const_key_in_file(name, file)
++}
++
++// module_of_file returns the module that the source file `file` declares.
++pub fn (tc &TypeChecker) module_of_file(file string) string {
++	return tc.file_modules[file] or { 'main' }
++}
++
++// source_file_at returns the name of the file with the code at `pos`, or none for a
++// synthesized position. The code of a template belongs to the file that expands it.
++pub fn (tc &TypeChecker) source_file_at(pos token.Pos) ?string {
++	if !pos.is_valid() { return none }
++	mut file_id := int(pos.id)
++	for _ in 0 .. 8 {
++		call_site := tc.a.template_call_sites[file_id] or { break }
++		file_id = int(call_site.id)
++	}
++	file := tc.a.source_files[file_id] or { return none }
++	return file.name
++}
++
+ // main_const_key returns the bare key of a const of `main` that a later stage names `main.name`.
+ fn (tc &TypeChecker) main_const_key(name string) ?string {
+ 	if !name.starts_with('main.') || name in tc.const_types { return none }
+@@ -9265,7 +9320,12 @@ fn (tc &TypeChecker) vsh_os_fn_key(name string) ?string {
+ // vsh_os_const_key resolves an unqualified constant name inside a `.vsh` script
+ // to its `os` declaration, under the same last-resort rule as `os` functions.
+ fn (tc &TypeChecker) vsh_os_const_key(name string) ?string {
+-	if !tc.vsh_script_file() || name == '' || name.contains('.') {
++	return tc.vsh_os_const_key_in_file(name, tc.cur_file)
++}
++
++// vsh_os_const_key_in_file is vsh_os_const_key for a name written in `file`.
++pub fn (tc &TypeChecker) vsh_os_const_key_in_file(name string, file string) ?string {
++	if !tc.is_vsh_script_file(file) || name == '' || name.contains('.') {
+ 		return none
+ 	}
+ 	key := 'os.${name}'
+@@ -9280,8 +9340,12 @@ fn (tc &TypeChecker) vsh_os_const_key(name string) ?string {
+ // AST-wide flag so non-script compilations never pay for it.
+ @[inline]
+ fn (tc &TypeChecker) vsh_script_file() bool {
+-	return tc.a.has_vsh_source
+-		&& (tc.cur_file.ends_with('.vsh') || tc.cur_file == tc.a.raw_vsh_file)
++	return tc.is_vsh_script_file(tc.cur_file)
++}
++
++@[inline]
++fn (tc &TypeChecker) is_vsh_script_file(file string) bool {
++	return tc.a.has_vsh_source && (file.ends_with('.vsh') || file == tc.a.raw_vsh_file)
+ }
+ 
+ // selective_import_candidates returns the spelling IDs of the declarations that
+diff --git a/vlib/v/types/checker_comptime.v b/vlib/v/types/checker_comptime.v
+index f8c084071b..75e6c2235c 100644
+--- a/vlib/v/types/checker_comptime.v
++++ b/vlib/v/types/checker_comptime.v
+@@ -7896,6 +7896,8 @@ fn (mut tc TypeChecker) check_comptime_match_diagnostics(id flat.NodeId, node fl
+ 		}
+ 	} else if typ := tc.cur_scope.lookup_id(flat.source_type_id(subject)) {
+ 		unalias_type(typ).source_type_id()
++	} else if typ := tc.imported_const_type(subject) {
++		unalias_type(typ).source_type_id()
+ 	} else {
+ 		flat.source_type_unknown
+ 	}
+@@ -7925,6 +7927,15 @@ fn (mut tc TypeChecker) check_comptime_match_diagnostics(id flat.NodeId, node fl
+ 	return has_error
+ }
+ 
++// imported_const_type returns the type of the constant that `module.name` names in this file.
++fn (tc &TypeChecker) imported_const_type(text string) ?Type {
++	if !text.contains('.') {
++		return none
++	}
++	module_name := tc.resolve_import_alias(text.all_before('.')) or { return none }
++	return tc.const_types['${module_name}.${text.all_after('.')}'] or { return none }
++}
++
+ fn (mut tc TypeChecker) check_comptime_condition_diagnostics(id flat.NodeId, node flat.Node) bool {
+ 	condition := comptime_condition_strip_outer_parens(trimmed_space(node.value))
+ 	call_root := condition.trim_left('! ').all_before('.').trim_space()
+diff --git a/vlib/v/types/checker_tail.v b/vlib/v/types/checker_tail.v
+index fafbec7a3b..34ef3d5aa3 100644
+--- a/vlib/v/types/checker_tail.v
++++ b/vlib/v/types/checker_tail.v
+@@ -1443,6 +1443,9 @@ fn (mut tc TypeChecker) check_lvalue_mutability(id flat.NodeId) {
+ 	if tc.ident_is_mutable_lvalue(root.value) {
+ 		return
+ 	}
++	if root_id != id && tc.selector_base_names_import(root_id) {
++		return
++	}
+ 	// A local shadows a function of the same name (C translated by c2v declares a
+ 	// local `exp` next to `fn C.exp(f64) f64`).
+ 	names_fn := !tc.ident_resolves_to_value(root.value) && tc.fn_value_type(root.value) != none
+@@ -11944,7 +11947,7 @@ fn (tc &TypeChecker) expr_root_constant_name(id flat.NodeId) ?string {
+ 	root := tc.lvalue_root_ident(id) or { return none }
+ 	name := tc.a.node(root).value
+ 	if tc.qualify_const_name(name) in tc.const_types || name in tc.const_types {
+-		return name
++		return if tc.selector_base_names_import(root) { none } else { name }
+ 	}
+ 	return none
+ }
+diff --git a/vlib/v/types/checker_tail_stmt.v b/vlib/v/types/checker_tail_stmt.v
+index 6dd8416c15..de0eb7ed64 100644
+--- a/vlib/v/types/checker_tail_stmt.v
++++ b/vlib/v/types/checker_tail_stmt.v
+@@ -9796,6 +9796,17 @@ fn (tc &TypeChecker) ident_is_module_selector_base(id flat.NodeId) bool {
+ 	return tc.valid_node_id(parent_id) && tc.a.node(parent_id).kind == .selector && tc.a.child(tc.a.node(parent_id), 0) == current_id
+ }
+ 
++// selector_base_names_import reports whether the ident names an imported module, as `os` in
++// `os.args`, even when another file of the module declares a function or constant of that name.
++fn (tc &TypeChecker) selector_base_names_import(id flat.NodeId) bool {
++	name := tc.a.node(id).value
++	if !tc.has_explicit_import(name) || tc.ident_resolves_to_value(name) {
++		return false
++	}
++	parent_id := tc.direct_parent_id(id)
++	return tc.valid_node_id(parent_id) && tc.a.node(parent_id).kind == .selector && tc.a.child(tc.a.node(parent_id), 0) == id
++}
++
+ fn (tc &TypeChecker) ident_uses_forbidden_closure_capture(name string) bool {
+ 	if !tc.fn_context.closure_forbidden_captures[name]
+ 		|| tc.fn_context.closure_scope == unsafe { nil } {
+@@ -10493,8 +10504,9 @@ fn (tc &TypeChecker) selector_fn_value_key(node flat.Node) ?string {
+ 	}
+ 	if base.kind == .selector && base.children_count > 0 {
+ 		if inner := tc.child_of_kind(base, 0, .ident) {
+-			if tc.ident_resolves_to_value(inner.value) || inner.value in tc.const_types
+-				|| tc.qualify_const_name(inner.value) in tc.const_types {
++			if tc.ident_resolves_to_value(inner.value) || (!tc.has_explicit_import(inner.value)
++				&& (inner.value in tc.const_types
++					|| tc.qualify_const_name(inner.value) in tc.const_types)) {
+ 				return none
+ 			}
+ 			mod_name := tc.resolve_import_alias(inner.value) or { inner.value }
+@@ -12539,6 +12551,14 @@ fn (tc &TypeChecker) const_int_enum_selector_value(text string) ?int {
+ 	return none
+ }
+ 
++// ident_is_no_const_of_its_module reports that only constants of other modules have the bare
++// name of an identifier. It cannot name them: it is a local, or it is not defined.
++fn (tc &TypeChecker) ident_is_no_const_of_its_module(node &flat.Node, module_name string) bool {
++	return node.value in tc.const_suffixes && !node.value.contains('.')
++		&& tc.const_key_in_module(node.value, module_name) == none
++		&& tc.const_key_for_ident(node) == none
++}
++
+ // const_int_expr supports const int expr handling for TypeChecker.
+ fn (tc &TypeChecker) const_int_expr(id flat.NodeId, module_name string, seen []string) ?int {
+ 	if int(id) < 0 {
+@@ -12555,6 +12575,9 @@ fn (tc &TypeChecker) const_int_expr(id flat.NodeId, module_name string, seen []s
+ 			return match_char_literal_value(node.value)
+ 		}
+ 		.ident {
++			if tc.ident_is_no_const_of_its_module(node, module_name) {
++				return none
++			}
+ 			return tc.const_int_value_in_module(node.value, module_name, seen)
+ 		}
+ 		.paren {
+@@ -12783,6 +12806,9 @@ fn (tc &TypeChecker) const_uint_expr(id flat.NodeId, module_name string, seen []
+ 			}
+ 		}
+ 		.ident {
++			if tc.ident_is_no_const_of_its_module(node, module_name) {
++				return none
++			}
+ 			if v := tc.const_uint_value_in_module(node.value, module_name, seen) {
+ 				return v
+ 			}
+@@ -20948,6 +20974,10 @@ fn (tc &TypeChecker) infer_unannotated_expr_type(id flat.NodeId, node &flat.Node
+ 					return typ
+ 				}
+ 			}
++			// The module in `mod.name` has no type, even if a function or constant is named `mod`.
++			if tc.selector_base_names_import(id) {
++				return unknown_type_quoting('unknown identifier', name)
++			}
+ 			qname_id := tc.qualify_type_name(name_id)
+ 			if qname_id != name_id {
+ 				if typ := tc.file_scope.lookup_id(qname_id) {
+diff --git a/vlib/v/types/const_import_alias_resolution_test.v b/vlib/v/types/const_import_alias_resolution_test.v
+index 1d6344c3d7..a58195d98a 100644
+--- a/vlib/v/types/const_import_alias_resolution_test.v
++++ b/vlib/v/types/const_import_alias_resolution_test.v
+@@ -117,3 +117,18 @@ fn test_const_import_alias_snapshot_falls_back_when_files_are_added_or_cleared()
+ 	assert key == ''
+ 	assert !cleared_ambiguous
+ }
++
++fn test_identifier_is_not_folded_from_a_constant_of_another_module() {
++	mut a := flat.FlatAst.new()
++	mut tc := TypeChecker.new(&a)
++	tc.const_exprs['other.limit'] = a.add_val(.int_literal, '100')
++	tc.const_types['other.limit'] = Type(int_)
++	tc.const_modules['other.limit'] = 'other'
++	tc.build_const_suffixes()
++	limit := a.add_val(.ident, 'limit')
++	assert tc.const_int_expr(limit, 'main', []string{}) == none
++	assert tc.const_uint_expr(limit, 'main', []string{}) == none
++	assert tc.const_int_expr(limit, 'other', []string{}) or { -1 } == 100
++	// The text of an array length does not tell in which module it was written.
++	assert tc.const_int_value('limit', []string{}) or { -1 } == 100
++}
+diff --git a/vlib/v/types/import_diagnostics_test.v b/vlib/v/types/import_diagnostics_test.v
+index 518b3ff184..f1f788b7ed 100644
+--- a/vlib/v/types/import_diagnostics_test.v
++++ b/vlib/v/types/import_diagnostics_test.v
+@@ -25,6 +25,30 @@ fn test_cached_header_parameter_does_not_conflict_with_merged_imports() {
+ 	}
+ }
+ 
++// Issue #35891: `shape.size` is a global of the module that sites.v imports, although names.v
++// declares a constant with the name of the module.
++fn test_global_of_import_is_mutable_with_constant_of_that_name_in_another_file() {
++	root := os.join_path(os.vtmp_dir(), 'v_const_named_like_import_${os.getpid()}')
++	os.mkdir_all(root)!
++	defer { os.rmdir_all(root) or {} }
++	mut paths := []string{}
++	for file_name, source in {
++		'shape.v': '@[has_globals]\nmodule shape\npub __global size = 1\n'
++		'names.v': 'module sites\nstruct Info {\nmut:\n\tsize int\n}\nconst shape = Info{}\n'
++		'sites.v': 'module sites\nimport shape\nfn a() {\n\tshape.size = 2\n}\n'
++	} {
++		path := os.join_path(root, file_name)
++		os.write_file(path, source)!
++		paths << path
++	}
++	mut p := parser.Parser.new(pref.new_preferences())
++	a := p.parse_files(paths)
++	mut tc := TypeChecker.new(a)
++	tc.collect(a)
++	tc.check_semantics()
++	assert tc.errors.map(it.msg) == []string{}
++}
++
+ fn test_cached_module_header_uses_original_source_identity() {
+ 	root := os.join_path(os.vtmp_dir(), 'v_cached_module_identity_${os.getpid()}')
+ 	source := os.join_path(root, 'app', 'html', 'html.v')
+diff --git a/vlib/v/verify/call_arguments_test.v b/vlib/v/verify/call_arguments_test.v
+index 14118c50e4..64da8c4f37 100644
+--- a/vlib/v/verify/call_arguments_test.v
++++ b/vlib/v/verify/call_arguments_test.v
+@@ -132,8 +132,8 @@ fn args(flag bool) {
+ 			},
+ 		], 64)!
+ 		assert program.skipped.len == 0, program.skipped.str()
+-		expected := if shadow { Status.disproved } else { Status.proved }
+-		assert argument_statuses(program, 'args', config)! == [.proved, .proved, expected]
++		// The caller's `derived` is not the one that `copied` names.
++		assert argument_statuses(program, 'args', config)! == [.proved, .proved, .proved]
+ 	}
+ }
+ 
+diff --git a/vlib/v/verify/floats.v b/vlib/v/verify/floats.v
+index af4e04e90f..5c36397e43 100644
+--- a/vlib/v/verify/floats.v
++++ b/vlib/v/verify/floats.v
+@@ -368,14 +368,12 @@ enum FloatLookup {
+ 	qualified
+ 	bare_alias
+ 	snapshot
+-	snapshot_alias
+ }
+ 
+ fn (lookup FloatLookup) initializer(a &flat.FlatAst, init flat.NodeId) FloatLookup {
+ 	if lookup == .ordinary || int(init) < 0 || int(init) >= a.nodes.len { return .ordinary }
+-	if lookup in [.snapshot, .snapshot_alias] {
+-		return if a.node(init).kind == .ident { .snapshot_alias } else { .snapshot }
+-	}
++	// Transform types an order snapshot. It resolves each name in the module that wrote it.
++	if lookup == .snapshot { return .snapshot }
+ 	return if a.node(init).kind == .ident { .bare_alias } else { .qualified }
+ }
+ 
+@@ -396,16 +394,7 @@ fn (g &Generator) inferred_float_storage(a &flat.FlatAst, id flat.NodeId, scope
+ 		.ident {
+ 			context := state or { return .opaque }
+ 			file := g.node_source_file(node)
+-			mut owner := if lookup in [.qualified, .snapshot] { g.modules[file] } else { scope }
+-			// When typing an order snapshot, transform can also resolve a bare
+-			// alias target by a unique suffix (const_type_key_in_context).
+-			if lookup == .snapshot_alias && node.value !in g.module_constants[scope] {
+-				if node.value in g.selective_imports[scope] { return .opaque }
+-				owner = g.modules[file]
+-				for other, constants in g.module_constants {
+-					if other != owner && node.value in constants { return .opaque }
+-				}
+-			}
++			owner := if lookup in [.qualified, .snapshot] { g.modules[file] } else { scope }
+ 			if node.value in context.bindings || node.value in g.selective_imports[owner] {
+ 				return .opaque
+ 			}

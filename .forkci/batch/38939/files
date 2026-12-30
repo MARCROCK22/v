@@ -1,0 +1,7 @@
+vlib/v/tests/imported_module_named_like_foreign_const/items/items.v
+vlib/v/tests/imported_module_named_like_foreign_const/main_test.v
+vlib/v/tests/imported_module_named_like_foreign_const/store/store.v
+vlib/v/tests/imported_module_named_like_foreign_const/v.mod
+vlib/v/tests/imported_module_named_like_foreign_const/words/words.v
+vlib/v/transform/comptime_string.v
+vlib/v/transform/fn.v

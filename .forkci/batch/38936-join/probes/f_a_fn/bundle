@@ -1,0 +1,452 @@
+@@@ ctl/v.mod
+Module {
+	name: 'repro'
+}
+@@@ ctl/a/shape/shape.v
+module shape
+
+pub fn clone() string {
+	return 'm_clone'
+}
+
+pub fn reverse() string {
+	return 'm_reverse'
+}
+
+pub fn first() string {
+	return 'm_first'
+}
+
+pub fn last() string {
+	return 'm_last'
+}
+
+pub fn sorted() string {
+	return 'm_sorted'
+}
+
+pub fn keys() string {
+	return 'm_keys'
+}
+
+pub fn values() string {
+	return 'm_values'
+}
+
+pub fn close() string {
+	return 'm_close'
+}
+
+pub fn bytes() string {
+	return 'm_bytes'
+}
+
+pub fn trim() string {
+	return 'm_trim'
+}
+
+pub fn pop() string {
+	return 'm_pop'
+}
+
+pub fn contains(v int) string {
+	return 'm_contains ${v}'
+}
+
+pub fn index(v int) string {
+	return 'm_index ${v}'
+}
+
+pub fn last_index(v int) string {
+	return 'm_last_index ${v}'
+}
+
+pub fn join(v int) string {
+	return 'm_join ${v}'
+}
+
+pub fn count(v int) string {
+	return 'm_count ${v}'
+}
+
+pub fn equals(v int) string {
+	return 'm_equals ${v}'
+}
+
+pub fn prepend(v int) string {
+	return 'm_prepend ${v}'
+}
+
+pub fn repeat(v int) string {
+	return 'm_repeat ${v}'
+}
+
+pub fn delete(v int) string {
+	return 'm_delete ${v}'
+}
+
+pub fn starts_with(v int) string {
+	return 'm_starts_with ${v}'
+}
+
+pub fn all_before(v int) string {
+	return 'm_all_before ${v}'
+}
+
+pub fn push_many(v int) string {
+	return 'm_push_many ${v}'
+}
+
+@@@ ctl/a/sites/sites.v
+module sites
+
+import a.shape
+
+fn gen[T](v T) {
+	println(v)
+	println(shape.clone())
+	println(shape.reverse())
+	println(shape.first())
+	println(shape.last())
+	println(shape.sorted())
+	println(shape.keys())
+	println(shape.values())
+	println(shape.close())
+	println(shape.bytes())
+	println(shape.trim())
+	println(shape.pop())
+	println(shape.contains(3))
+	println(shape.index(3))
+	println(shape.last_index(3))
+	println(shape.join(3))
+	println(shape.count(3))
+	println(shape.equals(3))
+	println(shape.prepend(3))
+	println(shape.repeat(3))
+	println(shape.delete(3))
+	println(shape.starts_with(3))
+	println(shape.all_before(3))
+	println(shape.push_many(3))
+	println(shape.clone() + '!')
+	println(shape.reverse() + '!')
+	println(shape.first() + '!')
+	println(shape.last() + '!')
+	println(shape.sorted() + '!')
+	println(shape.keys() + '!')
+	println(shape.values() + '!')
+	println(shape.close() + '!')
+	println(shape.bytes() + '!')
+	println(shape.trim() + '!')
+	println(shape.pop() + '!')
+	println(shape.contains(3) + '!')
+	println(shape.index(3) + '!')
+	println(shape.last_index(3) + '!')
+	println(shape.join(3) + '!')
+	println(shape.count(3) + '!')
+	println(shape.equals(3) + '!')
+	println(shape.prepend(3) + '!')
+	println(shape.repeat(3) + '!')
+	println(shape.delete(3) + '!')
+	println(shape.starts_with(3) + '!')
+	println(shape.all_before(3) + '!')
+	println(shape.push_many(3) + '!')
+}
+
+pub fn run() {
+	x := shape.clone()
+	println(x.len)
+	println(shape.clone())
+	println(shape.reverse())
+	println(shape.first())
+	println(shape.last())
+	println(shape.sorted())
+	println(shape.keys())
+	println(shape.values())
+	println(shape.close())
+	println(shape.bytes())
+	println(shape.trim())
+	println(shape.pop())
+	println(shape.contains(3))
+	println(shape.index(3))
+	println(shape.last_index(3))
+	println(shape.join(3))
+	println(shape.count(3))
+	println(shape.equals(3))
+	println(shape.prepend(3))
+	println(shape.repeat(3))
+	println(shape.delete(3))
+	println(shape.starts_with(3))
+	println(shape.all_before(3))
+	println(shape.push_many(3))
+	println(shape.clone() + '!')
+	println(shape.reverse() + '!')
+	println(shape.first() + '!')
+	println(shape.last() + '!')
+	println(shape.sorted() + '!')
+	println(shape.keys() + '!')
+	println(shape.values() + '!')
+	println(shape.close() + '!')
+	println(shape.bytes() + '!')
+	println(shape.trim() + '!')
+	println(shape.pop() + '!')
+	println(shape.contains(3) + '!')
+	println(shape.index(3) + '!')
+	println(shape.last_index(3) + '!')
+	println(shape.join(3) + '!')
+	println(shape.count(3) + '!')
+	println(shape.equals(3) + '!')
+	println(shape.prepend(3) + '!')
+	println(shape.repeat(3) + '!')
+	println(shape.delete(3) + '!')
+	println(shape.starts_with(3) + '!')
+	println(shape.all_before(3) + '!')
+	println(shape.push_many(3) + '!')
+	gen(1)
+	gen('s')
+}
+@@@ ctl/a/owner/owner.v
+module owner
+
+fn other() int {
+	return 77
+}
+
+pub fn n() int {
+	return 1
+}
+@@@ ctl/main.v
+module main
+
+import a.owner
+import a.sites
+
+fn main() {
+	println(owner.n())
+	sites.run()
+}
+@@@ clash/v.mod
+Module {
+	name: 'repro'
+}
+@@@ clash/a/shape/shape.v
+module shape
+
+pub fn clone() string {
+	return 'm_clone'
+}
+
+pub fn reverse() string {
+	return 'm_reverse'
+}
+
+pub fn first() string {
+	return 'm_first'
+}
+
+pub fn last() string {
+	return 'm_last'
+}
+
+pub fn sorted() string {
+	return 'm_sorted'
+}
+
+pub fn keys() string {
+	return 'm_keys'
+}
+
+pub fn values() string {
+	return 'm_values'
+}
+
+pub fn close() string {
+	return 'm_close'
+}
+
+pub fn bytes() string {
+	return 'm_bytes'
+}
+
+pub fn trim() string {
+	return 'm_trim'
+}
+
+pub fn pop() string {
+	return 'm_pop'
+}
+
+pub fn contains(v int) string {
+	return 'm_contains ${v}'
+}
+
+pub fn index(v int) string {
+	return 'm_index ${v}'
+}
+
+pub fn last_index(v int) string {
+	return 'm_last_index ${v}'
+}
+
+pub fn join(v int) string {
+	return 'm_join ${v}'
+}
+
+pub fn count(v int) string {
+	return 'm_count ${v}'
+}
+
+pub fn equals(v int) string {
+	return 'm_equals ${v}'
+}
+
+pub fn prepend(v int) string {
+	return 'm_prepend ${v}'
+}
+
+pub fn repeat(v int) string {
+	return 'm_repeat ${v}'
+}
+
+pub fn delete(v int) string {
+	return 'm_delete ${v}'
+}
+
+pub fn starts_with(v int) string {
+	return 'm_starts_with ${v}'
+}
+
+pub fn all_before(v int) string {
+	return 'm_all_before ${v}'
+}
+
+pub fn push_many(v int) string {
+	return 'm_push_many ${v}'
+}
+
+@@@ clash/a/sites/sites.v
+module sites
+
+import a.shape
+
+fn gen[T](v T) {
+	println(v)
+	println(shape.clone())
+	println(shape.reverse())
+	println(shape.first())
+	println(shape.last())
+	println(shape.sorted())
+	println(shape.keys())
+	println(shape.values())
+	println(shape.close())
+	println(shape.bytes())
+	println(shape.trim())
+	println(shape.pop())
+	println(shape.contains(3))
+	println(shape.index(3))
+	println(shape.last_index(3))
+	println(shape.join(3))
+	println(shape.count(3))
+	println(shape.equals(3))
+	println(shape.prepend(3))
+	println(shape.repeat(3))
+	println(shape.delete(3))
+	println(shape.starts_with(3))
+	println(shape.all_before(3))
+	println(shape.push_many(3))
+	println(shape.clone() + '!')
+	println(shape.reverse() + '!')
+	println(shape.first() + '!')
+	println(shape.last() + '!')
+	println(shape.sorted() + '!')
+	println(shape.keys() + '!')
+	println(shape.values() + '!')
+	println(shape.close() + '!')
+	println(shape.bytes() + '!')
+	println(shape.trim() + '!')
+	println(shape.pop() + '!')
+	println(shape.contains(3) + '!')
+	println(shape.index(3) + '!')
+	println(shape.last_index(3) + '!')
+	println(shape.join(3) + '!')
+	println(shape.count(3) + '!')
+	println(shape.equals(3) + '!')
+	println(shape.prepend(3) + '!')
+	println(shape.repeat(3) + '!')
+	println(shape.delete(3) + '!')
+	println(shape.starts_with(3) + '!')
+	println(shape.all_before(3) + '!')
+	println(shape.push_many(3) + '!')
+}
+
+pub fn run() {
+	x := shape.clone()
+	println(x.len)
+	println(shape.clone())
+	println(shape.reverse())
+	println(shape.first())
+	println(shape.last())
+	println(shape.sorted())
+	println(shape.keys())
+	println(shape.values())
+	println(shape.close())
+	println(shape.bytes())
+	println(shape.trim())
+	println(shape.pop())
+	println(shape.contains(3))
+	println(shape.index(3))
+	println(shape.last_index(3))
+	println(shape.join(3))
+	println(shape.count(3))
+	println(shape.equals(3))
+	println(shape.prepend(3))
+	println(shape.repeat(3))
+	println(shape.delete(3))
+	println(shape.starts_with(3))
+	println(shape.all_before(3))
+	println(shape.push_many(3))
+	println(shape.clone() + '!')
+	println(shape.reverse() + '!')
+	println(shape.first() + '!')
+	println(shape.last() + '!')
+	println(shape.sorted() + '!')
+	println(shape.keys() + '!')
+	println(shape.values() + '!')
+	println(shape.close() + '!')
+	println(shape.bytes() + '!')
+	println(shape.trim() + '!')
+	println(shape.pop() + '!')
+	println(shape.contains(3) + '!')
+	println(shape.index(3) + '!')
+	println(shape.last_index(3) + '!')
+	println(shape.join(3) + '!')
+	println(shape.count(3) + '!')
+	println(shape.equals(3) + '!')
+	println(shape.prepend(3) + '!')
+	println(shape.repeat(3) + '!')
+	println(shape.delete(3) + '!')
+	println(shape.starts_with(3) + '!')
+	println(shape.all_before(3) + '!')
+	println(shape.push_many(3) + '!')
+	gen(1)
+	gen('s')
+}
+@@@ clash/a/owner/owner.v
+module owner
+
+fn shape() int {
+	return 77
+}
+
+pub fn n() int {
+	return 1
+}
+@@@ clash/main.v
+module main
+
+import a.owner
+import a.sites
+
+fn main() {
+	println(owner.n())
+	sites.run()
+}

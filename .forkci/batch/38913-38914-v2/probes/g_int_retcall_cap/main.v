@@ -1,0 +1,77 @@
+module main
+
+struct Qst {
+mut:
+	x int
+}
+
+fn (q Qst) get() int {
+	return q.x
+}
+
+interface Ifc {
+	get() int
+}
+
+type Sum = int | string
+type Id = int
+type Fun = fn () int
+
+enum Enm {
+	a
+	b
+}
+
+struct Box {}
+
+
+
+
+
+
+fn same[T](x T) T {
+	return x
+}
+
+
+
+
+
+
+
+struct Pair[T] {
+	v T
+}
+
+
+
+
+
+struct Hold[T] {
+	h T
+}
+
+
+
+
+
+fn first() {
+mut o := 3
+println(same(same(o)))
+println([same(o)])
+}
+
+fn second() {
+mut o := 3
+f := fn [mut o] () {
+println(same(same(o)))
+println([same(o)])
+}
+f()
+}
+
+fn main() {
+first()
+println('----')
+second()
+}

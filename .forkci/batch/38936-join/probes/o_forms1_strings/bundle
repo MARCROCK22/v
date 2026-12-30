@@ -1,0 +1,280 @@
+@@@ ctl/v.mod
+Module {
+	name: 'repro'
+}
+@@@ ctl/shape/shape.v
+module shape
+
+pub const len = 40
+pub const cap = 41
+
+pub struct Box {
+pub mut:
+	n int
+}
+
+pub fn first() !int {
+	return 1
+}
+
+pub fn last() ?int {
+	return none
+}
+
+pub fn index(s string) ?int {
+	return if s == 'a' { 2 } else { none }
+}
+
+pub fn keys() []string {
+	return ['k1', 'k2']
+}
+
+pub fn values() []int {
+	return [7, 8]
+}
+
+pub fn clone() Box {
+	return Box{ n: 3 }
+}
+
+pub fn filter(f fn (int) bool) bool {
+	return f(4)
+}
+
+pub fn sort(mut a []int) {
+	a.sort()
+}
+
+pub fn contains(s string) bool {
+	return s == 'yes'
+}
+
+pub fn reverse[T](v T) T {
+	return v
+}
+
+pub fn repeat(n int, more ...int) int {
+	return n + more.len
+}
+
+pub fn split(s string) []string {
+	return [s, 'module']
+}
+
+pub fn str() string {
+	return 'module str'
+}
+
+pub fn to_upper() string {
+	return 'module upper'
+}
+@@@ ctl/sites/sites.v
+module sites
+
+import shape
+
+pub fn run() {
+	println(shape.first() or { 9 })
+	println(shape.last() or { 9 })
+	println(shape.index('a') or { 9 })
+	if i := shape.index('a') {
+		println('if ${i}')
+	}
+	if _ := shape.last() {
+		println('wrong')
+	} else {
+		println('none')
+	}
+	for k in shape.keys() {
+		println(k)
+	}
+	for i, v in shape.values() {
+		println('${i} ${v}')
+	}
+	println(shape.keys().len)
+	println(shape.values()[1])
+	println(shape.clone().n)
+	mut box := shape.clone()
+	box.n++
+	println(box.n)
+}
+
+pub fn gen[T](v T) {
+	println(v)
+	println(shape.first() or { 9 })
+	println(shape.last() or { 9 })
+	println(shape.index('a') or { 9 })
+	if i := shape.index('a') {
+		println('if ${i}')
+	}
+	if _ := shape.last() {
+		println('wrong')
+	} else {
+		println('none')
+	}
+	for k in shape.keys() {
+		println(k)
+	}
+	for i, v in shape.values() {
+		println('${i} ${v}')
+	}
+	println(shape.keys().len)
+	println(shape.values()[1])
+	println(shape.clone().n)
+	mut box := shape.clone()
+	box.n++
+	println(box.n)
+}
+@@@ ctl/sites/names.v
+module sites
+
+const other = ['b', 'a']
+@@@ ctl/main.v
+module main
+
+import sites
+
+fn main() {
+	sites.run()
+	sites.gen(1)
+}
+@@@ clash/v.mod
+Module {
+	name: 'repro'
+}
+@@@ clash/shape/shape.v
+module shape
+
+pub const len = 40
+pub const cap = 41
+
+pub struct Box {
+pub mut:
+	n int
+}
+
+pub fn first() !int {
+	return 1
+}
+
+pub fn last() ?int {
+	return none
+}
+
+pub fn index(s string) ?int {
+	return if s == 'a' { 2 } else { none }
+}
+
+pub fn keys() []string {
+	return ['k1', 'k2']
+}
+
+pub fn values() []int {
+	return [7, 8]
+}
+
+pub fn clone() Box {
+	return Box{ n: 3 }
+}
+
+pub fn filter(f fn (int) bool) bool {
+	return f(4)
+}
+
+pub fn sort(mut a []int) {
+	a.sort()
+}
+
+pub fn contains(s string) bool {
+	return s == 'yes'
+}
+
+pub fn reverse[T](v T) T {
+	return v
+}
+
+pub fn repeat(n int, more ...int) int {
+	return n + more.len
+}
+
+pub fn split(s string) []string {
+	return [s, 'module']
+}
+
+pub fn str() string {
+	return 'module str'
+}
+
+pub fn to_upper() string {
+	return 'module upper'
+}
+@@@ clash/sites/sites.v
+module sites
+
+import shape
+
+pub fn run() {
+	println(shape.first() or { 9 })
+	println(shape.last() or { 9 })
+	println(shape.index('a') or { 9 })
+	if i := shape.index('a') {
+		println('if ${i}')
+	}
+	if _ := shape.last() {
+		println('wrong')
+	} else {
+		println('none')
+	}
+	for k in shape.keys() {
+		println(k)
+	}
+	for i, v in shape.values() {
+		println('${i} ${v}')
+	}
+	println(shape.keys().len)
+	println(shape.values()[1])
+	println(shape.clone().n)
+	mut box := shape.clone()
+	box.n++
+	println(box.n)
+}
+
+pub fn gen[T](v T) {
+	println(v)
+	println(shape.first() or { 9 })
+	println(shape.last() or { 9 })
+	println(shape.index('a') or { 9 })
+	if i := shape.index('a') {
+		println('if ${i}')
+	}
+	if _ := shape.last() {
+		println('wrong')
+	} else {
+		println('none')
+	}
+	for k in shape.keys() {
+		println(k)
+	}
+	for i, v in shape.values() {
+		println('${i} ${v}')
+	}
+	println(shape.keys().len)
+	println(shape.values()[1])
+	println(shape.clone().n)
+	mut box := shape.clone()
+	box.n++
+	println(box.n)
+}
+@@@ clash/sites/names.v
+module sites
+
+const shape = ['b', 'a']
+@@@ clash/main.v
+module main
+
+import sites
+
+fn main() {
+	sites.run()
+	sites.gen(1)
+}

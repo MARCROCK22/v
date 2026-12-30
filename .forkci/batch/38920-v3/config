@@ -1,0 +1,9 @@
+BASE_SHA=8b5595c7eeecc1e94fedbda81ae32bc64e9a4a28
+BASE_RUN_CFG=52624607664
+OSES='ubuntu-24.04'
+FLAGS='default|-cc gcc|-no-parallel'
+NEW_PROD=0
+PROBE_JOBS=6
+NEAR='vlib/v/tests/enums vlib/v/tests/structs vlib/v/tests/consts vlib/v/tests/comptime vlib/v/tests/field_default_named_like_import vlib/v/gen/c/names_test.v'
+
+NEW_PROD=0

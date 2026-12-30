@@ -1,0 +1,9 @@
+doc/ownership.md
+vlib/v/gen/c/fn.v
+vlib/v/gen/c/stmt.v
+vlib/v/tests/ownership_closure_capture_regular_string_test.v
+vlib/v/tests/ownership_closure_returns_owned_capture_test.v
+vlib/v/transform/fn.v
+vlib/v/types/checker_ownership_closure_contexts_d_ownership.v
+vlib/v/types/checker_ownership_d_ownership.v
+vlib/v/types/checker_ownership_notd_ownership.v

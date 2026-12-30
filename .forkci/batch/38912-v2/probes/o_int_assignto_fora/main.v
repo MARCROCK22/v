@@ -1,0 +1,67 @@
+module main
+
+struct Qst {
+mut:
+	x int
+}
+
+fn (q Qst) get() int {
+	return q.x
+}
+
+interface Ifc {
+	get() int
+}
+
+type Sum = int | string
+type Id = int
+type Fun = fn () int
+
+enum Enm {
+	a
+	b
+}
+
+struct Box {}
+
+
+
+
+
+struct H {
+	f ?int
+}
+
+fn plain(x ?int) string {
+	return if v := x { 'some ' + '${v}' } else { 'none' }
+}
+
+fn (b Box) plain(x ?int) string {
+	return plain(x)
+}
+
+
+
+
+
+fn first() {
+mut o := ?int(3)
+mut c := ?int(none)
+c = o
+println(plain(c))
+}
+
+fn second() {
+mut arr := [?int(3)]
+for mut o in arr {
+mut c := ?int(none)
+c = o
+println(plain(c))
+}
+}
+
+fn main() {
+first()
+println('----')
+second()
+}

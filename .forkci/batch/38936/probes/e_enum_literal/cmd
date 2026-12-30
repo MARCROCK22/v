@@ -1,0 +1,1 @@
+for d in own imported; do echo "== $d"; (cd $d && "$V" $F run . 2> err; grep -oE '(warning|error|notice): .*' err; true); done

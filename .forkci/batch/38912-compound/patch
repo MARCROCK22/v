@@ -1,0 +1,213 @@
+diff --git a/vlib/v/tests/options/option_narrowed_compound_assign_test.v b/vlib/v/tests/options/option_narrowed_compound_assign_test.v
+new file mode 100644
+index 0000000000..0047a05bec
+--- /dev/null
++++ b/vlib/v/tests/options/option_narrowed_compound_assign_test.v
+@@ -0,0 +1,134 @@
++// `o += x` updates the payload of an option that `o != none` narrowed, as `o++` does,
++// and leaves it narrowed.
++struct Vector {
++	x int
++	y int
++}
++
++fn (a Vector) + (b Vector) Vector {
++	return Vector{a.x + b.x, a.y + b.y}
++}
++
++struct Box {
++mut:
++	count ?int
++	name  ?string
++}
++
++fn (mut b Box) add(n int) {
++	if b.count != none {
++		b.count += n
++	}
++}
++
++fn add_to_param(mut o ?Vector, v Vector) {
++	if o != none {
++		o += v
++	}
++}
++
++fn test_local_option() {
++	mut o := ?int(3)
++	if o != none {
++		o += 7
++		assert o + 100 == 110
++		o -= 1
++		o *= 4
++		o /= 3
++		o %= 5
++		assert o == 2
++		o <<= 3
++		o |= 1
++		assert o + 0 == 17
++		o **= 2
++		assert o + 0 == 289
++	}
++	assert (o or { -1 }) == 289
++	mut f := ?f64(1.5)
++	if f != none {
++		f += 1
++		assert f * 2 == 5.0
++	}
++}
++
++fn test_option_after_a_guard() {
++	mut o := ?int(3)
++	if o == none {
++		return
++	}
++	o += 2
++	assert o + 1 == 6
++}
++
++fn test_string_payload() {
++	mut s := ?string('a')
++	if s != none {
++		s += 'b'
++		s += '${s.len}'
++		s += `c`
++		assert s.len == 4
++		assert s == 'ab2c'
++	}
++	assert (s or { '' }) == 'ab2c'
++}
++
++fn test_payload_with_an_operator() {
++	mut v := ?Vector(Vector{1, 2})
++	if v != none {
++		v += Vector{10, 20}
++		assert v.x == 11
++	}
++	assert (v or { Vector{} }) == Vector{11, 22}
++}
++
++fn test_option_field() {
++	mut b := Box{
++		count: 1
++		name:  'a'
++	}
++	if b.count != none {
++		b.count += 2
++		assert b.count + 1 == 4
++	}
++	if b.name != none {
++		b.name += 'b'
++		assert b.name.len == 2
++	}
++	b.add(4)
++	assert (b.count or { -1 }) == 7
++	assert (b.name or { '' }) == 'ab'
++}
++
++fn test_option_parameter() {
++	mut o := ?Vector(Vector{1, 2})
++	add_to_param(mut o, Vector{3, 4})
++	assert (o or { Vector{} }) == Vector{4, 6}
++	o = none
++	add_to_param(mut o, Vector{3, 4})
++	assert o == none
++}
++
++fn test_option_loop_variable() {
++	mut options := [?int(1), ?int(none)]
++	for mut o in options {
++		if o != none {
++			o += 5
++		}
++	}
++	assert options.map(it or { -1 }) == [6, -1]
++}
++
++fn test_mutable_capture() {
++	mut o := ?int(3)
++	mut s := ?string('a')
++	f := fn [mut o, mut s] () string {
++		if o != none && s != none {
++			o += 2
++			s += 'b'
++			return '${s}${o}'
++		}
++		return ''
++	}
++	assert f() == 'ab5'
++	assert f() == 'abb7'
++}
+diff --git a/vlib/v/transform/transform.v b/vlib/v/transform/transform.v
+index f2536fff8d..ed7d8dff6d 100644
+--- a/vlib/v/transform/transform.v
++++ b/vlib/v/transform/transform.v
+@@ -16443,6 +16443,7 @@ fn (mut t Transformer) transform_assign_stmt(id NodeId, node Node) []NodeId {
+ 	if lowered := t.try_lower_mut_optional_view_assign(node) { return lowered }
+ 	t.update_orm_initialized_fields_for_assignment(node)
+ 	t.update_sql_query_data_aliases_for_assignment(node)
++	if lowered := t.try_lower_unwrapped_option_compound_assign(node) { return lowered }
+ 	if lowered := t.try_lower_sum_shared_field_assign(node) { return lowered }
+ 	if lowered := t.try_lower_interface_field_assign(node) { return lowered }
+ 	if lowered := t.try_lower_optional_selector_lvalue_assign(node) { return lowered }
+@@ -20335,6 +20336,37 @@ fn (t &Transformer) type_alias_targets_type(alias_name_id u32, target_type_id u3
+ 	return false
+ }
+ 
++// try_lower_unwrapped_option_compound_assign lowers `o += x` for an option that `o != none`
++// narrowed: the operator reads and writes the payload in place, as `o++` does.
++fn (mut t Transformer) try_lower_unwrapped_option_compound_assign(node Node) ?[]NodeId {
++	if node.op == .assign || node.children_count != 2 || t.smartcast_stack.len == 0 { return none }
++	lhs_id, rhs_id := t.operands(node)
++	if !t.expr_has_option_unwrap_smartcast(lhs_id) { return none }
++	payload_type := t.node_type(lhs_id)
++	if op_name := compound_assign_struct_operator_symbol(node.op) {
++		if operator_type := t.compound_assign_operator_type(lhs_id, payload_type, op_name) {
++			if method_name := t.struct_operator_fn_name(operator_type, op_name) {
++				t.mark_fn_used_name(method_name)
++			}
++		}
++	}
++	appends_character := t.normalize_type_alias(payload_type) == flat.source_type_string
++		&& t.normalized_node_type(rhs_id) in [flat.source_type_char, flat.source_type_rune]
++	rhs := if appends_character {
++		t.stringify_expr(rhs_id, false)
++	} else {
++		t.transform_expr_for_type(rhs_id, payload_type)
++	}
++	if t.a.nodes[lhs_id].kind != .index {
++		return [t.make_assign_op(t.transform_lvalue(lhs_id), rhs, node.op)]
++	}
++	saved_map_entry := t.map_entry_lvalue_node
++	t.map_entry_lvalue_node = t.map_entry_lvalue_index(lhs_id)
++	payload := t.transform_expr(lhs_id)
++	t.map_entry_lvalue_node = saved_map_entry
++	return [t.make_assign_op(payload, rhs, node.op)]
++}
++
+ // try_lower_string_compound_assign
+ // supports helper handling in transform.
+ fn (mut t Transformer) try_lower_string_compound_assign(id NodeId, node Node) ?[]NodeId {
+diff --git a/vlib/v/types/checker_tail.v b/vlib/v/types/checker_tail.v
+index fafbec7a3b..36d087cf78 100644
+--- a/vlib/v/types/checker_tail.v
++++ b/vlib/v/types/checker_tail.v
+@@ -1583,10 +1583,15 @@ fn (tc &TypeChecker) lvalue_root_ident(id flat.NodeId) ?flat.NodeId {
+ 
+ // compound_assignment_lvalue_type is the type a compound assignment (`x += 1`)
+ // operates on. A sum type value narrowed by `is` or `match` reads and writes its
+-// variant there, as `x++` and `x = x + 1` do, so the operator is checked on the
+-// variant. A plain `=` keeps the declared type: it may store another variant.
++// variant there, and an option narrowed by `x != none` its payload, as `x++` and
++// `x = x + 1` do, so the operator is checked on the variant or the payload. A plain
++// `=` keeps the declared type: it may store another variant or `none`.
+ fn (tc &TypeChecker) compound_assignment_lvalue_type(lhs_id flat.NodeId, op flat.Op, lhs_type Type) Type {
+-	if op == .assign || unalias_and_unwrap_pointer_type(lhs_type) !is SumType {
++	if op == .assign {
++		return lhs_type
++	}
++	declared := unalias_and_unwrap_pointer_type(lhs_type)
++	if declared !is SumType && declared !is OptionType {
+ 		return lhs_type
+ 	}
+ 	return tc.smartcast_type(lhs_id) or { lhs_type }

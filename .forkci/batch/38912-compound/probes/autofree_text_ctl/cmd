@@ -1,0 +1,1 @@
+"$V" -autofree -gc none -g -cc clang -cflags "-fsanitize=address" -o prog . && ASAN_OPTIONS=detect_leaks=1 ./prog > out.txt 2> log.txt; grep -v "^=" out.txt; echo "leaks: $(grep -c "leak of" log.txt)"; grep -m1 "ERROR: AddressSanitizer" log.txt | sed "s/.*AddressSanitizer: //; s/ on .*//"

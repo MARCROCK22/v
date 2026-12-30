@@ -1,0 +1,1897 @@
+diff --git a/doc/ownership.md b/doc/ownership.md
+index 25f7251b94..336f4232c9 100644
+--- a/doc/ownership.md
++++ b/doc/ownership.md
+@@ -104,6 +104,13 @@ Interpolation with multiple parts copies their storage. A sole string part can p
+ unchanged, and closures retain their captured references.
+ Capturing an owned aggregate transfers its root and owned descendants together. Earlier moves
+ and active borrows still prevent capture, and the transferred source cannot be reused afterward.
++Capturing a regular string shares it: nothing frees it, so the source and every other closure can
++still use it. Another value without an owner in the function, such as a borrowed view or a
++parameter that the caller keeps, is copied for each closure if its type can be cloned, and the
++source stays usable.
++A closure keeps the values that it owns until it is destroyed, because it can run again. When its
++body returns such a value, or stores it somewhere else, the receiver gets a copy. A part of the
++value that leaves the closure without a copy is not freed with the closure.
+ Lambdas may capture nested arrays and combine their elements in the same expression.
+ Escaped interpolation text stays literal through compile-time reflection and promoted defaults.
+ Literal text supplied by reflected attributes or source-location variables follows the same rule.
+diff --git a/vlib/v/gen/c/fn.v b/vlib/v/gen/c/fn.v
+index 8dd34187e4..8ead1b151b 100644
+--- a/vlib/v/gen/c/fn.v
++++ b/vlib/v/gen/c/fn.v
+@@ -8558,6 +8558,27 @@ fn (g &FlatGen) owned_capture_context_type(data_id flat.NodeId) ?types.Type {
+ 	return none
+ }
+ 
++// owned_capture_context_kept_paths returns the parts of the context that the closure `closure_id`
++// must not free with its context: those that it moved out, and those that something else can
++// still use. The paths start with the field, as in `.item.name`.
++fn (g &FlatGen) owned_capture_context_kept_paths(closure_id flat.NodeId) ([]string, []string) {
++	mut moved_paths := []string{}
++	mut escaped_paths := []string{}
++	mut id := closure_id
++	for int(id) >= 0 && int(id) < g.a.nodes.len && g.a.nodes[int(id)].kind in [.cast_expr, .paren]
++		&& g.a.nodes[int(id)].children_count == 1 {
++		id = g.a.child(&g.a.nodes[int(id)], 0)
++	}
++	if int(id) < 0 || int(id) >= g.a.nodes.len || g.a.nodes[int(id)].kind != .ident {
++		return moved_paths, escaped_paths
++	}
++	for entry in g.tc.ownership_closure_context_drops(g.a.nodes[int(id)].value) {
++		moved_paths << entry.moved_paths.map('.${entry.name}${it}')
++		escaped_paths << entry.escaped_paths.map('.${entry.name}${it}')
++	}
++	return moved_paths, escaped_paths
++}
++
+ fn (mut g FlatGen) gen_owned_capture_closure_create(id flat.NodeId, node flat.Node, fn_name string, target_name string, resolved_target_name string) bool {
+ 	if node.children_count != 4
+ 		|| !(g.is_closure_create_with_data_name(fn_name)
+@@ -8568,7 +8589,18 @@ fn (mut g FlatGen) gen_owned_capture_closure_create(id flat.NodeId, node flat.No
+ 	context_type := g.owned_capture_context_type(g.a.child(&node, 2)) or { return false }
+ 	context_ct := g.tc.c_type(context_type)
+ 	drop_name := '_flctxdrop_${int(id)}'
+-	drop_body := g.ownership_drop_value_to_string(context_type, '*ctx')
++	moved_paths, escaped_paths := g.owned_capture_context_kept_paths(g.a.child(&node, 1))
++	mut drop_body := ''
++	if moved_paths.len == 0 && escaped_paths.len == 0 {
++		drop_body = g.ownership_drop_value_to_string(context_type, '*ctx')
++	} else {
++		drop_body = g.ownership_partial_drop_value_to_string(context_type, '*ctx', moved_paths,
++			escaped_paths)
++		if drop_body == '' {
++			// The closure owns nothing in its context.
++			return false
++		}
++	}
+ 	g.add_spawn_wrapper_def('static void ${drop_name}(void* data) { ${context_ct}* ctx = (${context_ct}*)data;\n${drop_body}}')
+ 	if g.gen_closure_wasm_create(id, node, drop_name) {
+ 		return true
+diff --git a/vlib/v/gen/c/stmt.v b/vlib/v/gen/c/stmt.v
+index 468666ecea..81d46f44ae 100644
+--- a/vlib/v/gen/c/stmt.v
++++ b/vlib/v/gen/c/stmt.v
+@@ -2023,6 +2023,23 @@ fn (mut g FlatGen) ownership_drop_value_to_string(typ types.Type, expr string) s
+ 	return g.ownership_drop_value_string(typ, expr, false)
+ }
+ 
++// ownership_partial_drop_value_to_string is ownership_drop_value_to_string without the parts that
++// gen_ownership_partial_drop_value leaves alone.
++fn (mut g FlatGen) ownership_partial_drop_value_to_string(typ types.Type, expr string, moved_paths []string, escaped_paths []string) string {
++	orig := g.sb
++	orig_line_start := g.line_start
++	orig_indent := g.indent
++	g.sb = strings.new_builder(128)
++	g.line_start = true
++	g.indent = 1
++	g.gen_ownership_partial_drop_value(typ, expr, moved_paths, escaped_paths)
++	result := g.sb.str()
++	g.sb = orig
++	g.line_start = orig_line_start
++	g.indent = orig_indent
++	return result
++}
++
+ fn ownership_map_key_freed_by_runtime(typ &types.Type) bool {
+ 	clean := unalias_type(typ)
+ 	if clean is types.String {
+diff --git a/vlib/v/tests/ownership_closure_capture_regular_string_test.v b/vlib/v/tests/ownership_closure_capture_regular_string_test.v
+new file mode 100644
+index 0000000000..4b3e2444a6
+--- /dev/null
++++ b/vlib/v/tests/ownership_closure_capture_regular_string_test.v
+@@ -0,0 +1,356 @@
++// vtest vflags: -ownership -gc none
++// Nothing frees a string that the function doesn't own, such as an interpolation or a literal.
++// It stays usable after a closure captured it, other closures can capture it too, and a closure
++// can give it away, so a closure must not free it (#38930).
++
++type Text = string
++
++struct Item {
++	name string
++	tags []string
++}
++
++struct Holder {
++mut:
++	name string
++}
++
++fn check_loop(round int) {
++	text := 'r${round}'
++	for k in 0 .. 5 {
++		cb := fn [text, k] () int {
++			return text.len + k
++		}
++		assert cb() == 2 + k
++	}
++	assert text == 'r${round}'
++}
++
++fn test_capture_in_a_loop() {
++	for round in 0 .. 9 {
++		check_loop(round)
++	}
++}
++
++fn test_conditional_and_uncalled_closures() {
++	n := 1
++	text := 'r${n}'
++	for k in 0 .. 6 {
++		if k % 2 == 0 {
++			continue
++		}
++		cb := fn [text] () int {
++			return text.len
++		}
++		if k == 3 {
++			assert cb() == 2
++		}
++	}
++	assert text == 'r1'
++}
++
++fn param_lengths(text string) int {
++	mut n := 0
++	for _ in 0 .. 3 {
++		cb := fn [text] () int {
++			return text.len
++		}
++		n += cb()
++	}
++	return n
++}
++
++fn test_captured_parameter_stays_with_the_caller() {
++	n := 2
++	text := 'r${n}'
++	assert param_lengths(text) == 6
++	assert param_lengths(text) == 6
++	assert text == 'r2'
++}
++
++fn make_getter(n int) fn () string {
++	text := 'r${n}'
++	return fn [text] () string {
++		return 'got ${text}'
++	}
++}
++
++fn call(f fn () int) int {
++	return f()
++}
++
++fn test_closures_that_leave_the_loop() {
++	n := 3
++	text := 'r${n}'
++	mut stored := []fn () int{}
++	mut threads := []thread int{}
++	for _ in 0 .. 3 {
++		stored << fn [text] () int {
++			return text.len
++		}
++		threads << spawn fn [text] () int {
++			return text.len
++		}()
++		assert call(fn [text] () int {
++			return text.len
++		}) == 2
++		assert call(|| text.len) == 2
++	}
++	mut total := 0
++	for f in stored {
++		total += f()
++	}
++	for t in threads {
++		total += t.wait()
++	}
++	assert total == 12
++	assert text == 'r3'
++	getter := make_getter(n)
++	assert getter() == 'got r3'
++	assert getter() == 'got r3'
++}
++
++fn test_nested_closures() {
++	n := 4
++	text := 'r${n}'
++	for _ in 0 .. 2 {
++		outer := fn [text] () int {
++			inner := fn [text] () int {
++				return text.len
++			}
++			return inner() + inner()
++		}
++		assert outer() == 4
++		assert outer() == 4
++	}
++	assert text == 'r4'
++}
++
++fn test_reassigned_after_the_capture() {
++	n := 5
++	mut text := 'r${n}'
++	cb := fn [text] () string {
++		return 'kept ${text}'
++	}
++	text = 'other${n}'
++	assert cb() == 'kept r5'
++	assert text == 'other5'
++	for k in 0 .. 3 {
++		in_loop := fn [text] () int {
++			return text.len
++		}
++		text = 'q${k}'
++		assert in_loop() == if k == 0 { 6 } else { 2 }
++	}
++	assert text == 'q2'
++}
++
++fn test_mut_capture_changes_only_its_copy() {
++	n := 6
++	mut text := 'r${n}'
++	for _ in 0 .. 2 {
++		cb := fn [mut text] () int {
++			text += 'x'
++			return text.len
++		}
++		assert cb() == 3
++		assert cb() == 4
++	}
++	assert text == 'r6'
++}
++
++fn test_option_and_alias_of_a_string() {
++	n := 8
++	maybe := ?string('r${n}')
++	text := Text('t${n}')
++	for _ in 0 .. 3 {
++		cb := fn [maybe, text] () int {
++			value := maybe or { return -1 }
++			return value.len + text.len
++		}
++		assert cb() == 4
++	}
++	assert maybe or { '' } == 'r8'
++	assert text == 't8'
++}
++
++// New strings take the storage of a string that was freed too early.
++fn take_freed_storage() {
++	for i in 0 .. 20 {
++		other := 'o${i}'
++		assert other.len > 1
++	}
++}
++
++fn returned_literal() string {
++	text := 'abc'
++	cb := fn [text] () string {
++		return text
++	}
++	return cb()
++}
++
++fn returned_string(n int) string {
++	text := 'r${n}'
++	cb := fn [text] () string {
++		return if text.len > 1 { text } else { 'none' }
++	}
++	return cb()
++}
++
++fn returned_param(text string) string {
++	return fn [text] () string {
++		return text
++	}()
++}
++
++fn returned_slice(n int) string {
++	text := 'r${n}bc'
++	cb := fn [text] () string {
++		return text[1..]
++	}
++	return cb()
++}
++
++fn returned_item(n int) Item {
++	text := 'r${n}'
++	cb := fn [text] () Item {
++		return Item{
++			name: text
++			tags: [text, 'b']
++		}
++	}
++	first := cb()
++	assert first.name == 'r${n}'
++	return cb()
++}
++
++fn returned_elements(names []string) []string {
++	mut out := []string{}
++	for name in names {
++		cb := fn [name] () string {
++			return name
++		}
++		out << cb()
++		out << cb()
++	}
++	return out
++}
++
++fn returned_nested(n int) string {
++	text := 'r${n}'
++	cb := fn [text] () string {
++		inner := fn [text] () string {
++			return text
++		}
++		return inner()
++	}
++	return cb()
++}
++
++fn returned_map_results(n int) []string {
++	text := 'r${n}'
++	return [1, 2].map(fn [text] (x int) string {
++		return text
++	})
++}
++
++fn test_captured_string_is_returned() {
++	for n in 1 .. 4 {
++		literal := returned_literal()
++		text := returned_string(n)
++		param := returned_param('p${n}')
++		literal_param := returned_param('lit')
++		slice := returned_slice(n)
++		item := returned_item(n)
++		elements := returned_elements(['a${n}', 'b'])
++		nested := returned_nested(n)
++		results := returned_map_results(n)
++		take_freed_storage()
++		assert literal == 'abc'
++		assert text == 'r${n}'
++		assert param == 'p${n}'
++		assert literal_param == 'lit'
++		assert slice == '${n}bc'
++		assert item.name == 'r${n}'
++		assert item.tags == ['r${n}', 'b']
++		assert elements == ['a${n}', 'a${n}', 'b', 'b']
++		assert nested == 'r${n}'
++		assert results == ['r${n}', 'r${n}']
++	}
++}
++
++fn store_name(mut holder Holder, n int) {
++	text := 'r${n}'
++	for _ in 0 .. 2 {
++		cb := fn [text, mut holder] () {
++			holder.name = text
++		}
++		cb()
++	}
++	assert text == 'r${n}'
++}
++
++fn test_captured_string_is_stored() {
++	for n in 1 .. 4 {
++		mut kept := ''
++		mut list := []string{}
++		mut names := map[string]string{}
++		ch := chan string{cap: 2}
++		if n > 0 {
++			text := 'r${n}'
++			send := fn [text, ch] () {
++				ch <- text
++			}
++			send()
++			send()
++			read := fn [text] () string {
++				return text
++			}
++			kept = read()
++			list << read()
++			list << read()
++			names['a'] = read()
++			names['b'] = read()
++		}
++		mut holder := Holder{}
++		store_name(mut holder, n)
++		take_freed_storage()
++		assert kept == 'r${n}'
++		assert list == ['r${n}', 'r${n}']
++		assert names['a'] == 'r${n}'
++		assert names['b'] == 'r${n}'
++		first := <-ch
++		second := <-ch
++		assert first == 'r${n}'
++		assert second == 'r${n}'
++	}
++}
++
++@[manualfree]
++fn manual_captures(n int) string {
++	text := 'r${n}'
++	for _ in 0 .. 3 {
++		cb := fn [text] () int {
++			return text.len
++		}
++		assert cb() == 2
++	}
++	first := fn [text] () int {
++		return text.len
++	}
++	second := fn [text] () u8 {
++		return text[0]
++	}
++	assert first() == 2
++	assert second() == `r`
++	return text
++}
++
++fn test_manualfree_function() {
++	for n in 1 .. 4 {
++		text := manual_captures(n)
++		take_freed_storage()
++		assert text == 'r${n}'
++	}
++}
+diff --git a/vlib/v/tests/ownership_closure_returns_owned_capture_test.v b/vlib/v/tests/ownership_closure_returns_owned_capture_test.v
+new file mode 100644
+index 0000000000..04e5ccd0ef
+--- /dev/null
++++ b/vlib/v/tests/ownership_closure_returns_owned_capture_test.v
+@@ -0,0 +1,132 @@
++// vtest vflags: -ownership -gc none
++// A closure owns the arrays, maps, structs and owned strings that it captured, and it can run
++// again. What its body returns or stores is a copy, and the closure still frees its own value
++// (#38930).
++
++struct Item {
++	name string
++	tags []string
++}
++
++// New values take the storage of a value that was freed too early.
++fn take_freed_storage() {
++	for i in 0 .. 20 {
++		text := 'o${i}'
++		list := ['x${i}', 'y']
++		assert text.len > 1
++		assert list.len == 2
++	}
++}
++
++fn returned_list(n int) []string {
++	list := ['r${n}', 'b']
++	cb := fn [list] () []string {
++		return list
++	}
++	first := cb()
++	assert first == ['r${n}', 'b']
++	return cb()
++}
++
++fn returned_numbers(n int) []int {
++	list := [n, 7]
++	cb := fn [list] () []int {
++		return list
++	}
++	first := cb()
++	assert first == [n, 7]
++	return cb()
++}
++
++fn returned_map(n int) map[string]string {
++	names := {
++		'a': 'r${n}'
++	}
++	cb := fn [names] () map[string]string {
++		return names
++	}
++	first := cb()
++	assert first['a'] == 'r${n}'
++	return cb()
++}
++
++fn returned_owned_string(n int) string {
++	text := 'r${n}'.to_owned()
++	cb := fn [text] () string {
++		return text
++	}
++	first := cb()
++	assert first == 'r${n}'
++	return cb()
++}
++
++fn returned_field(n int) string {
++	item := Item{
++		name: 'r${n}'
++		tags: ['a', 'b']
++	}
++	cb := fn [item] () string {
++		return item.name
++	}
++	return cb()
++}
++
++fn test_owned_capture_is_returned() {
++	for n in 1 .. 4 {
++		list := returned_list(n)
++		numbers := returned_numbers(n)
++		names := returned_map(n)
++		text := returned_owned_string(n)
++		field := returned_field(n)
++		take_freed_storage()
++		assert list == ['r${n}', 'b']
++		assert numbers == [n, 7]
++		assert names['a'] == 'r${n}'
++		assert text == 'r${n}'
++		assert field == 'r${n}'
++	}
++}
++
++fn count(list []string) int {
++	mut n := 0
++	for text in list {
++		n += text.len
++	}
++	return n
++}
++
++fn test_owned_capture_is_only_read() {
++	for n in 1 .. 4 {
++		list := ['r${n}', 'b']
++		cb := fn [list] () int {
++			return count(list)
++		}
++		assert cb() == 3
++		take_freed_storage()
++		assert cb() == 3
++	}
++}
++
++fn test_owned_capture_is_stored() {
++	for n in 1 .. 4 {
++		mut lists := [][]string{}
++		mut all := []string{}
++		if n > 0 {
++			list := ['r${n}', 'b']
++			read := fn [list] () []string {
++				return list
++			}
++			lists << read()
++			lists << read()
++			more := ['c${n}']
++			add := fn [more] (mut out []string) {
++				out << more
++			}
++			add(mut all)
++			add(mut all)
++		}
++		take_freed_storage()
++		assert lists == [['r${n}', 'b'], ['r${n}', 'b']]
++		assert all == ['c${n}', 'c${n}']
++	}
++}
+diff --git a/vlib/v/transform/fn.v b/vlib/v/transform/fn.v
+index 7c728e6ccc..86758897ac 100644
+--- a/vlib/v/transform/fn.v
++++ b/vlib/v/transform/fn.v
+@@ -4803,7 +4803,7 @@ fn (mut t Transformer) lift_lambda_expr_for_fn_param(_id NodeId, node Node, para
+ 		}
+ 	}
+ 	fn_id := t.add_with_children(children, Node{ kind: .fn_literal, typ: ret_type, pos: node.pos })
+-	return t.lift_fn_literal(fn_id, t.a.nodes[fn_id])
++	return t.lift_checked_fn_literal(fn_id, _id, t.a.nodes[fn_id])
+ }
+ 
+ fn (mut t Transformer) lift_fn_literal_for_fn_param(_id NodeId, node Node, param_type_id u32) ?NodeId {
+@@ -12585,13 +12585,19 @@ fn (t &Transformer) fn_literal_lvalue_is_rooted_at_capture(id NodeId, name strin
+ 
+ // lift_fn_literal supports lift fn literal handling for Transformer.
+ fn (mut t Transformer) lift_fn_literal(_id NodeId, node Node) NodeId {
++	return t.lift_checked_fn_literal(_id, _id, node)
++}
++
++// lift_checked_fn_literal lifts the literal `_id`, which the checker saw as the node `checked_id`:
++// a lambda only becomes a literal here.
++fn (mut t Transformer) lift_checked_fn_literal(_id NodeId, checked_id NodeId, node Node) NodeId {
+ 	// The literal becomes a function of its own, also when it is written in a `defer` body.
+ 	old_in_defer_body := t.in_defer_body
+ 	t.in_defer_body = false
+ 	defer { t.in_defer_body = old_in_defer_body }
+ 	name := t.new_fn_literal_name()
+ 	if !isnil(t.tc) {
+-		ownership_name := t.tc.ownership_fn_literal_cleanup_name(_id, t.cur_fn_name, t.cur_module)
++		ownership_name := t.tc.ownership_fn_literal_cleanup_name(checked_id, t.cur_fn_name, t.cur_module)
+ 		if ownership_name.len > 0 {
+ 			t.tc.ensure_private_transform_signatures()
+ 			t.tc.fn_ownership_names[name] = ownership_name
+@@ -13022,8 +13028,11 @@ fn (mut t Transformer) lift_fn_literal(_id NodeId, node Node) NodeId {
+ 		if !is_pointer_type(context_field_type) {
+ 			if capture_id := capture_ids[capture_name] {
+ 				if t.borrowed_projection_clone_required(capture_id, context_field_type) {
+-					value = t.make_compiler_default_borrowed_clone_value(value, context_field_type,
+-						true)
++					value = if t.tc.autofree_mode {
++						t.make_compiler_default_borrowed_clone_value(value, context_field_type, true)
++					} else {
++						t.make_borrowed_read_clone(capture_id, value, context_field_type, true)
++					}
+ 					context_fields << t.make_named_field_init(capture_name, value, context_field_type)
+ 					continue
+ 				}
+diff --git a/vlib/v/types/checker_ownership_closure_contexts_d_ownership.v b/vlib/v/types/checker_ownership_closure_contexts_d_ownership.v
+new file mode 100644
+index 0000000000..cc8116fe87
+--- /dev/null
++++ b/vlib/v/types/checker_ownership_closure_contexts_d_ownership.v
+@@ -0,0 +1,1004 @@
++module types
++
++import v.flat
++
++// OwnershipClosureCapture is a captured value with storage to free.
++struct OwnershipClosureCapture {
++	name string
++	typ  Type
++	// is_shared is true for a string that nothing frees (see ownership_closure_shares_string).
++	// The context frees every other capture with the closure.
++	is_shared bool
++	// is_copy is true for the context's own copy of a value that had no owner. The body of the
++	// closure doesn't own it either, so nothing tells whether a function that gets it keeps it.
++	is_copy bool
++}
++
++// ownership_fresh_container_methods lists the builtin methods whose result shares no storage with
++// their receiver.
++const ownership_fresh_container_methods = ['clone', 'clone_to_depth', 'join', 'join_lines', 'str',
++	'hex', 'bytestr', 'filter', 'keys', 'contains', 'index', 'last_index', 'any', 'all', 'count',
++	'split', 'split_into_lines', 'fields', 'bytes', 'runes', 'len']
++
++// ownership_storing_container_methods lists the builtin methods that keep their arguments.
++const ownership_storing_container_methods = ['insert', 'prepend', 'push', 'push_many', 'set',
++	'try_insert', 'try_push']
++
++// OwnershipCaptureScan looks for the uses of some variables that can keep a part of them after
++// the code around the use is done. A part is written like `item.tags[i]`.
++struct OwnershipCaptureScan {
++	// depth is 0 in the body of a closure, which was just checked. The bodies of the functions
++	// that it calls may not be checked yet, so nothing is known about their nodes.
++	depth int
++	mod   string
++mut:
++	types     map[string]Type     // the variables to look for
++	copies    map[string]bool     // those of them that are an OwnershipClosureCapture.is_copy
++	shared    map[string]bool     // those of them that are an OwnershipClosureCapture.is_shared
++	shares    map[string]string   // visible local -> the part that it shares, or '' for its own value
++	left      map[string][]string // variable -> the paths of its parts that something keeps
++	returned  bool                // the scanned function returns a part as it is
++	in_return bool
++}
++
++// OwnershipParamUse is what a function does with a by-value parameter.
++enum OwnershipParamUse {
++	read
++	returned
++	stored
++}
++
++// ownership_closure_context_key identifies a fn literal or a lambda by its node, since lowering
++// names a lambda like a fn literal.
++fn ownership_closure_context_key(fn_name string) string {
++	return fn_name.all_after_last('_')
++}
++
++// ownership_closure_root_fn returns the function that a fn literal or a lambda is written in.
++fn ownership_closure_root_fn(fn_name string) string {
++	return fn_name.all_before('__fn_literal_').all_before('__lambda_')
++}
++
++// ownership_closure_context_drops returns the parts that the context of the closure `fn_name`
++// must not free: `escaped_paths` still have another user, and `moved_paths` have a new owner.
++pub fn (tc &TypeChecker) ownership_closure_context_drops(fn_name string) []OwnershipDropEntry {
++	if tc.ownership == unsafe { nil } || tc.autofree_mode {
++		return []OwnershipDropEntry{}
++	}
++	name := tc.fn_ownership_names[fn_name] or { return []OwnershipDropEntry{} }
++	key := ownership_closure_context_key(name)
++	return (tc.ownership.closure_context_drops[key] or { []OwnershipDropEntry{} }).clone()
++}
++
++// note_closure_context_part records that the closure `fn_name` must not free the part `path` of
++// its capture `name`, where '' is the whole value.
++fn (mut st OwnershipState) note_closure_context_part(fn_name string, name string, path string, moved bool) {
++	key := ownership_closure_context_key(fn_name)
++	mut entries := (st.closure_context_drops[key] or { []OwnershipDropEntry{} }).clone()
++	mut idx := -1
++	for i, entry in entries {
++		if entry.name == name {
++			idx = i
++			break
++		}
++	}
++	if idx < 0 {
++		idx = entries.len
++		entries << OwnershipDropEntry{
++			name: name
++		}
++	}
++	mut moved_paths := entries[idx].moved_paths.clone()
++	mut escaped_paths := entries[idx].escaped_paths.clone()
++	if path in moved_paths || path in escaped_paths {
++		return
++	}
++	if moved {
++		moved_paths << path
++	} else {
++		escaped_paths << path
++	}
++	entries[idx] = OwnershipDropEntry{
++		name:          name
++		moved_paths:   moved_paths
++		escaped_paths: escaped_paths
++	}
++	st.closure_context_drops[key] = entries
++}
++
++// ownership_begin_closure_context forgets what an earlier check of the closure recorded.
++fn (mut tc TypeChecker) ownership_begin_closure_context(fn_name string) {
++	if tc.autofree_mode {
++		return
++	}
++	mut st := tc.ownership_state()
++	key := ownership_closure_context_key(fn_name)
++	st.closure_contexts.delete(fn_name)
++	st.closure_context_drops.delete(key)
++	st.closure_returns_capture.delete(key)
++}
++
++// ownership_note_closure_capture records the capture `name` of the closure `fn_name`. `is_owner`
++// tells that the body of the closure reads the capture as an owned value.
++fn (mut tc TypeChecker) ownership_note_closure_capture(fn_name string, name string, pos flat.NodeId, is_owner bool) {
++	if tc.autofree_mode {
++		return
++	}
++	mut st := tc.ownership_state()
++	st.closure_captures['${fn_name}\x01${name}'] = true
++	typ := tc.resolve_type(pos)
++	if !tc.ownership_type_requires_destruction(typ) {
++		return
++	}
++	key := ownership_closure_context_key(fn_name)
++	drops := st.closure_context_drops[key] or { []OwnershipDropEntry{} }
++	is_shared := drops.any(it.name == name && '' in it.escaped_paths)
++	action := st.borrowed_projection_actions[int(pos)] or {
++		OwnershipBorrowedProjectionAction.not_borrowed
++	}
++	mut captures := (st.closure_contexts[fn_name] or { []OwnershipClosureCapture{} }).clone()
++	captures << OwnershipClosureCapture{
++		name:      name
++		typ:       typ
++		is_shared: is_shared
++		is_copy:   !is_shared && !is_owner && action == .clone_value
++	}
++	st.closure_contexts[fn_name] = captures
++}
++
++// ownership_type_is_plain_string reports whether `typ` is `string` or `?string`.
++fn (tc &TypeChecker) ownership_type_is_plain_string(typ Type) bool {
++	clean := unalias_type(typ)
++	if clean is OptionType {
++		return unalias_type(clean.base_type) is String
++	}
++	return clean is String
++}
++
++// ownership_cur_fn_has_param reports whether the function or closure being checked has a parameter
++// `name`. A capture is checked with the context of the new closure, which has other parameters.
++fn (tc &TypeChecker) ownership_cur_fn_has_param(name string) bool {
++	mut id := flat.NodeId(tc.cur_fn_node_id)
++	cur_fn := tc.ownership.cur_fn
++	if _ := tc.ownership_fn_literal_node(cur_fn) {
++		id = flat.NodeId(ownership_closure_context_key(cur_fn).int())
++	}
++	if !tc.valid_node_id(id) {
++		return false
++	}
++	node := tc.a.node(id)
++	for i in 0 .. node.children_count {
++		child := tc.a.child_node(node, i)
++		// The last child of a lambda is its body, and the others are its parameters.
++		is_param := child.kind == .param
++			|| (node.kind == .lambda_expr && i < node.children_count - 1)
++		if is_param && child.value == name {
++			return true
++		}
++	}
++	return false
++}
++
++// ownership_closure_shares_string reports whether a closure can keep the string `name` as it is.
++// Nothing frees a string without an owner, so the context must not free it either, and the
++// closure can give it to anyone. A view, a parameter and the copy of an enclosing closure can
++// lose their storage, so those need a copy.
++fn (mut tc TypeChecker) ownership_closure_shares_string(name string, pos flat.NodeId, typ Type) bool {
++	if tc.autofree_mode || !tc.ownership_type_is_plain_string(typ)
++		|| tc.ownership_cur_fn_has_param(name) || tc.ownership_expr_is_string_view(pos) {
++		return false
++	}
++	st := tc.ownership_state()
++	captures := st.closure_contexts[st.cur_fn] or { return true }
++	return !tc.ownership_name_is_closure_capture(name)
++		|| !captures.any(it.name == name && !it.is_shared)
++}
++
++// ownership_reads_captured_owner reports whether `id` reads a whole capture that the context of
++// the current closure owns.
++fn (tc &TypeChecker) ownership_reads_captured_owner(id flat.NodeId) bool {
++	if tc.autofree_mode || tc.ownership == unsafe { nil } {
++		return false
++	}
++	clean_id := tc.ownership_unwrap_expr(id)
++	if !tc.valid_node_id(clean_id) || tc.a.nodes[int(clean_id)].kind != .ident {
++		return false
++	}
++	name := tc.a.nodes[int(clean_id)].value
++	return name in tc.ownership.owned_vars && tc.ownership_name_is_closure_capture(name)
++}
++
++// ownership_clones_captured_owner marks a read that takes a whole owned capture out of the
++// closure as a copy. The context keeps owning the value: the closure can run again, and the
++// value is freed with it. A value without a usable `clone()` still moves out.
++fn (mut tc TypeChecker) ownership_clones_captured_owner(id flat.NodeId) bool {
++	return tc.ownership_reads_captured_owner(id) && tc.ownership_request_capture_copy(id)
++}
++
++// ownership_request_capture_copy makes lowering copy the capture that `id` reads, when its type
++// has a usable `clone()`.
++fn (mut tc TypeChecker) ownership_request_capture_copy(id flat.NodeId) bool {
++	clean_id := tc.ownership_unwrap_expr(id)
++	typ := tc.resolve_type(clean_id)
++	mut seen := map[u32]bool{}
++	if tc.ownership_expr_is_smartcast_variant_ident(clean_id)
++		|| tc.ownership_owned_storage_contains_pointer_sum(typ, 0, mut seen)
++		|| !tc.ownership_autofree_clone_capture(clean_id, typ) {
++		return false
++	}
++	mut st := tc.ownership_state()
++	st.borrowed_projection_actions[int(id)] = .clone_value
++	return true
++}
++
++// ownership_copy_shares_literals makes the copy that `id` reads share a string literal, which
++// nothing frees.
++fn (mut tc TypeChecker) ownership_copy_shares_literals(id flat.NodeId, typ Type) {
++	if !tc.autofree_mode && tc.ownership_type_is_plain_string(typ) {
++		mut st := tc.ownership_state()
++		st.literal_sharing_args[int(id)] = true
++	}
++}
++
++// ownership_copies_stored_capture makes a field or an element store a copy of the whole capture
++// that `id` reads, when the closure doesn't own the capture. The container frees what it holds,
++// but the closure can run again, and a shared string has other users.
++fn (mut tc TypeChecker) ownership_copies_stored_capture(id flat.NodeId) bool {
++	if tc.autofree_mode {
++		return false
++	}
++	clean_id := tc.ownership_unwrap_expr(id)
++	if !tc.valid_node_id(clean_id) {
++		return false
++	}
++	node := tc.a.nodes[int(clean_id)]
++	st := tc.ownership_state()
++	if node.kind == .call {
++		if !tc.ownership_call_returns_capture(node) {
++			return false
++		}
++	} else if node.kind != .ident || node.value in st.owned_vars || node.value in st.moved_vars
++		|| !tc.ownership_name_is_closure_capture(node.value)
++		|| tc.ownership_expr_is_string_view(clean_id) {
++		return false
++	}
++	if !tc.ownership_request_capture_copy(id) {
++		return false
++	}
++	tc.ownership_copy_shares_literals(id, tc.resolve_type(clean_id))
++	return true
++}
++
++// ownership_call_returns_capture reports whether `node` calls a closure of the function being
++// checked that returns its capture as it is. Each of its calls returns the same storage.
++fn (tc &TypeChecker) ownership_call_returns_capture(node flat.Node) bool {
++	if node.children_count == 0 {
++		return false
++	}
++	callee_id := tc.ownership_unwrap_expr(tc.a.child(&node, 0))
++	if !tc.valid_node_id(callee_id) {
++		return false
++	}
++	callee := tc.a.nodes[int(callee_id)]
++	st := tc.ownership
++	mut key := ''
++	if callee.kind == .fn_literal {
++		key = int(callee_id).str()
++	} else if callee.kind == .ident {
++		fn_name := st.ownership_fn_value_vars[callee.value] or { '' }
++		if ownership_closure_root_fn(fn_name) == ownership_closure_root_fn(st.cur_fn) {
++			key = ownership_closure_context_key(fn_name)
++		}
++	}
++	return key != '' && st.closure_returns_capture[key]
++}
++
++// ownership_copies_mapped_capture makes a closure return a copy of its capture when
++// `list.map(closure)` stores the result of each call in the new array.
++fn (mut tc TypeChecker) ownership_copies_mapped_capture(id flat.NodeId) {
++	cur_fn := tc.ownership_state().cur_fn
++	if tc.autofree_mode || tc.ownership_fn_literal_node(cur_fn) == none {
++		return
++	}
++	closure_id := flat.NodeId(ownership_closure_context_key(cur_fn).int())
++	parent_id := tc.direct_parent_id(closure_id)
++	if !tc.valid_node_id(parent_id) {
++		return
++	}
++	call := tc.a.nodes[int(parent_id)]
++	if call.kind != .call || call.children_count == 0 {
++		return
++	}
++	callee := tc.a.child_node(&call, 0)
++	if callee.kind == .selector && callee.value == 'map' {
++		_ = tc.ownership_copies_stored_capture(id)
++	}
++}
++
++// ownership_appends_captured_array makes `list << captured` add copies of the elements that the
++// closure would lose. Plain elements need no copy.
++fn (mut tc TypeChecker) ownership_appends_captured_array(id flat.NodeId) bool {
++	if tc.autofree_mode {
++		return false
++	}
++	typ := unalias_type(tc.resolve_type(id))
++	mut needs_copy := false
++	if typ is Array {
++		needs_copy = tc.ownership_type_requires_destruction(typ.elem_type)
++	} else {
++		return false
++	}
++	if tc.ownership_reads_captured_owner(id) {
++		return !needs_copy || tc.ownership_clones_captured_owner(id)
++	}
++	return needs_copy && tc.ownership_copies_stored_capture(id)
++}
++
++// ownership_call_frees_arg_type reports whether a function always frees a by-value parameter of
++// type `typ`, as it does with a type that implements `Drop`.
++fn (tc &TypeChecker) ownership_call_frees_arg_type(typ Type) bool {
++	return unalias_type(typ) !is String && tc.ownership_type_is_owned(typ)
++		&& tc.ownership_drop_target_for_type_name(typ.source_type_id()) != none
++}
++
++// ownership_call_arg_action decides how the by-value argument `id` reaches the function. An owned
++// capture stays in its context and the function borrows it. It gets a copy when it frees its
++// parameter, or returns it to code that keeps the result.
++fn (mut tc TypeChecker) ownership_call_arg_action(id flat.NodeId, call_id flat.NodeId, fn_name string, param_idx int) OwnershipBorrowedProjectionAction {
++	if tc.ownership_reads_captured_owner(id) {
++		keeps_result := tc.direct_parent_kind(call_id) in [.decl_assign, .assign, .selector_assign,
++			.index_assign, .return_stmt, .field_init, .array_literal]
++		if (tc.ownership_call_frees_arg_type(tc.resolve_type(id))
++			|| (keeps_result && tc.ownership_call_returns_param(fn_name, param_idx)))
++			&& tc.ownership_clones_captured_owner(id) {
++			return .clone_value
++		}
++	}
++	return tc.ownership_projection_action(id, id, false)
++}
++
++// ownership_note_moved_capture records that the body of a closure moved the capture `name`, or a
++// part of it, to another owner. A function borrows its arguments (see ownership_call_arg_action).
++fn (mut tc TypeChecker) ownership_note_moved_capture(name string, target string, type_name u32, is_fn_call bool, fn_name string) {
++	if tc.autofree_mode || target in ['blank identifier', '_']
++		|| !tc.ownership_name_is_closure_capture(name) {
++		return
++	}
++	mut st := tc.ownership_state()
++	if is_fn_call && fn_name != '' && fn_name != st.cur_fn
++		&& !tc.ownership_call_frees_arg_type(tc.parse_type(type_name)) {
++		return
++	}
++	end := name.index_any('.[')
++	root := if end > 0 { name[..end] } else { name }
++	st.note_closure_context_part(st.cur_fn, root, name[root.len..], true)
++}
++
++// ownership_end_closure_context finds the parts of the captures that the checked body of the
++// current closure gives away as they are. The context must not free them, because the closure can
++// be destroyed first. This can leave a value unfreed, but never frees one that is still used.
++fn (mut tc TypeChecker) ownership_end_closure_context() {
++	if tc.autofree_mode {
++		return
++	}
++	mut st := tc.ownership_state()
++	fn_name := st.cur_fn
++	captures := (st.closure_contexts[fn_name] or { return }).clone()
++	node := tc.ownership_fn_literal_node(fn_name) or { return }
++	mut scan := OwnershipCaptureScan{}
++	for capture in captures {
++		scan.types[capture.name] = capture.typ
++		scan.copies[capture.name] = capture.is_copy
++		scan.shared[capture.name] = capture.is_shared
++	}
++	for i in 0 .. node.children_count {
++		child_id := tc.a.child(&node, i)
++		if !tc.valid_node_id(child_id) {
++			continue
++		}
++		kind := tc.a.nodes[int(child_id)].kind
++		if node.kind == .lambda_expr {
++			// The other children are the parameters. The body is the result.
++			if i == node.children_count - 1 {
++				scan.in_return = true
++				tc.ownership_scan_capture_uses(child_id, true, mut scan)
++			}
++		} else if kind != .param && kind != .ident {
++			tc.ownership_scan_capture_uses(child_id, false, mut scan)
++		}
++	}
++	for name, paths in scan.left {
++		for path in paths {
++			st.note_closure_context_part(fn_name, name, path, false)
++		}
++	}
++	if scan.returned {
++		st.closure_returns_capture[ownership_closure_context_key(fn_name)] = true
++	}
++}
++
++// declare makes the local `name` stand for `part` of a scanned variable, or for its own value.
++fn (mut scan OwnershipCaptureScan) declare(name string, part string) {
++	if part != '' || name in scan.types || name in scan.shares {
++		scan.shares[name] = part
++	}
++}
++
++// ownership_capture_part returns the part of a scanned variable that `id` reads, or ''.
++fn (tc &TypeChecker) ownership_capture_part(id flat.NodeId, scan &OwnershipCaptureScan) string {
++	root, path := tc.ownership_projection_root_path(id)
++	if root == '' {
++		return ''
++	}
++	if shared := scan.shares[root] {
++		return if shared == '' { '' } else { shared + path }
++	}
++	return if root in scan.types { root + path } else { '' }
++}
++
++// ownership_capture_part_shares reports whether the part `path` of a value of type `typ` shares
++// storage that is freed with the value. A length and a scalar element don't.
++fn (tc &TypeChecker) ownership_capture_part_shares(typ Type, path string) bool {
++	if path == '' {
++		return typ is Unknown || tc.ownership_type_requires_destruction(typ)
++	}
++	mut end := 1
++	if path[0] == `[` {
++		end = path.index_u8(`]`) + 1
++	} else {
++		for end < path.len && path[end] !in [`.`, `[`] {
++			end++
++		}
++	}
++	part := path[..end]
++	rest := path[end..]
++	clean := unalias_type(typ)
++	match clean {
++		Array {
++			return match part {
++				'[i]' { tc.ownership_capture_part_shares(clean.elem_type, rest) }
++				'[..]' { tc.ownership_capture_part_shares(typ, rest) }
++				'[key]', '.len', '.cap' { false }
++				else { true }
++			}
++		}
++		ArrayFixed {
++			return match part {
++				'[i]' { tc.ownership_capture_part_shares(clean.elem_type, rest) }
++				'[..]' { tc.ownership_capture_part_shares(typ, rest) }
++				'[key]', '.len' { false }
++				else { true }
++			}
++		}
++		Map {
++			return match part {
++				'[i]' { tc.ownership_capture_part_shares(clean.value_type, rest) }
++				'[key]' { tc.ownership_capture_part_shares(clean.key_type, rest) }
++				'.len' { false }
++				else { true }
++			}
++		}
++		String {
++			return part !in ['[i]', '[key]', '.len', '.is_lit']
++		}
++		Struct {
++			for field in tc.struct_fields_for_type(clean.source_type_id()) {
++				if part == '.${field.name}' {
++					return tc.ownership_capture_part_shares(field.typ, rest)
++				}
++			}
++			return true
++		}
++		else {
++			return typ is Unknown || tc.ownership_type_requires_destruction(typ)
++		}
++	}
++}
++
++// ownership_capture_read_is_copied reports whether lowering copies the value that `id` reads, or
++// takes it out of its container.
++fn (tc &TypeChecker) ownership_capture_read_is_copied(id flat.NodeId, scan &OwnershipCaptureScan) bool {
++	if scan.depth > 0 {
++		return false
++	}
++	st := tc.ownership
++	for read_id in [id, tc.ownership_unwrap_expr(id)] {
++		if st.index_move_reads[int(read_id)] {
++			return true
++		}
++		if action := st.borrowed_projection_actions[int(read_id)] {
++			if action == .clone_value || action == .owned_value {
++				return true
++			}
++		}
++	}
++	return tc.ownership_expr_is_owned_string_range(id)
++}
++
++// ownership_note_capture_use records that something keeps the value which `id` reads. `shared`
++// tells that it gets the storage itself, even where a plain read is a copy.
++fn (tc &TypeChecker) ownership_note_capture_use(id flat.NodeId, shared bool, mut scan OwnershipCaptureScan) {
++	part := tc.ownership_capture_part(id, scan)
++	if part == '' || (!shared && tc.ownership_capture_read_is_copied(id, scan)) {
++		return
++	}
++	end := part.index_any('.[')
++	name := if end > 0 { part[..end] } else { part }
++	path := part[name.len..]
++	typ := scan.types[name] or { return }
++	if !tc.ownership_capture_part_shares(typ, path) {
++		return
++	}
++	if scan.in_return {
++		scan.returned = true
++	}
++	if scan.shared[name] || (scan.in_return && scan.depth > 0) {
++		return
++	}
++	mut paths := (scan.left[name] or { []string{} }).clone()
++	if path !in paths {
++		paths << path
++		scan.left[name] = paths
++	}
++}
++
++// ownership_scan_capture_uses scans `id`. `value` is false when the code around `id` only reads
++// its value, as a comparison does.
++fn (mut tc TypeChecker) ownership_scan_capture_uses(id flat.NodeId, value bool, mut scan OwnershipCaptureScan) {
++	if !tc.valid_node_id(id) {
++		return
++	}
++	node := tc.a.nodes[int(id)]
++	match node.kind {
++		.ident {
++			if value {
++				tc.ownership_note_capture_use(id, false, mut scan)
++			}
++		}
++		.selector, .index {
++			root, _ := tc.ownership_projection_root_path(id)
++			if value && root != '' {
++				tc.ownership_note_capture_use(id, false, mut scan)
++			}
++			for i in 0 .. node.children_count {
++				// A part of a new value, as in `f(x).name`, can still be a part of `x`.
++				keeps := value && i == 0 && root == ''
++				tc.ownership_scan_capture_uses(tc.a.child(&node, i), keeps, mut scan)
++			}
++		}
++		.decl_assign, .assign, .selector_assign, .index_assign {
++			tc.ownership_scan_capture_assign(node, mut scan)
++		}
++		.block, .match_branch, .select_branch, .lock_expr {
++			mut shares := scan.shares.clone()
++			for i in 0 .. node.children_count {
++				keeps := value && i == node.children_count - 1
++				tc.ownership_scan_capture_uses(tc.a.child(&node, i), keeps, mut scan)
++			}
++			scan.shares = shares.move()
++		}
++		.if_expr, .match_stmt, .for_stmt, .comptime_for {
++			// The first child is the condition or the subject. A loop has no value.
++			mut shares := scan.shares.clone()
++			for i in 0 .. node.children_count {
++				keeps := value && i > 0
++				tc.ownership_scan_capture_uses(tc.a.child(&node, i), keeps, mut scan)
++			}
++			scan.shares = shares.move()
++		}
++		.for_in_stmt {
++			tc.ownership_scan_capture_loop(node, mut scan)
++		}
++		.return_stmt {
++			in_return := scan.in_return
++			scan.in_return = true
++			for i in 0 .. node.children_count {
++				tc.ownership_scan_capture_uses(tc.a.child(&node, i), true, mut scan)
++			}
++			scan.in_return = in_return
++		}
++		.fn_literal, .lambda_expr {
++			tc.ownership_scan_nested_closure(node, mut scan)
++		}
++		.call {
++			tc.ownership_scan_capture_call(id, node, false, value, mut scan)
++		}
++		.spawn_expr {
++			for i in 0 .. node.children_count {
++				child_id := tc.a.child(&node, i)
++				if !tc.valid_node_id(child_id) {
++					continue
++				}
++				child := tc.a.nodes[int(child_id)]
++				if child.kind == .call {
++					// The thread can use its arguments after the closure is gone.
++					tc.ownership_scan_capture_call(child_id, child, true, true, mut scan)
++				} else {
++					tc.ownership_scan_capture_uses(child_id, true, mut scan)
++				}
++			}
++		}
++		.cast_expr {
++			if node.children_count == 0 {
++				return
++			}
++			child_id := tc.a.child(&node, 0)
++			if value && tc.ownership_reads_plain_part(child_id) && node.source_value_id() != 0 {
++				target := unalias_type(tc.parse_type(node.source_value_id()))
++				if target is SumType || target is Interface {
++					// The new value can hold the storage itself.
++					tc.ownership_note_capture_use(child_id, true, mut scan)
++				}
++			}
++			tc.ownership_scan_capture_uses(child_id, value, mut scan)
++		}
++		.prefix {
++			if node.children_count == 0 {
++				return
++			}
++			child_id := tc.a.child(&node, 0)
++			if value && node.op == .amp && tc.ownership_reads_plain_part(child_id) {
++				tc.ownership_note_capture_use(child_id, true, mut scan)
++			}
++			keeps := value && node.op !in [.amp, .mul, .arrow]
++			tc.ownership_scan_capture_uses(child_id, keeps, mut scan)
++		}
++		.infix {
++			keeps_right := tc.ownership_infix_keeps_operand(node, scan)
++			for i in 0 .. node.children_count {
++				keeps := i == 1 && keeps_right
++				tc.ownership_scan_capture_uses(tc.a.child(&node, i), keeps, mut scan)
++			}
++		}
++		.string_interp {
++			// A single part without other text is the value itself.
++			keeps := value && node.children_count == 1
++			for i in 0 .. node.children_count {
++				tc.ownership_scan_capture_uses(tc.a.child(&node, i), keeps, mut scan)
++			}
++		}
++		.range, .in_expr, .is_expr, .assert_stmt, .sizeof_expr, .typeof_expr, .offsetof_expr,
++		.directive, .defer_stmt, .select_stmt {
++			for i in 0 .. node.children_count {
++				tc.ownership_scan_capture_uses(tc.a.child(&node, i), false, mut scan)
++			}
++		}
++		.paren, .expr_stmt, .postfix, .as_expr, .dump_expr, .or_expr, .comptime_if, .struct_init,
++		.field_init, .assoc, .array_literal, .array_init, .map_init {
++			for i in 0 .. node.children_count {
++				tc.ownership_scan_capture_uses(tc.a.child(&node, i), value, mut scan)
++			}
++		}
++		else {
++			for i in 0 .. node.children_count {
++				tc.ownership_scan_capture_uses(tc.a.child(&node, i), true, mut scan)
++			}
++		}
++	}
++}
++
++// ownership_reads_plain_part reports whether `id` is a variable, or a field or element of one.
++fn (tc &TypeChecker) ownership_reads_plain_part(id flat.NodeId) bool {
++	clean_id := tc.ownership_unwrap_expr(id)
++	return tc.valid_node_id(clean_id)
++		&& tc.a.nodes[int(clean_id)].kind in [.ident, .selector, .index]
++}
++
++// ownership_infix_keeps_operand reports whether the operator keeps its right operand, as
++// `list << x` and `ch <- x` do. An appended array only gives its elements away.
++fn (tc &TypeChecker) ownership_infix_keeps_operand(node flat.Node, scan &OwnershipCaptureScan) bool {
++	if node.op == .arrow {
++		return true
++	}
++	if node.op != .left_shift || node.children_count < 2 {
++		return false
++	}
++	if scan.depth > 0 {
++		return true
++	}
++	list := unalias_type(unwrap_pointer(tc.resolve_type(tc.a.child(&node, 0))))
++	added := unalias_type(tc.resolve_type(tc.a.child(&node, 1)))
++	if list is Array && added is Array {
++		return unalias_type(list.elem_type) is Array
++			|| tc.ownership_type_requires_destruction(added.elem_type)
++	}
++	return true
++}
++
++fn (mut tc TypeChecker) ownership_scan_capture_assign(node flat.Node, mut scan OwnershipCaptureScan) {
++	is_decl := node.kind == .decl_assign
++	if node.children_count == 2 {
++		lhs_id := tc.a.child(&node, 0)
++		rhs_id := tc.a.child(&node, 1)
++		if !tc.valid_node_id(lhs_id) {
++			return
++		}
++		lhs := tc.a.nodes[int(lhs_id)]
++		if lhs.kind == .ident && lhs.value == '_' {
++			tc.ownership_scan_capture_uses(rhs_id, false, mut scan)
++			return
++		}
++		if is_decl && lhs.kind == .ident {
++			// The local shares the part, so only the uses of the local can give it away.
++			is_copied := tc.ownership_capture_read_is_copied(rhs_id, scan)
++			part := if is_copied { '' } else { tc.ownership_capture_part(rhs_id, scan) }
++			tc.ownership_scan_capture_uses(rhs_id, part == '', mut scan)
++			scan.declare(lhs.value, part)
++			return
++		}
++		tc.ownership_scan_capture_uses(lhs_id, false, mut scan)
++		// `s += t` makes a new string.
++		tc.ownership_scan_capture_uses(rhs_id, is_decl || node.op == .assign, mut scan)
++		return
++	}
++	lhs_ids := tc.multi_assign_lhs_ids(node)
++	for i in 0 .. node.children_count {
++		child_id := tc.a.child(&node, i)
++		tc.ownership_scan_capture_uses(child_id, child_id !in lhs_ids, mut scan)
++	}
++	if !is_decl {
++		return
++	}
++	for lhs_id in lhs_ids {
++		if tc.valid_node_id(lhs_id) && tc.a.nodes[int(lhs_id)].kind == .ident {
++			scan.declare(tc.a.nodes[int(lhs_id)].value, '')
++		}
++	}
++}
++
++fn (mut tc TypeChecker) ownership_scan_capture_loop(node flat.Node, mut scan OwnershipCaptureScan) {
++	if node.children_count < 3 {
++		return
++	}
++	mut shares := scan.shares.clone()
++	container_id := tc.a.child(&node, 2)
++	tc.ownership_scan_capture_uses(container_id, false, mut scan)
++	part := tc.ownership_capture_part(container_id, scan)
++	mut names := []string{}
++	for i in 0 .. 2 {
++		name_id := tc.a.child(&node, i)
++		if tc.valid_node_id(name_id) && tc.a.nodes[int(name_id)].kind == .ident {
++			names << tc.a.nodes[int(name_id)].value
++		}
++	}
++	for i, name in names {
++		// The last variable is the value, and one before it is the index or the key.
++		suffix := if i == names.len - 1 { '[i]' } else { '[key]' }
++		scan.declare(name, if part == '' { '' } else { part + suffix })
++	}
++	for i in 3 .. node.children_count {
++		tc.ownership_scan_capture_uses(tc.a.child(&node, i), false, mut scan)
++	}
++	scan.shares = shares.move()
++}
++
++// ownership_scan_nested_closure scans a closure that can capture a scanned variable. Its context
++// has a value of its own, unless the capture shares the storage of this one.
++fn (mut tc TypeChecker) ownership_scan_nested_closure(node flat.Node, mut scan OwnershipCaptureScan) {
++	mut shares := scan.shares.clone()
++	in_return := scan.in_return
++	scan.in_return = false
++	for i in 0 .. node.children_count {
++		child_id := tc.a.child(&node, i)
++		if !tc.valid_node_id(child_id) {
++			continue
++		}
++		child := tc.a.nodes[int(child_id)]
++		is_body := if node.kind == .lambda_expr {
++			i == node.children_count - 1
++		} else {
++			child.kind != .param && child.kind != .ident
++		}
++		if is_body {
++			tc.ownership_scan_capture_uses(child_id, node.kind == .lambda_expr, mut scan)
++			continue
++		}
++		if node.kind == .fn_literal && child.kind == .ident {
++			tc.ownership_note_capture_use(child_id, false, mut scan)
++		}
++		scan.declare(child.value, '')
++	}
++	scan.in_return = in_return
++	scan.shares = shares.move()
++}
++
++// ownership_scan_capture_call scans a call. `kept` tells that the call keeps its arguments,
++// whatever the function does with them, and `value` that something keeps its result.
++fn (mut tc TypeChecker) ownership_scan_capture_call(id flat.NodeId, node flat.Node, kept bool, value bool, mut scan OwnershipCaptureScan) {
++	if node.children_count == 0 {
++		return
++	}
++	if payload := tc.ownership_sum_constructor_payload(id) {
++		if value && tc.ownership_reads_plain_part(payload) {
++			tc.ownership_note_capture_use(payload, true, mut scan)
++		}
++		tc.ownership_scan_capture_uses(payload, value, mut scan)
++		return
++	}
++	callee_id := tc.a.child(&node, 0)
++	callee := tc.a.nodes[int(callee_id)]
++	mut is_method := false
++	if callee.kind == .selector && callee.children_count > 0 {
++		base := tc.a.child_node(&callee, 0)
++		is_method = base.kind != .ident || base.value in scan.types || base.value in scan.shares
++			|| (base.value != 'C' && tc.resolve_import_alias(base.value) == none)
++	}
++	if !is_method {
++		tc.ownership_scan_capture_uses(callee_id, false, mut scan)
++	}
++	for i in 0 .. node.children_count {
++		if i == 0 && !is_method {
++			continue
++		}
++		mut arg_id := if i == 0 {
++			tc.a.child(&callee, 0)
++		} else {
++			tc.call_arg_value(tc.a.child(&node, i))
++		}
++		if !tc.valid_node_id(arg_id) {
++			continue
++		}
++		arg := tc.a.nodes[int(arg_id)]
++		is_address := arg.kind == .prefix && arg.op == .amp && arg.children_count > 0
++		if is_address {
++			arg_id = tc.a.child(&arg, 0)
++		}
++		// The function borrows a reference for the time of the call.
++		keeps := !arg.is_mut && !is_address && (kept
++			|| tc.ownership_capture_call_keeps(id, node, is_method, i, arg_id, value, scan))
++		tc.ownership_scan_capture_uses(arg_id, keeps, mut scan)
++	}
++}
++
++// ownership_capture_call_keeps reports whether child `child` of a call, where 0 is the receiver of
++// a method, can still be in use after the call. `value` tells that something keeps the result.
++fn (mut tc TypeChecker) ownership_capture_call_keeps(id flat.NodeId, node flat.Node, is_method bool, child int, arg_id flat.NodeId, value bool, scan &OwnershipCaptureScan) bool {
++	callee := tc.a.nodes[int(tc.a.child(&node, 0))]
++	is_checked := scan.depth == 0
++	mut name := ''
++	if is_checked {
++		name = tc.resolved_call_name(id) or { '' }
++	} else if callee.kind == .ident {
++		// Only the source of this function is known (see OwnershipCaptureScan.depth).
++		is_plain := scan.mod in ['', 'main', 'builtin']
++		name = if is_plain { callee.value } else { '${scan.mod}.${callee.value}' }
++	}
++	if is_method {
++		method := callee.value
++		is_builtin := is_checked && tc.ownership_is_builtin_container(tc.a.child(&callee, 0))
++			&& (name == '' || name.starts_with('array.') || name.starts_with('map.')
++			|| tc.ownership_fn_declared_in_builtin(name))
++		if is_builtin && child > 0 {
++			return method in ownership_storing_container_methods || (method == 'map' && value)
++		}
++		if is_builtin {
++			return value && tc.ownership_container_method_shares(id, node)
++		}
++		if !is_checked && child == 0 && method in ownership_fresh_container_methods {
++			return false
++		}
++	} else if callee.kind == .ident {
++		if callee.value in ['println', 'print', 'eprintln', 'eprint', 'panic'] {
++			return false
++		}
++		if is_checked && name != '' && tc.ownership_fn_declared_in_builtin(name) {
++			return value && callee.value in ['error', 'error_with_code']
++		}
++	}
++	index := if is_method { child } else { child - 1 }
++	part := tc.ownership_capture_part(arg_id, scan)
++	if is_checked {
++		params := tc.fn_param_types[name] or { []Type{} }
++		if index < params.len
++			&& tc.ownership_standard_arg_is_borrowed(name, index, params[index]) {
++			return false
++		}
++	} else if part.ends_with('.str') || part.ends_with('.data') {
++		// A function that gets the bytes of its caller's parameter copies them.
++		return false
++	}
++	arg_type := if is_checked {
++		tc.resolve_type(arg_id)
++	} else {
++		scan.types[part] or { Type(Unknown{}) }
++	}
++	if use := tc.ownership_param_use(name, index, arg_type, scan) {
++		return use == .stored || (value && use == .returned)
++	}
++	// Nothing is known about the function. It borrows an owned value, but anyone can keep a
++	// value without an owner.
++	root := part.all_before('.').all_before('[')
++	if !is_checked || part == '' || scan.copies[root] {
++		return true
++	}
++	result := tc.resolve_type(id)
++	return value && (result is Unknown || tc.ownership_type_requires_destruction(result))
++}
++
++// ownership_container_method_shares reports whether the result of a builtin method can hold a
++// part of its receiver, as `list.first()` does.
++fn (tc &TypeChecker) ownership_container_method_shares(id flat.NodeId, node flat.Node) bool {
++	callee := tc.a.nodes[int(tc.a.child(&node, 0))]
++	method := callee.value
++	if method.contains('unsafe') {
++		return true
++	}
++	if method in ownership_fresh_container_methods
++		|| unalias_type(tc.resolve_type(tc.a.child(&callee, 0))) is String {
++		return false
++	}
++	if method == 'map' && node.children_count > 1 {
++		// `list.map(it.name)` shares the names, but another expression makes new values.
++		return tc.ownership_reads_plain_part(tc.a.child(&node, 1))
++	}
++	result := tc.resolve_type(id)
++	if unalias_type(result) is String {
++		return method in ['first', 'last', 'pop', 'pop_left']
++	}
++	return result is Unknown || tc.ownership_type_requires_destruction(result)
++}
++
++// ownership_param_use reports what the function `name` does with its by-value parameter `index`,
++// or none when its source is not known.
++fn (mut tc TypeChecker) ownership_param_use(name string, index int, typ Type, caller &OwnershipCaptureScan) ?OwnershipParamUse {
++	if name == '' || name.starts_with('C.') || tc.fn_variadic[name] {
++		return none
++	}
++	mod := if caller.depth == 0 { tc.cur_module } else { caller.mod }
++	decl := tc.visible_mutation_fn_decl(name, mod)?
++	if !tc.valid_node_id(flat.NodeId(decl.idx)) || tc.a.nodes[decl.idx].kind != .fn_decl {
++		return none
++	}
++	if caller.depth > 2 {
++		return OwnershipParamUse.stored
++	}
++	fn_node := tc.a.nodes[decl.idx]
++	mut param_idx := -1
++	mut param_name := ''
++	for i in 0 .. fn_node.children_count {
++		child := tc.a.child_node(&fn_node, i)
++		if child.kind != .param {
++			continue
++		}
++		param_idx++
++		if param_idx == index {
++			if child.is_mut || flat.source_type_shape(child.typ).has(.pointer) {
++				return OwnershipParamUse.read
++			}
++			param_name = child.value
++			break
++		}
++	}
++	if param_idx != index {
++		return none
++	}
++	if param_name == '' {
++		return OwnershipParamUse.read
++	}
++	mut st := tc.ownership_state()
++	key := '${decl.idx}\x01${index}\x01${typ.source_type_id()}'
++	if known := st.closure_param_uses[key] {
++		return known
++	}
++	// A recursive call can't know the answer yet.
++	st.closure_param_uses[key] = .stored
++	mut scan := OwnershipCaptureScan{
++		depth: caller.depth + 1
++		mod:   decl.mod
++	}
++	scan.types[param_name] = typ
++	for i in 0 .. fn_node.children_count {
++		child_id := tc.a.child(&fn_node, i)
++		if tc.valid_node_id(child_id) && tc.a.nodes[int(child_id)].kind != .param {
++			tc.ownership_scan_capture_uses(child_id, false, mut scan)
++		}
++	}
++	mut use := OwnershipParamUse.read
++	if scan.left.len > 0 {
++		use = .stored
++	} else if scan.returned {
++		use = .returned
++	}
++	st.closure_param_uses[key] = use
++	return use
++}
+diff --git a/vlib/v/types/checker_ownership_d_ownership.v b/vlib/v/types/checker_ownership_d_ownership.v
+index da3fc55f96..f00306724b 100644
+--- a/vlib/v/types/checker_ownership_d_ownership.v
++++ b/vlib/v/types/checker_ownership_d_ownership.v
+@@ -474,6 +474,15 @@ mut:
+ 	// for the function being checked.
+ 	projection_escape_fn int = -1
+ 	projection_escapes   OwnershipEscapeScan
++	// closure_contexts holds, per fn literal or lambda, its captures that have storage to free.
++	closure_contexts map[string][]OwnershipClosureCapture
++	// closure_context_drops holds the parts of the captures that the context must not free
++	// (see ownership_closure_context_drops).
++	closure_context_drops map[string][]OwnershipDropEntry
++	// closure_returns_capture marks the closures that return a part of a capture as it is.
++	closure_returns_capture map[string]bool
++	// closure_param_uses caches ownership_param_use.
++	closure_param_uses map[string]OwnershipParamUse
+ }
+ 
+ // OwnershipEscapeScan holds the projections that a function body uses as values. Uses of
+@@ -1672,6 +1681,7 @@ fn (mut tc TypeChecker) ownership_merge_parallel_check_worker(w &TypeChecker) {
+ 	ownership_merge_drop_lists_by_name(mut dst.drop_at_loop_controls, src.drop_at_loop_controls)
+ 	ownership_merge_drop_lists_by_name(mut dst.drop_at_loop_iterations, src.drop_at_loop_iterations)
+ 	ownership_merge_drop_lists_by_name(mut dst.drop_at_scope_exit, src.drop_at_scope_exit)
++	ownership_merge_drop_lists_by_name(mut dst.closure_context_drops, src.closure_context_drops)
+ 	for id, slots in src.or_body_scope_slots {
+ 		dst.or_body_scope_slots[id] = slots
+ 	}
+@@ -12723,6 +12733,7 @@ fn (mut tc TypeChecker) ownership_begin_fn_literal(id flat.NodeId, node flat.Nod
+ 	}
+ 	mut st := tc.ownership_state()
+ 	fn_name := ownership_fn_literal_name(st.cur_fn, id)
++	tc.ownership_begin_closure_context(fn_name)
+ 	captures, captured_pointer_aliases := tc.ownership_consume_fn_literal_captures(node, fn_name)
+ 	st.frames << OwnershipFrame{
+ 		cur_fn:          st.cur_fn
+@@ -12796,7 +12807,9 @@ fn (mut tc TypeChecker) ownership_consume_fn_literal_captures(node flat.Node, fn
+ 		}
+ 		// A captured thread handle is copied into the closure, which joins it.
+ 		tc.ownership_release_captured_thread_handle(child.value)
+-		captures << tc.ownership_consume_fn_literal_capture(child.value, fn_name, child_id)
++		capture := tc.ownership_consume_fn_literal_capture(child.value, fn_name, child_id)
++		tc.ownership_note_closure_capture(fn_name, child.value, child_id, capture.any(it.name == child.value))
++		captures << capture
+ 	}
+ 	return captures, pointer_aliases
+ }
+@@ -12830,9 +12843,21 @@ fn (mut tc TypeChecker) ownership_consume_fn_literal_capture(name string, fn_nam
+ 	// its own copy, whether or not the local owns its value, and move nothing.
+ 	// A capture of the enclosing closure stays owned by that closure's context across
+ 	// its calls, so a nested closure gets its own copy instead of moving it out.
+-	if ((tc.autofree_mode && !tc.ownership_cur_fn_is_manualfree())
+-		|| tc.ownership_name_is_closure_capture(name))
++	// Without an owner here (a regular string, a borrowed view, a parameter that the caller
++	// keeps) nothing moves in either mode: the source and other closures still use the value.
++	if names.len == 0 && tc.ownership_closure_shares_string(name, pos, source_type) {
++		mut shared_st := tc.ownership_state()
++		shared_st.note_closure_context_part(fn_name, name, '', false)
++		return captures
++	}
++	copies_value := if tc.autofree_mode {
++		!tc.ownership_cur_fn_is_manualfree()
++	} else {
++		names.len == 0
++	}
++	if (copies_value || tc.ownership_name_is_closure_capture(name))
+ 		&& tc.ownership_autofree_clone_capture(pos, source_type) {
++		tc.ownership_copy_shares_literals(pos, source_type)
+ 		for source_name in names {
+ 			captures << OwnershipCaptureBinding{
+ 				name:      source_name
+@@ -12969,6 +12994,7 @@ fn (mut tc TypeChecker) ownership_begin_lambda_expr(id flat.NodeId, node flat.No
+ 	}
+ 	mut st := tc.ownership_state()
+ 	fn_name := ownership_lambda_name(st.cur_fn, id)
++	tc.ownership_begin_closure_context(fn_name)
+ 	captures, captured_pointer_aliases := tc.ownership_consume_lambda_captures(node, fn_name)
+ 	st.frames << OwnershipFrame{
+ 		cur_fn:          st.cur_fn
+@@ -13018,7 +13044,9 @@ fn (mut tc TypeChecker) ownership_consume_lambda_captures(node flat.Node, fn_nam
+ 		if target := tc.ownership_state().pointer_index_aliases[name] {
+ 			pointer_aliases[name] = target
+ 		}
+-		captures << tc.ownership_consume_fn_literal_capture(name, fn_name, names[name])
++		capture := tc.ownership_consume_fn_literal_capture(name, fn_name, names[name])
++		tc.ownership_note_closure_capture(fn_name, name, names[name], capture.any(it.name == name))
++		captures << capture
+ 	}
+ 	return captures, pointer_aliases
+ }
+@@ -13300,6 +13328,7 @@ fn (mut tc TypeChecker) ownership_end_fn() {
+ 			tc.ownership_note_drop_types(st.cur_fn, merged)
+ 		}
+ 	}
++	tc.ownership_end_closure_context()
+ 	frame := st.frames.pop()
+ 	st.cur_fn = frame.cur_fn
+ 	st.owned_vars = frame.owned_vars.clone()
+@@ -16505,6 +16534,11 @@ fn (mut tc TypeChecker) ownership_assign_to_name(lhs_id flat.NodeId, lhs_name st
+ 		st.owned_var_types.delete(lhs_name)
+ 		return
+ 	}
++	if lhs_name.contains_any('.[') && tc.ownership_copies_stored_capture(rhs_id) {
++		st.owned_vars.delete(lhs_name)
++		st.owned_var_types.delete(lhs_name)
++		return
++	}
+ 	// A read from retained storage either becomes an independent clone or is rejected.
+ 	// Never let an uncloneable borrowed read fall through to move bookkeeping.
+ 	match tc.ownership_borrowed_projection_action(rhs_id, assign_id) {
+@@ -18273,6 +18307,10 @@ fn (mut tc TypeChecker) ownership_mark_array_append_array(array_name string, rhs
+ 	if array_name == '' {
+ 		return false
+ 	}
++	if tc.ownership_appends_captured_array(rhs_id) {
++		tc.ownership_state().array_lengths.delete(array_name)
++		return false
++	}
+ 	_ = tc.ownership_borrowed_projection_action(rhs_id, pos)
+ 	rhs_id_unwrapped := tc.ownership_unwrap_expr(rhs_id)
+ 	if !tc.valid_node_id(rhs_id_unwrapped) {
+@@ -18993,6 +19031,10 @@ fn (mut tc TypeChecker) ownership_mark_storage_from_expr_with_mode(target_name s
+ 		tc.ownership_mark_owned(target_name, target_type, pos)
+ 		return true
+ 	}
++	if (target_name.contains_any('.[') || target_name.contains('__array_insert_'))
++		&& tc.ownership_copies_stored_capture(expr_id) {
++		return false
++	}
+ 	match tc.ownership_borrowed_projection_action(expr_id, pos) {
+ 		.string_view {
+ 			tc.ownership_mark_string_view(target_name, expr_id, pos)
+@@ -21269,7 +21311,7 @@ fn (mut tc TypeChecker) ownership_after_call(id flat.NodeId, node flat.Node, inf
+ 						call_borrows << recv_name
+ 					}
+ 				} else if recv_requires_move {
+-					if tc.ownership_borrowed_projection_action(recv_id, recv_id) != .not_borrowed {
++					if tc.ownership_call_arg_action(recv_id, id, call_name, 0) != .not_borrowed {
+ 						// The receiver is a shallow copy of retained storage. The
+ 						// clone-or-reject decision was recorded above; never also
+ 						// move the source into the callee.
+@@ -21325,6 +21367,11 @@ fn (mut tc TypeChecker) ownership_after_call(id flat.NodeId, node flat.Node, inf
+ 		if tc.ownership_clone_nonowned_string_call_arg(call_name, target_param_idx, target_suffix, arg_id, expected) {
+ 			continue
+ 		}
++		// The function doesn't own this string parameter, so the closure keeps its capture.
++		if unalias_type(expected) is String && tc.ownership_reads_captured_owner(arg_id) {
++			_ = tc.ownership_call_arg_action(arg_id, id, call_name, target_param_idx)
++			continue
++		}
+ 		if tc.ownership_mark_array_insert_prepend_arg(node, call_name, param_idx, arg_id, id) {
+ 			_ = tc.ownership_borrowed_projection_action(arg_id, arg_id)
+ 			continue
+@@ -21332,7 +21379,7 @@ fn (mut tc TypeChecker) ownership_after_call(id flat.NodeId, node flat.Node, inf
+ 		if expected !is Void && expected !is Pointer
+ 			&& !tc.ownership_deref_arg_borrows(info, arg_id, call_name, target_param_idx,
+ 				type_param_idx, target_suffix, expected)
+-			&& tc.ownership_borrowed_projection_action(arg_id, arg_id) != .not_borrowed {
++			&& tc.ownership_call_arg_action(arg_id, id, call_name, target_param_idx) != .not_borrowed {
+ 			continue
+ 		}
+ 		if tc.ownership_prepare_receiver_alias_arg_clone(node, info, arg_id, expected) {
+@@ -21620,7 +21667,7 @@ fn (mut tc TypeChecker) ownership_clone_nonowned_string_call_arg(fn_name string,
+ 			return false
+ 		}
+ 	}
+-	if (arg_name.len > 0 && arg_name in st.owned_vars)
++	if (arg_name.len > 0 && arg_name in st.owned_vars && !tc.ownership_clones_captured_owner(arg_id))
+ 		|| tc.ownership_expr_creates_owned_value(arg_id) {
+ 		return false
+ 	}
+@@ -21983,6 +22030,7 @@ fn (mut tc TypeChecker) ownership_after_return(id flat.NodeId, node flat.Node) {
+ 		tc.ownership_mark_returned_value_param_projection(expr_id)
+ 		is_string_view := tc.ownership_expr_is_string_view(expr_id)
+ 		tc.ownership_clone_escaping_string_view(expr_id)
++		tc.ownership_copies_mapped_capture(expr_id)
+ 		// Return lowering also consumes the checker decision for borrowed projections.
+ 		// Record it here before ownership bookkeeping examines the retained source.
+ 		projection_action := tc.ownership_borrowed_projection_action(expr_id, expr_id)
+@@ -21991,6 +22039,7 @@ fn (mut tc TypeChecker) ownership_after_return(id flat.NodeId, node flat.Node) {
+ 		}
+ 		if projection_action == .owned_value
+ 			|| (projection_action == .clone_value && (is_string_view
++				|| tc.ownership_reads_captured_owner(expr_id)
+ 				|| tc.ownership_call_returns_unsafe_view(expr_id)
+ 				|| (tc.autofree_mode && tc.ownership_expr_is_fixed_array_range(expr_id))
+ 				|| tc.ownership_expr_is_smartcast_variant_ident(tc.ownership_unwrap_expr(expr_id)))) {
+@@ -22471,9 +22520,18 @@ fn (mut tc TypeChecker) ownership_consume_expr(expr_id flat.NodeId, target strin
+ 	if target == 'blank identifier' && tc.ownership_name_is_loop_view_binding(tc.ownership_expr_ident_name(expr_id)) {
+ 		return
+ 	}
++	if target !in ['blank identifier', 'channel send', 'map key']
++		&& tc.ownership_copies_stored_capture(expr_id) {
++		return
++	}
+ 	// A consumer of retained storage receives an independent clone. If cloning is not
+ 	// available, report the error while still keeping the source owned.
+-	if tc.ownership_borrowed_projection_action(expr_id, at) != .not_borrowed {
++	action := if target == 'blank identifier' {
++		tc.ownership_projection_action(expr_id, at, false)
++	} else {
++		tc.ownership_borrowed_projection_action(expr_id, at)
++	}
++	if action != .not_borrowed {
+ 		return
+ 	}
+ 	mut st := tc.ownership_state()
+@@ -25620,6 +25678,7 @@ fn (tc &TypeChecker) ownership_settled_result_is_owned(fn_name string, slot_idx
+ fn (mut tc TypeChecker) ownership_record_var_move(name string, target string, pos flat.NodeId, is_fn_call bool, fn_name string, suggest_clone bool) {
+ 	mut st := tc.ownership_state()
+ 	tname := st.owned_var_types.type_id(name) or { flat.source_type_string }
++	tc.ownership_note_moved_capture(name, target, tname, is_fn_call, fn_name)
+ 	tc.ownership_mark_index_move_read(name, pos)
+ 	st.owned_vars.delete(name)
+ 	st.owned_var_types.delete(name)
+@@ -26512,6 +26571,9 @@ fn (tc &TypeChecker) generated_projection_index_needs_clone(generated flat.NodeI
+ // Allocating string ranges retain ownership; local string views remain non-owning. Other
+ // cloneable values are marked for lowering; uncloneable values never fall through to moves.
+ fn (mut tc TypeChecker) ownership_borrowed_projection_action(id flat.NodeId, pos flat.NodeId) OwnershipBorrowedProjectionAction {
++	if tc.ownership_clones_captured_owner(id) {
++		return .clone_value
++	}
+ 	return tc.ownership_projection_action(id, pos, false)
+ }
+ 
+diff --git a/vlib/v/types/checker_ownership_notd_ownership.v b/vlib/v/types/checker_ownership_notd_ownership.v
+index 14e4233136..3555f04625 100644
+--- a/vlib/v/types/checker_ownership_notd_ownership.v
++++ b/vlib/v/types/checker_ownership_notd_ownership.v
+@@ -19,6 +19,11 @@ pub fn (tc &TypeChecker) ownership_fn_literal_cleanup_name(_ flat.NodeId, _ stri
+ 	return ''
+ }
+ 
++// ownership_closure_context_drops returns no kept captures when ownership checking is disabled.
++pub fn (tc &TypeChecker) ownership_closure_context_drops(_ string) []OwnershipDropEntry {
++	return []OwnershipDropEntry{}
++}
++
+ pub struct OwnershipDropEntry {
+ pub:
+ 	assoc_guard      int

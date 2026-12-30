@@ -1,0 +1,6 @@
+vlib/v/tests/closures/mutable_option_capture_test.v
+vlib/v/transform/expr.v
+vlib/v/transform/fn.v
+vlib/v/transform/if.v
+vlib/v/transform/monomorphize.v
+vlib/v/transform/transform.v
