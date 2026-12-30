@@ -1,0 +1,14 @@
+rc=1
+main.v:5:5: error: cannot evaluate `$if` condition
+main.v:9:5: error: cannot evaluate `$if` condition
+main.v:13:5: error: cannot evaluate `$if` condition
+main.v:17:5: error: cannot evaluate `$if` condition
+main.v:21:5: error: cannot evaluate `$if` condition
+main.v:25:5: error: cannot evaluate `$if` condition
+main.v:29:5: error: cannot evaluate `$if` condition
+main.v:33:5: error: cannot evaluate `$if` condition
+main.v:37:5: error: cannot evaluate `$if` condition
+main.v:41:5: error: cannot evaluate `$if` condition
+main.v:45:5: error: cannot evaluate `$if` condition
+main.v:49:5: error: cannot evaluate `$if` condition
+main.v:53:5: error: cannot evaluate `$if` condition

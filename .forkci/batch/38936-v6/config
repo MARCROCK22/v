@@ -1,0 +1,7 @@
+BASE_SHA=8b5595c7eeecc1e94fedbda81ae32bc64e9a4a28
+BASE_RUN_CFG=52624607664
+OSES='ubuntu-24.04'
+NEW_PROD=0
+FLAGS='default|-no-parallel'
+NEAR='vlib/v/parser vlib/v/gen/v vlib/v/transform/comptime_test.v vlib/v/tests/comptime vlib/v/tests/comptime_if_imported_const vlib/v/tests/comptime_block_test.v vlib/v/compiler_tests/comptime_review_round4_test.v vlib/v/compiler_tests/comptime_top_level_decl_codegen_test.v vlib/v/types/import_diagnostics_test.v vlib/v/gen/c/multi_pointer_struct_init_test.v vlib/v/compiler_tests/parallel_parser_test.v'
+

@@ -1,0 +1,304 @@
+diff --git a/vlib/v/tests/interfaces/interface_smartcast_match_retest_test.v b/vlib/v/tests/interfaces/interface_smartcast_match_retest_test.v
+index c07ad9f735944fd7e7f482a3039fa57ac1840270..f464ce55253aec92f33e8928661715f0ac1bd6b3 100644
+--- a/vlib/v/tests/interfaces/interface_smartcast_match_retest_test.v
++++ b/vlib/v/tests/interfaces/interface_smartcast_match_retest_test.v
+@@ -1,4 +1,5 @@
+-// A `match` on a value that an earlier `is` narrowed tests its type again.
++// A `match` on a value that an earlier `is` narrowed tests its type again. An option of
++// an interface is tested like the interface after a check against `none`.
+ interface Animal {
+ 	name() string
+ }
+@@ -68,6 +69,60 @@ fn inside_branch(a Animal) string {
+ 	return 'outer'
+ }
+ 
++fn option_is(a ?Animal) string {
++	if a != none {
++		if a is Dog {
++			return 'dog ${a.n}'
++		}
++		return 'other ${a.name()}'
++	}
++	return 'none'
++}
++
++fn option_is_in_condition(a ?Animal) string {
++	return if a != none && a is Dog { a.n } else { 'no dog' }
++}
++
++fn option_not_is(a ?Animal) string {
++	if a == none {
++		return 'none'
++	}
++	if a !is Dog {
++		return 'no dog'
++	}
++	return a.n
++}
++
++fn option_match(a ?Animal) string {
++	if a == none {
++		return 'none'
++	}
++	return match a {
++		Dog { 'dog ${a.n}' }
++		Cat { a.name() }
++		else { 'other' }
++	}
++}
++
++fn option_match_inside_is_branch(a ?Animal) string {
++	if a != none && a is Dog {
++		return match a {
++			Cat { 'cat' }
++			Dog { 'inner ${a.n}' }
++			else { 'inner other' }
++		}
++	}
++	return 'outer'
++}
++
++fn text(a Animal) string {
++	return if a is Dog { '${a}' } else { '' }
++}
++
++fn option_text(a ?Animal) string {
++	return if a != none && a is Dog { '${a}' } else { '' }
++}
++
+ fn sum_after_early_return(p Pet) string {
+ 	if p is Cat {
+ 		return 'cat'
+@@ -106,6 +161,32 @@ fn test_interface_match_inside_is_branch() {
+ 	assert inside_branch(Animal(Cat{})) == 'outer'
+ }
+ 
++fn test_is_on_unwrapped_option_of_interface() {
++	assert option_is(Animal(Dog{'rex'})) == 'dog rex'
++	assert option_is(Animal(Cat{})) == 'other cat'
++	assert option_is(none) == 'none'
++	assert option_is_in_condition(Animal(Dog{'rex'})) == 'rex'
++	assert option_is_in_condition(Animal(Cat{})) == 'no dog'
++	assert option_is_in_condition(none) == 'no dog'
++	assert option_not_is(Animal(Dog{'rex'})) == 'rex'
++	assert option_not_is(Animal(Cat{})) == 'no dog'
++	assert option_not_is(none) == 'none'
++}
++
++fn test_match_on_unwrapped_option_of_interface() {
++	assert option_match(Animal(Dog{'rex'})) == 'dog rex'
++	assert option_match(Animal(Cat{})) == 'cat'
++	assert option_match(none) == 'none'
++	assert option_match_inside_is_branch(Animal(Dog{'bo'})) == 'inner bo'
++	assert option_match_inside_is_branch(Animal(Cat{})) == 'outer'
++}
++
++fn test_text_of_unwrapped_option_of_interface() {
++	dog := Animal(Dog{'rex'})
++	assert text(dog).contains('rex')
++	assert option_text(dog) == text(dog)
++}
++
+ fn test_sum_type_match_after_early_return() {
+ 	assert sum_after_early_return(Pet(Dog{'rex'})) == 'dog rex'
+ 	assert sum_after_early_return(Pet(Cat{})) == 'cat'
+diff --git a/vlib/v/tests/options/option_sumtype_unwrap_test.v b/vlib/v/tests/options/option_sumtype_unwrap_test.v
+index 0305e17729bc79998ba449d9ad5b96c50e0a01e3..4011944d45603a7b409629c92d427e7a5e2e1176 100644
+--- a/vlib/v/tests/options/option_sumtype_unwrap_test.v
++++ b/vlib/v/tests/options/option_sumtype_unwrap_test.v
+@@ -105,3 +105,44 @@ fn test_variadic_options_to_sumtype_array() {
+ 	elems := new_elems(0, none, 2)
+ 	assert '${elems}' == '[Elem(0), Elem(Empty{}), Elem(2)]'
+ }
++
++fn matched_id_text(id ?Id) string {
++	if id != none {
++		match id {
++			int { return 'int ${id}' }
++			string { return 'string ${id}' }
++			Null { return 'null ${id}' }
++		}
++	}
++	return 'none'
++}
++
++fn test_interpolation_of_a_matched_option_payload() {
++	assert matched_id_text(Id(7)) == 'int 7'
++	assert matched_id_text(Id('a')) == 'string a'
++	assert matched_id_text(Id(Null{})) == 'null Null{}'
++	assert matched_id_text(none) == 'none'
++}
++
++struct IdHolder {
++	id ?Id
++}
++
++fn (h IdHolder) text() string {
++	if h.id != none {
++		if h.id is int {
++			return 'int ${h.id:03}'
++		}
++	}
++	return 'other'
++}
++
++fn test_interpolation_of_a_narrowed_option_field() {
++	assert IdHolder{
++		id: Id(7)
++	}.text() == 'int 007'
++	assert IdHolder{
++		id: Id('a')
++	}.text() == 'other'
++	assert IdHolder{}.text() == 'other'
++}
+diff --git a/vlib/v/transform/fn.v b/vlib/v/transform/fn.v
+index 7c728e6cccb5b4268a9e8d88ec749cfc7de8adde..ad51a9c712c9671276a1aec35f5325caad02eb54 100644
+--- a/vlib/v/transform/fn.v
++++ b/vlib/v/transform/fn.v
+@@ -13470,7 +13470,7 @@ fn (mut t Transformer) try_lower_smartcast_target_receiver_method_call(_call_id
+ 						}
+ 						interface_id = t.first_child(interface_node)
+ 					}
+-					interface_expr := t.make_plain_expr_for_smartcast(interface_id)
++					interface_expr := t.stored_interface_expr(interface_id)
+ 					return t.lower_interface_smartcast_ref_str(value_ptr, interface_expr, aggregate_id, method_name)
+ 				}
+ 			}
+diff --git a/vlib/v/transform/for.v b/vlib/v/transform/for.v
+index 34e6d804982408691b5ef7241aced00397043aaa..ad7d89cecec29f08e9c4d315a684b2cf7383776f 100644
+--- a/vlib/v/transform/for.v
++++ b/vlib/v/transform/for.v
+@@ -1500,7 +1500,7 @@ fn (mut t Transformer) lower_indexed_for_in(id NodeId, node Node, key_id NodeId,
+ fn (t &Transformer) for_in_container_is_interface_smartcast(container_id NodeId) bool {
+ 	key := t.expr_key(container_id)
+ 	if key.len == 0 || t.find_smartcast(key) == none { return false }
+-	source_type := t.trim_pointer_type(t.original_expr_type(container_id))
++	source_type := t.trim_pointer_type(t.unwrapped_interface_type(t.original_expr_type(container_id)))
+ 
+ 	return t.is_interface_type_name(source_type)
+ }
+diff --git a/vlib/v/transform/if.v b/vlib/v/transform/if.v
+index 6c3ca371d7f5041240daf3ef9bb5da653ce7c94e..183e29b749f2c6cae8a097cc2d2db9acf9c1da6d 100644
+--- a/vlib/v/transform/if.v
++++ b/vlib/v/transform/if.v
+@@ -3010,7 +3010,7 @@ fn (t &Transformer) is_expr_subject_type(expr_id NodeId, pattern_id u32) u32 {
+ 			return narrowed
+ 		}
+ 	}
+-	return t.original_expr_type(expr_id)
++	return t.unwrapped_interface_type(t.original_expr_type(expr_id))
+ }
+ 
+ // chained_is_expr_subject_type returns the `is` subject type for a later `&&` operand.
+@@ -3035,7 +3035,7 @@ fn (t &Transformer) chained_is_expr_subject_type(expr_id NodeId, key string, pat
+ 				return narrowed
+ 			}
+ 		}
+-		return t.original_expr_type(expr_id)
++		return t.unwrapped_interface_type(t.original_expr_type(expr_id))
+ 	}
+ 	return t.is_expr_subject_type(expr_id, pattern_id)
+ }
+diff --git a/vlib/v/transform/sum.v b/vlib/v/transform/sum.v
+index 5858d4659001e233866e737881bfab5340e9ac68..00f2a2b85a341cc5fc6fcf75ae577f8bb5159fb2 100644
+--- a/vlib/v/transform/sum.v
++++ b/vlib/v/transform/sum.v
+@@ -62,18 +62,37 @@ fn interface_pattern_is_collapsed_container_type(name_id u32) bool {
+ 	return clean_shape.has(.array_type) || clean_shape.has(.map_type)
+ }
+ 
++// unwrapped_interface_type returns the interface `Animal` for the option type `?Animal`,
++// and every other type unchanged. `is` and `match` read an option only after a check
++// against `none`, so they test the tag of its payload.
++fn (t &Transformer) unwrapped_interface_type(typ_id u32) u32 {
++	if typ_id == 0 { return typ_id }
++	option_type := t.trim_all_pointer_type(typ_id)
++	if !t.is_optional_type_name(option_type) { return typ_id }
++	payload := t.normalize_type_alias(t.optional_base_type(option_type))
++	return if t.is_interface_type_name(t.trim_pointer_type(payload)) { payload } else { typ_id }
++}
++
++// stored_interface_expr returns the interface value behind the smartcasts of `expr_id`:
++// the stored value, or its payload (`a.value`) after a check of an option against `none`.
++fn (mut t Transformer) stored_interface_expr(expr_id NodeId) NodeId {
++	plain := t.make_plain_expr_for_smartcast(expr_id)
++	if !t.expr_has_option_unwrap_smartcast(expr_id) { return plain }
++	return t.apply_smartcast_contexts(plain, t.original_expr_type(expr_id), t.smartcasts_for_expr(expr_id).filter(it.sum_type_name == option_unwrap_marker_id))
++}
++
+ fn (mut t Transformer) pointer_sum_access_expr(expr_id NodeId, expr_type_id u32) (NodeId, u32, Op) {
+ 	has_smartcast := t.expr_has_smartcast(expr_id)
+ 	mut access := if has_smartcast {
+ 		// A runtime tag check always starts from the stored sum/interface value.
+ 		// Applying an active smartcast here would inspect the extracted variant.
+-		t.make_plain_expr_for_smartcast(expr_id)
++		t.stored_interface_expr(expr_id)
+ 	} else {
+ 		t.transform_selector_base_expr(expr_id)
+ 	}
+ 	mut access_type := expr_type_id
+ 	if has_smartcast {
+-		raw_type := t.raw_expr_type_without_smartcast(expr_id)
++		raw_type := t.unwrapped_interface_type(t.raw_expr_type_without_smartcast(expr_id))
+ 		if raw_type != 0 {
+ 			access_type = raw_type
+ 		}
+@@ -769,7 +788,7 @@ fn (mut t Transformer) transform_is_expr(id NodeId, node Node) NodeId {
+ 	if t.expr_has_smartcast(expr_id) {
+ 		// Inside an `is` branch, `node_type` can report the smartcast target (an enum or
+ 		// a fixed array) instead of the interface; test the tag of the stored box.
+-		raw_type := t.raw_expr_type_without_smartcast(expr_id)
++		raw_type := t.unwrapped_interface_type(t.raw_expr_type_without_smartcast(expr_id))
+ 		if raw_type != 0 && raw_type != expr_type
+ 			&& t.is_interface_type_name(t.trim_pointer_type(raw_type)) {
+ 			expr_type = raw_type
+diff --git a/vlib/v/transform/transform.v b/vlib/v/transform/transform.v
+index f2536fff8d4d71e8fe44d39617ccbd64452ee718..6c25d73914f39bebc93e77e81587e8546a32a8f2 100644
+--- a/vlib/v/transform/transform.v
++++ b/vlib/v/transform/transform.v
+@@ -8444,9 +8444,16 @@ fn (mut t Transformer) transform_string_interp_part(child_id NodeId) NodeId {
+ 	// transformed expression is the narrowed `.value` selector. Prefer that
+ 	// smartcast type so interpolation stringifies `T`, not a second Option wrapper.
+ 	mut typ := u32(0)
++	// An `is` check or a `match` can narrow the unwrapped payload again. The operand is then
++	// `v.value._int`: neither the type of the payload nor the declared `?T` is its type.
++	mut payload_is_narrowed := false
+ 	for sc in t.smartcasts_for_expr(expr_id) {
+ 		if sc.sum_type_name == option_unwrap_marker_id {
+ 			typ = sc.variant_name
++			payload_is_narrowed = false
++		} else if typ != 0 {
++			typ = 0
++			payload_is_narrowed = true
+ 		}
+ 	}
+ 	expr_node := t.node_value(expr_id)
+@@ -8475,7 +8482,7 @@ fn (mut t Transformer) transform_string_interp_part(child_id NodeId) NodeId {
+ 			}
+ 		}
+ 	}
+-	if typ == 0 && expr_node.kind == .ident {
++	if typ == 0 && !payload_is_narrowed && expr_node.kind == .ident {
+ 		raw_var_type_id := t.raw_var_type(expr_node.value_text())
+ 		if t.is_optional_type_name(raw_var_type_id) {
+ 			typ = raw_var_type_id
+@@ -8484,7 +8491,7 @@ fn (mut t Transformer) transform_string_interp_part(child_id NodeId) NodeId {
+ 	if typ == 0 {
+ 		typ = t.declared_selector_pointer_alias_type(expr_id) or { u32(0) }
+ 	}
+-	if typ == 0 {
++	if typ == 0 && !payload_is_narrowed {
+ 		raw_type := t.raw_expr_type_without_smartcast(expr_id)
+ 		if t.is_optional_type_name(raw_type) {
+ 			typ = raw_type
+@@ -8593,7 +8600,8 @@ fn (t &Transformer) string_interp_interface_smartcast_ref_type(expr_id NodeId) ?
+ 	key := t.expr_key(expr_id)
+ 	if key.len == 0 { return none }
+ 	sc := t.find_smartcast(key) or { return none }
+-	source_type := t.trim_pointer_type(t.original_expr_type(expr_id))
++	if sc.sum_type_name == option_unwrap_marker_id { return none }
++	source_type := t.trim_pointer_type(t.unwrapped_interface_type(t.original_expr_type(expr_id)))
+ 
+ 	if !t.is_interface_type_name(source_type) { return none }
+ 	target_type := t.trim_pointer_type(t.smartcast_target_type(sc))

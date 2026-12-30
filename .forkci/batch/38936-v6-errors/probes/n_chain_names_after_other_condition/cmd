@@ -1,0 +1,1 @@
+"$V" $F run . 2> err.txt; echo "rc=$?"; grep -aoE 'main\.v:[0-9]+:[0-9]+: (error|warning|notice): .*' err.txt

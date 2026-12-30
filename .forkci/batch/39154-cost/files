@@ -1,0 +1,7 @@
+vlib/v/markused/decl_cache_and_const_roots_test.v
+vlib/v/markused/markused.v
+vlib/v/tests/generic_call_in_operator_with_module_homonym/generic_call_in_operator_with_module_homonym_test.v
+vlib/v/tests/generic_call_in_operator_with_module_homonym/v.mod
+vlib/v/tests/generic_call_in_operator_with_module_homonym/versions/versions.v
+vlib/v/tests/generics/generic_call_in_interface_method_of_operator_test.v
+vlib/v/tests/generics/generic_call_in_operator_reached_by_lowering_test.v
