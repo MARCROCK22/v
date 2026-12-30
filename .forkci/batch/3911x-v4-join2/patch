@@ -1,0 +1,3039 @@
+diff --git a/vlib/v/compiler_tests/same_named_nested_imports_test.v b/vlib/v/compiler_tests/same_named_nested_imports_test.v
+index cfb6e48250e5294f84be9c069b2041544fbad034..ee1eac04ad6d0ddb4ee767a9d48906d26d265e0c 100644
+--- a/vlib/v/compiler_tests/same_named_nested_imports_test.v
++++ b/vlib/v/compiler_tests/same_named_nested_imports_test.v
+@@ -30,3 +30,313 @@ fn test_each_module_resolves_a_bare_import_to_its_own_child() ! {
+ 		assert result.output.trim_space() == '11\n21\n21'
+ 	}
+ }
++
++// `lib.app.zone` imports `lib.zone`, and both declare symbols of the same names. The generic
++// calls make the compiler annotate the lowered code again, where the types and the array
++// lengths of a module must not be read through an import of its own name (issue #35936).
++fn test_a_module_is_kept_apart_from_an_imported_module_of_its_name() ! {
++	directory := os.join_path(os.vtmp_dir(), 'own_name_import_${tempname.unique_token()}')
++	defer { os.rmdir_all(directory) or {} }
++	for path, source in {
++		'v.mod':                    "Module { name: 'probe' }"
++		'lib/zone/zone.txt':        'ab'
++		'lib/zone/zone.v':          "module zone
++
++const text = \$embed_file('zone.txt').to_string()
++
++pub const limit = 5
++
++pub enum Level {
++	low  = 2
++	high = 4
++}
++
++struct State {
++mut:
++	label  string
++	number ?int
++}
++
++pub struct Shared {
++pub mut:
++	label string
++}
++
++const state = &State{}
++
++pub fn number() int {
++	mut s := unsafe { state }
++	return s.number or {
++		s.number = text.len
++		text.len
++	}
++}
++
++pub fn shared_value() Shared {
++	return Shared{'outer'}
++}
++"
++		'lib/app/zone/zone.v':      "module zone
++
++import lib.zone
++
++pub const limit = 7
++
++struct State {
++mut:
++	number ?int
++	list   []int
++}
++
++pub struct Shared {
++pub mut:
++	total f64
++}
++
++pub struct Far {
++pub:
++	data [zone.limit]u8
++}
++
++const state = &State{}
++
++pub fn next() int {
++	mut s := unsafe { state }
++	return s.number or {
++		n := zone.number() + 1
++		s.number = n
++		s.list << n
++		s.list[0]
++	}
++}
++
++pub fn both() string {
++	mut own := Shared{1.5}
++	mut other := zone.shared_value()
++	change := fn [mut own, mut other] () string {
++		own.total += 1
++		other.label += '!'
++		return '\${own.total} \${other.label}'
++	}
++	return '\${change()} \${zone.limit + 1} \${limit}'
++}
++
++pub fn defaults() string {
++	one := Defaults{}
++	two := []Defaults{len: 2}
++	other := '\${zone.limit} \${zone.number()} \${int(zone.Level.high)}'
++	return '\${one.limit} \${one.number} \${int(one.level)} \${two[1].limit} \${two[1].number} \${int(two[1].level)} \${other}'
++}
++"
++		'lib/app/zone/defaults.v':  'module zone
++
++pub enum Level {
++	low  = 3
++	high = 9
++}
++
++// This file does not import `lib.zone`, so its defaults name its own module.
++pub struct Defaults {
++pub:
++	limit  int   = zone.limit
++	number int   = zone.number()
++	level  Level = zone.Level.high
++}
++
++fn number() int {
++	return 70
++}
++'
++		'lib/app/zone/zone_test.v': 'module zone
++
++fn same[T](value T) T {
++	return value
++}
++
++fn test_next() {
++	assert same(next()) == 3
++}
++'
++		'third/zone/zone.v':        "module zone
++
++pub struct Shared {
++pub mut:
++	name string
++	n    int
++}
++
++pub fn shared_value() Shared {
++	return Shared{'third', 8}
++}
++"
++		'user/user.v':              'module user
++
++import third.zone
++
++pub fn value() zone.Shared {
++	return zone.shared_value()
++}
++'
++		'deep/deep.v':              "module deep
++
++import user
++import lib.app.zone
++
++fn same[T](value T) T {
++	return value
++}
++
++pub fn next() string {
++	mut value := same(user.value())
++	value.n++
++	read := fn [value] () int {
++		return value.n
++	}
++	return '\${read()} \${zone.next()}'
++}
++"
++		'first.v':                  'module main
++
++import user
++
++fn main() {
++	println(user.value().n)
++}
++'
++		'second.v':                 "module main
++
++import user
++import lib.app.zone
++
++struct Buffer {
++	data [zone.limit]u8
++}
++
++fn size(row [zone.limit]int) int {
++	return row.len
++}
++
++fn same[T](value T) T {
++	return value
++}
++
++fn main() {
++	println('\${same(zone.next())} \${same(zone.both())}')
++	buffer := Buffer{}
++	far := zone.Far{}
++	println('\${buffer.data.len} \${sizeof(Buffer)} \${size([zone.limit]int{})} \${far.data.len}')
++	mut value := same(user.value())
++	value.n++
++	read := fn [value] () int {
++		return value.n
++	}
++	println('\${same(user.value()).name} \${read()}')
++	println(zone.defaults())
++	made := zone.Defaults{}
++	println('\${made.limit} \${made.number} \${int(made.level)}')
++}
++"
++		'lib/app/edge/edge.v':      'module edge
++
++import lib.zone as edge
++
++pub const limit = 7
++
++pub struct Row {
++pub:
++	near [limit]u8
++	far  [edge.limit]u8
++}
++'
++		'alias.v':                  "module main
++
++import lib.app.edge
++
++fn main() {
++	row := edge.Row{}
++	println('\${row.near.len} \${row.far.len}')
++}
++"
++		'last.v':                   'module main
++
++import user
++import deep
++
++fn main() {
++	println(deep.next())
++	println(user.value().n)
++}
++'
++	} {
++		file := os.join_path(directory, path.replace('/', os.path_separator))
++		os.mkdir_all(os.dir(file))!
++		os.write_file(file, source)!
++	}
++	test_path := os.join_path(directory, 'lib', 'app', 'zone', 'zone_test.v')
++	// The first program stores `third.zone` in the module cache under the short name, which the
++	// others must not take. The last one names it before `lib.app.zone`, in the same wave of
++	// imports. The last round reads what the round before stored.
++	// `v run` writes the program beside its source: no source here can have the name of a folder.
++	for flags in [['-nocache'], []string{}, []string{}] {
++		mut arguments := [@VEXE, '-gc', 'none']
++		arguments << flags
++		for program, expected in {
++			'first.v':  '8'
++			'second.v': '3 2.5 outer! 6 7\n7 7 7 5\nthird 9\n7 70 9 7 70 9 5 2 4\n7 70 9'
++			'alias.v':  '7 5'
++			'last.v':   '9 3\n8'
++		} {
++			mut run_arguments := arguments.clone()
++			run_arguments << ['run', os.join_path(directory, program)]
++			result := os.exec(run_arguments)
++			assert result.exit_code == 0, '${flags} ${program}: ${result.output}'
++			assert result.output.trim_space().split_into_lines() == expected.split_into_lines(), '${flags} ${program}: ${result.output}'
++		}
++		arguments << test_path
++		test_result := os.exec(arguments)
++		assert test_result.exit_code == 0, '${flags}: ${test_result.output}'
++	}
++}
++
++// A module that imports its own name is checked like any other one.
++fn test_a_local_cannot_have_the_name_of_an_import_that_is_the_name_of_the_module() ! {
++	directory := os.join_path(os.vtmp_dir(), 'own_name_local_${tempname.unique_token()}')
++	defer { os.rmdir_all(directory) or {} }
++	for path, source in {
++		'v.mod':               "Module { name: 'probe' }"
++		'main.v':              'module main
++
++import lib.app.zone
++
++fn main() {
++	println(zone.next())
++}
++'
++		'lib/zone/zone.v':     'module zone
++
++pub fn number() int {
++	return 2
++}
++'
++		'lib/app/zone/zone.v': 'module zone
++
++import lib.zone
++
++fn before() int {
++	return zone.number()
++}
++
++pub fn next() int {
++	zone := before()
++	return zone + 1
++}
++'
++	} {
++		file := os.join_path(directory, path.replace('/', os.path_separator))
++		os.mkdir_all(os.dir(file))!
++		os.write_file(file, source)!
++	}
++	result := os.exec([@VEXE, '-nocache', '-gc', 'none', 'run', os.join_path(directory, 'main.v')])
++	assert result.exit_code != 0, result.output
++	assert result.output.contains('zone.v:10:2: error: duplicate of an import symbol `zone`'), result.output
++}
+diff --git a/vlib/v/driver/driver.v b/vlib/v/driver/driver.v
+index 08b23bd83267562fed1271b40b8ac74c5965499f..6ce89702148dd97e9097c98532157993ba0dc8fb 100644
+--- a/vlib/v/driver/driver.v
++++ b/vlib/v/driver/driver.v
+@@ -30216,6 +30216,7 @@ mut:
+ 	identity_source_paths         map[string]string
+ 	identity_source_dirs          map[string]string
+ 	forced_full_module_paths      map[string]bool
++	names_of_imports              map[string]bool
+ 	module_path_cache             map[string]V3ImportResolution
+ 	module_identity_cache         map[string]string
+ 	first_collision_seed_by_short map[string]ImportCollisionSeed
+@@ -30238,13 +30239,14 @@ mut:
+ 
+ // resolution_change returns why the program checked after the preparation
+ // resolves a prepared module otherwise than the preparation did, or ''.
+-fn (prepared &PreparedImports) resolution_change(prefs &pref.Preferences, project_root string, forced_full_module_paths map[string]bool, parsed_module_identities map[string]string) string {
++fn (prepared &PreparedImports) resolution_change(prefs &pref.Preferences, project_root string, forced_full_module_paths map[string]bool, names_of_imports map[string]bool, parsed_module_identities map[string]string) string {
+ 	if project_root != prepared.project_root {
+ 		return 'the project root is ${project_root}, not ${prepared.project_root}'
+ 	}
+ 	mut fresh := map[string]V3ImportResolution{}
+ 	for region in prepared.regions {
+-		if forced_full_module_paths[region.path] != prepared.forced_full_module_paths[region.path] {
++		if forced_full_module_paths[region.path] != prepared.forced_full_module_paths[region.path]
++			|| names_of_imports[region.identity] != prepared.names_of_imports[region.identity] {
+ 			return 'an import collides with the prepared module ${region.path}'
+ 		}
+ 		if (parsed_module_identities[region.path] or { '' }) != (prepared.parsed_module_identities[region.path] or {
+@@ -31443,7 +31445,9 @@ fn resolve_imports(mut a flat.FlatAst, mut p parser.Parser, prefs &pref.Preferen
+ 	// A directory on disk is one module, however an import spells its path.
+ 	mut parsed_dir_identities := map[string]string{}
+ 	explicit_initial_imports := imports_from_file_nodes(a, initial_file_nodes)
+-	canonicalize_colliding_initial_module_nodes(mut a, prefs, initial_file_nodes, explicit_initial_imports)
++	initial_own_name_imports := own_name_imports_from_file_nodes(a, initial_file_nodes)
++	canonicalize_colliding_initial_module_nodes(mut a, prefs, initial_file_nodes, explicit_initial_imports,
++		initial_own_name_imports)
+ 	seed_initial_module_nodes(a, initial_file_nodes, explicit_initial_imports, mut parsed_modules, mut
+ 		parsed_identity_dirs, mut parsed_dir_identities)
+ 	a.resolved_module_dirs = parsed_identity_dirs.clone()
+@@ -31469,6 +31473,9 @@ fn resolve_imports(mut a flat.FlatAst, mut p parser.Parser, prefs &pref.Preferen
+ 	mut identity_source_paths := map[string]string{}
+ 	mut identity_source_dirs := map[string]string{}
+ 	mut forced_full_module_paths := map[string]bool{}
++	// The names under which a module of the same name imports another one. A module only
++	// has such a name as its identity when it has no longer path.
++	mut names_of_imports := map[string]bool{}
+ 	mut module_path_cache := map[string]V3ImportResolution{}
+ 	mut module_identity_cache := map[string]string{}
+ 	mut first_collision_seed_by_short := map[string]ImportCollisionSeed{}
+@@ -31500,12 +31507,16 @@ fn resolve_imports(mut a flat.FlatAst, mut p parser.Parser, prefs &pref.Preferen
+ 		identity_source_paths = prepared.identity_source_paths.clone()
+ 		identity_source_dirs = prepared.identity_source_dirs.clone()
+ 		forced_full_module_paths = prepared.forced_full_module_paths.clone()
++		names_of_imports = prepared.names_of_imports.clone()
+ 		module_path_cache = prepared.module_path_cache.clone()
+ 		module_identity_cache = prepared.module_identity_cache.clone()
+ 		first_collision_seed_by_short = prepared.first_collision_seed_by_short.clone()
+ 		resolved_collision_seeds = prepared.resolved_collision_seeds.clone()
+ 		unresolved_modules = prepared.unresolved_modules.clone()
+ 	}
++	for _, module_name in initial_own_name_imports {
++		names_of_imports[module_name] = true
++	}
+ 	if check_overflow {
+ 		// C generation names the late-injected overflow helpers by their full
+ 		// module path. Preserve that path even though it is the only module named
+@@ -31805,6 +31816,20 @@ fn resolve_imports(mut a flat.FlatAst, mut p parser.Parser, prefs &pref.Preferen
+ 					if owner_path != seed.path && owner_dir.len > 0 && scan_dir.len > 0
+ 						&& os.is_dir(owner_dir) && os.is_dir(scan_dir)
+ 						&& os.real_path(owner_dir) != os.real_path(scan_dir) {
++						if !prefs.building_v && !names_of_imports[scan_identity] {
++							// The wave can name another module of this name before the one that
++							// imports it: decide about the name here, not when that one is read.
++							mut new_dirs := []string{cap: 2}
++							if !forced_full_module_paths[owner_path] {
++								new_dirs << owner_dir
++							}
++							if !forced_full_module_paths[seed.path] {
++								new_dirs << scan_dir
++							}
++							if new_dirs.any(module_dir_imports_own_name(prefs, it, scan_identity)) {
++								names_of_imports[scan_identity] = true
++							}
++						}
+ 						forced_full_module_paths[owner_path] = true
+ 						forced_full_module_paths[seed.path] = true
+ 					}
+@@ -31964,7 +31989,10 @@ fn resolve_imports(mut a flat.FlatAst, mut p parser.Parser, prefs &pref.Preferen
+ 				check_reused_dir = spelling_key !in checked_dir_spellings
+ 				checked_dir_spellings[spelling_key] = true
+ 			} else {
+-				if forced_full_module_paths[mod_name] {
++				if names_of_imports[module_identity] {
++					// Do not ask the cache: another program can have used the short name.
++					module_identity = mod_name
++				} else if forced_full_module_paths[mod_name] {
+ 					module_identity = v_cached_collision_identity(&cache_state.manager,
+ 						mod_name, module_identity, mod_files)
+ 				}
+@@ -31979,15 +32007,7 @@ fn resolve_imports(mut a flat.FlatAst, mut p parser.Parser, prefs &pref.Preferen
+ 					}
+ 				}
+ 			}
+-			if module_identity.len > 0 {
+-				set_node_value_canonical(mut a, node_idx, module_identity)
+-			}
+-			cache_module := if module_identity.len > 0 { module_identity } else { mod_name }
+-			record_cache_module_dependency(mut cache_state, cur_module, cache_module)
+ 			module_resolved := mod_dir_exists && mod_files.len > 0
+-			if module_resolved {
+-				a.resolved_module_dirs[cache_module] = mod_real_dir
+-			}
+ 			if !module_resolved && !is_bundle_warmup_import {
+ 				a.missing_imports[node_idx] = mod_name
+ 				record_missing_import_hint(mut a, prefs, node_idx, mod_name, importing_file)
+@@ -32004,8 +32024,9 @@ fn resolve_imports(mut a flat.FlatAst, mut p parser.Parser, prefs &pref.Preferen
+ 				// The source signature can supply unchanged declarations. When it
+ 				// cannot, preload the files concurrently and validate them in order.
+ 				recorded_modules := cache_state.manager.recorded_declared_modules(mod_files) or {
+-					map[string]string{}
++					map[string]modulecache.DeclaredModule{}
+ 				}
++				needs_own_name_imports := !already_parsed && mod_name.contains('.')
+ 				sources := if recorded_modules.len == 0 {
+ 					read_module_sources_parallel(a, mod_files)
+ 				} else {
+@@ -32013,14 +32034,33 @@ fn resolve_imports(mut a flat.FlatAst, mut p parser.Parser, prefs &pref.Preferen
+ 				}
+ 				for fi, imported_file in mod_files {
+ 					mut declared := ''
++					mut own_name_import := ''
+ 					if sources.len > 0 {
+ 						source := sources[fi]
+ 						if source.read && !already_parsed && !cache_state.manager.enabled {
+ 							p.preload_source(imported_file, source.source)
+ 						}
+ 						declared = declared_module_in_source(source.source)
++						if needs_own_name_imports {
++							own_name_import = pref.own_name_import_in_source(source.source, declared)
++						}
+ 					} else {
+-						declared = recorded_modules[cache_state.manager.real_source_path(imported_file)]
++						recorded := recorded_modules[cache_state.manager.real_source_path(imported_file)]
++						declared = recorded.name
++						if needs_own_name_imports {
++							own_name_import = recorded.own_name_import
++						}
++					}
++					if own_name_import.len > 0 && own_name_import != mod_name
++						&& !is_top_level_project_module(imported_file) {
++						// Generated type texts name the types of a module by its identity,
++						// and the import aliases of a file are looked up in them first. With
++						// the short name as identity, this module would find the types of
++						// the import in place of its own (issue #35936). The modules of this
++						// name that are not parsed yet take their full path too: an importer
++						// of this module binds the short name.
++						module_identity = mod_name
++						names_of_imports[expected_module] = true
+ 					}
+ 					// A source file without a module declaration (including an
+ 					// entirely commented file) belongs to `main`.
+@@ -32042,6 +32082,14 @@ fn resolve_imports(mut a flat.FlatAst, mut p parser.Parser, prefs &pref.Preferen
+ 					}
+ 				}
+ 			}
++			if module_identity.len > 0 {
++				set_node_value_canonical(mut a, node_idx, module_identity)
++			}
++			cache_module := if module_identity.len > 0 { module_identity } else { mod_name }
++			record_cache_module_dependency(mut cache_state, cur_module, cache_module)
++			if module_resolved {
++				a.resolved_module_dirs[cache_module] = mod_real_dir
++			}
+ 			if already_parsed {
+ 				if module_resolved {
+ 					retain_cache_source_module(mut cache_state, cache_module)
+@@ -32289,6 +32337,7 @@ fn resolve_imports(mut a flat.FlatAst, mut p parser.Parser, prefs &pref.Preferen
+ 		prepared.identity_source_paths = identity_source_paths.clone()
+ 		prepared.identity_source_dirs = identity_source_dirs.clone()
+ 		prepared.forced_full_module_paths = forced_full_module_paths.clone()
++		prepared.names_of_imports = names_of_imports.clone()
+ 		prepared.module_path_cache = module_path_cache.clone()
+ 		prepared.module_identity_cache = module_identity_cache.clone()
+ 		prepared.first_collision_seed_by_short = first_collision_seed_by_short.clone()
+@@ -32297,7 +32346,7 @@ fn resolve_imports(mut a flat.FlatAst, mut p parser.Parser, prefs &pref.Preferen
+ 		prepared.resolved_module_dirs = a.resolved_module_dirs.clone()
+ 	} else if prepared.ready && prepared.diverged == '' {
+ 		prepared.diverged = prepared.resolution_change(prefs, project_root, forced_full_module_paths,
+-			parsed_module_identities)
++			names_of_imports, parsed_module_identities)
+ 	}
+ 	return was_parallel
+ }
+@@ -32459,17 +32508,18 @@ fn seed_initial_module_nodes(a &flat.FlatAst, initial_file_nodes []int, explicit
+ }
+ 
+ // canonicalize_colliding_initial_modules qualifies initial module names that
+-// collide with an explicit import or a globally available module. Like
++// collide with an explicit import, an import alias or a globally available module. Like
+ // imports_from_files it records the paths it resolves in `a`.
+ fn canonicalize_colliding_initial_modules(mut a flat.FlatAst, prefs &pref.Preferences, initial_files []string, explicit_imports map[string]bool) {
+-	canonicalize_colliding_initial_module_nodes(mut a, prefs, selected_file_node_ids(mut a,
+-		initial_files), explicit_imports)
++	file_nodes := selected_file_node_ids(mut a, initial_files)
++	canonicalize_colliding_initial_module_nodes(mut a, prefs, file_nodes, explicit_imports,
++		own_name_imports_from_file_nodes(a, file_nodes))
+ }
+ 
+ // canonicalize_colliding_initial_module_nodes is
+ // canonicalize_colliding_initial_modules for the `.file` nodes of the initial
+ // files.
+-fn canonicalize_colliding_initial_module_nodes(mut a flat.FlatAst, prefs &pref.Preferences, initial_file_nodes []int, explicit_imports map[string]bool) {
++fn canonicalize_colliding_initial_module_nodes(mut a flat.FlatAst, prefs &pref.Preferences, initial_file_nodes []int, explicit_imports map[string]bool, own_name_imports map[string]string) {
+ 	mut global_dirs := map[string]string{}
+ 	for file_idx in initial_file_nodes {
+ 		file_node := a.nodes[file_idx]
+@@ -32478,18 +32528,28 @@ fn canonicalize_colliding_initial_module_nodes(mut a flat.FlatAst, prefs &pref.P
+ 			continue
+ 		}
+ 		explicitly_imported := module_name in explicit_imports
++		mut collides_with_global := false
+ 		if !explicitly_imported {
+ 			if module_name !in global_dirs {
+ 				global_dirs[module_name] = resolve_global_module_path(prefs, module_name, module_name)
+ 			}
+ 			global_dir := global_dirs[module_name]
+-			if global_dir.len == 0
+-				|| import_dir_real_path(global_dir) == import_dir_real_path(os.dir(file_node.value)) {
++			collides_with_global = global_dir.len > 0
++				&& import_dir_real_path(global_dir) != import_dir_real_path(os.dir(file_node.value))
++			if !collides_with_global && own_name_imports.len == 0 {
+ 				continue
+ 			}
+ 		}
+ 		identity := initial_module_path_identity(prefs, file_node.value, module_name,
+-			!explicitly_imported) or { continue }
++			collides_with_global, own_name_imports.keys()) or { continue }
++		if !explicitly_imported && !collides_with_global {
++			// An import of another module under this name takes the name in the files
++			// that write it. A test can also import the module that it belongs to.
++			if !own_name_imports.keys().any(own_name_imports[it] == module_name && it != identity)
++				|| is_top_level_project_module(file_node.value) {
++				continue
++			}
++		}
+ 		for child_idx in 0 .. file_node.children_count {
+ 			child_id := int(a.child(&file_node, child_idx))
+ 			if child_id >= 0 && child_id < a.nodes.len && a.nodes[child_id].kind == .module_decl {
+@@ -32505,8 +32565,9 @@ fn canonicalize_colliding_initial_module_nodes(mut a flat.FlatAst, prefs &pref.P
+ // top of a project's sources is also qualified with the project name. That only
+ // suits a module that collides with a global one: an explicit import of the short
+ // name resolves to the same directory, and a second identity would load the same
+-// files twice.
+-fn initial_module_path_identity(prefs &pref.Preferences, file string, module_name string, qualify_by_project bool) ?string {
++// files twice. Without a v.mod, the root under which the modules `imports` were
++// found is the root of the module too.
++fn initial_module_path_identity(prefs &pref.Preferences, file string, module_name string, qualify_by_project bool, imports []string) ?string {
+ 	mut roots := []string{}
+ 	if prefs.module_search_paths.len > 0 {
+ 		roots << prefs.module_search_paths
+@@ -32518,6 +32579,15 @@ fn initial_module_path_identity(prefs &pref.Preferences, file string, module_nam
+ 	project_root := nearest_vmod_root_for_file(file)
+ 	if project_root.len > 0 {
+ 		roots << v_directory_source_root(project_root)
++	} else {
++		mut cache := map[string]V3ImportResolution{}
++		for import_path in imports {
++			import_dir := resolve_project_or_pref_module_path(prefs, import_path, file,
++				os.dir(file), mut cache)
++			if import_dir.len > 0 {
++				roots << module_root_for_import_dir(import_path, import_dir)
++			}
++		}
+ 	}
+ 	file_dir := os.real_path(os.dir(file)).replace('\\', '/')
+ 	mut seen := map[string]bool{}
+@@ -32576,6 +32646,50 @@ fn imports_from_file_nodes(a &flat.FlatAst, file_nodes []int) map[string]bool {
+ 	return imports
+ }
+ 
++// is_top_level_project_module reports whether the module of `file` is directly below the
++// sources of its project. The checker rejects an import that takes the name of such a
++// module, so the module keeps that name.
++fn is_top_level_project_module(file string) bool {
++	project_root := nearest_vmod_root_for_file(file)
++	return project_root.len > 0
++		&& import_dir_real_path(os.dir(os.dir(file))) == import_dir_real_path(v_directory_source_root(project_root))
++}
++
++// module_dir_imports_own_name reports whether a source file in `dir` imports another module
++// under the name of its own module, `name`.
++fn module_dir_imports_own_name(prefs &pref.Preferences, dir string, name string) bool {
++	for file in module_dir_v_files(prefs, dir) {
++		source := os.read_file(file) or { continue }
++		if pref.own_name_import_in_source(source, name).len > 0
++			&& !is_top_level_project_module(file) {
++			return true
++		}
++	}
++	return false
++}
++
++// own_name_imports_from_file_nodes returns the imports of the `.file` nodes `file_nodes`
++// that take the name of the module of their file, `import lib.zone` or
++// `import lib.other as zone` in `module zone`, with that name.
++fn own_name_imports_from_file_nodes(a &flat.FlatAst, file_nodes []int) map[string]string {
++	mut imports := map[string]string{}
++	for file_idx in file_nodes {
++		file_node := a.nodes[file_idx]
++		module_name := test_file_module_name(a, file_node)
++		if module_name.len == 0 || module_name == 'main' {
++			continue
++		}
++		for i in 0 .. file_node.children_count {
++			child := a.child_node(&file_node, i)
++			if child.kind == .import_decl && child.value != module_name
++				&& child.typ_text() == module_name {
++				imports[child.value] = module_name
++			}
++		}
++	}
++	return imports
++}
++
+ fn parsed_files_import_linux_gg(mut a flat.FlatAst, files []string) bool {
+ 	imports := imports_from_files(mut a, files)
+ 	return imports['gg'] || imports['sokol.sapp']
+diff --git a/vlib/v/driver/stdlib_module_collision_test.v b/vlib/v/driver/stdlib_module_collision_test.v
+index 001f5d161de6152a8fc4664002882673648fd18f..cc3624f89aac46877fe4135cde271e26d524d291 100644
+--- a/vlib/v/driver/stdlib_module_collision_test.v
++++ b/vlib/v/driver/stdlib_module_collision_test.v
+@@ -109,3 +109,51 @@ fn test_nested_module_does_not_shadow_stdlib_dependencies() ! {
+ 	assert import_module_identity_with_path_cache(prefs, 'alias.io', '', '', alias_io, mut
+ 		cache) == 'io'
+ }
++
++fn test_initial_module_takes_its_path_when_an_import_binds_its_name() ! {
++	root := os.join_path(os.vtmp_dir(), 'v_initial_own_name_import_' + os.getpid().str())
++	defer { os.rmdir_all(root) or {} }
++	inner := os.join_path(root, 'lib', 'app', 'zone')
++	top := os.join_path(root, 'zone')
++	for dir in [inner, top] {
++		os.mkdir_all(dir)!
++	}
++	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'probe' }\n")!
++	mut prefs := pref.new_preferences()
++	prefs.vroot = os.join_path(root, 'toolchain')
++	prefs.module_search_paths = [os.join_path(prefs.vroot, 'vlib')]
++	for case in [
++		['import lib.zone', 'lib.app.zone'],
++		['import lib.other as zone', 'lib.app.zone'],
++		['import lib.zone as other', 'zone'],
++		// a test can import the module that it belongs to
++		['import lib.app.zone', 'zone'],
++	] {
++		source := os.join_path(inner, 'zone.v')
++		test_file := os.join_path(inner, 'zone_test.v')
++		os.write_file(source, 'module zone\n${case[0]}\n')!
++		os.write_file(test_file, 'module zone\n')!
++		assert initial_module_names(prefs, [source, test_file]) == [case[1], case[1]], case[0]
++	}
++	// A module at the top of a project may not import another one under its own name:
++	// it keeps the name that the checker reports.
++	source := os.join_path(top, 'zone.v')
++	os.write_file(source, 'module zone\nimport lib.zone\n')!
++	assert initial_module_names(prefs, [source]) == ['zone']
++
++	// Without a v.mod, the import tells where the modules of the project start.
++	os.rm(os.join_path(root, 'v.mod'))!
++	os.mkdir_all(os.join_path(root, 'lib', 'zone'))!
++	os.write_file(os.join_path(root, 'lib', 'zone', 'zone.v'), 'module zone\n')!
++	nested := os.join_path(inner, 'zone.v')
++	os.write_file(nested, 'module zone\nimport lib.zone\n')!
++	assert initial_module_names(prefs, [nested]) == ['lib.app.zone']
++	assert initial_module_names(prefs, [source]) == ['zone']
++}
++
++fn initial_module_names(prefs &pref.Preferences, files []string) []string {
++	mut p := parser.Parser.new(prefs)
++	mut a := p.parse_files(files)
++	canonicalize_colliding_initial_modules(mut a, prefs, files, imports_from_files(mut a, files))
++	return selected_file_node_ids(mut a, files).map(test_file_module_name(a, a.nodes[it]))
++}
+diff --git a/vlib/v/gen/c/c_fn_module_metadata_test.v b/vlib/v/gen/c/c_fn_module_metadata_test.v
+index c19398316946600ea31c6d778229e751a6b3e98d..e81f31421051e7d6a9049bb94d0b72efdad5fe94 100644
+--- a/vlib/v/gen/c/c_fn_module_metadata_test.v
++++ b/vlib/v/gen/c/c_fn_module_metadata_test.v
+@@ -1,6 +1,7 @@
+ module c
+ 
+ import v.flat
++import v.token
+ import v.types
+ 
+ fn test_c_fn_call_metadata_is_module_scoped() {
+@@ -48,3 +49,45 @@ fn test_selector_base_uses_current_module_identity_before_imports() {
+ 	assert g.selector_base_module('types') or { '' } == 'a.types'
+ 	assert g.selector_base_module('a.types') or { '' } == 'a.types'
+ }
++
++fn test_an_import_of_the_name_of_the_module_is_used_for_the_members_that_it_has() {
++	mut a := flat.FlatAst.new()
++	mut tc := types.TypeChecker.new(&a)
++	mut g := FlatGen.new()
++	g.a = &a
++	g.tc = &tc
++	mut files := token.FileSet.new()
++	a.source_files[1] = files.add_file('source.v', 1)
++	a.source_files[2] = files.add_file('default.v', 1)
++	here := &flat.Node{
++		pos: token.new_pos(1, 0)
++	}
++	copied := &flat.Node{
++		pos: token.new_pos(2, 0)
++	}
++	tc.cur_file = 'source.v'
++	tc.file_imports['source.v\nzone'] = 'lib.zone'
++	g.const_vals['lib.zone.both'] = flat.NodeId(1)
++	tc.fn_ret_types['lib.zone.imported'] = types.Type(types.int_)
++	for current in ['zone', 'lib.app.zone'] {
++		tc.cur_module = current
++		g.const_vals['${current}.both'] = flat.NodeId(1)
++		g.const_vals['${current}.own_const'] = flat.NodeId(1)
++		tc.fn_ret_types['${current}.own_fn'] = types.Type(types.int_)
++		tc.enum_names[flat.source_type_id('${current}.OwnEnum')] = true
++		for member in ['both', 'imported', 'unknown'] {
++			assert g.selector_base_module_for_member('zone', member, here) or { '' } == 'lib.zone', '${current} ${member}'
++		}
++		for member in ['own_const', 'own_fn', 'OwnEnum'] {
++			assert g.selector_base_module_for_member('zone', member, here) or { '' } == current, '${current} ${member}'
++		}
++		assert g.current_module_selector_const_name('zone', 'own_const', here) or { '' } == '${current}.own_const'
++		assert g.current_module_selector_const_name('zone', 'both', here) == none
++		// The file `default.v` does not have the import: `zone` is its own module.
++		tc.file_modules['default.v'] = current
++		for member in ['both', 'own_const', 'own_fn', 'OwnEnum'] {
++			assert g.selector_base_module_for_member('zone', member, copied) or { '' } == current, '${current} ${member}'
++		}
++		assert g.current_module_selector_const_name('zone', 'both', copied) or { '' } == '${current}.both'
++	}
++}
+diff --git a/vlib/v/gen/c/cleanc.v b/vlib/v/gen/c/cleanc.v
+index 02c48e4a7c2121367326be3ad7f8f8d8c37526de..ec609df93f58da853b33e688c3d2f6ccc631f773 100644
+--- a/vlib/v/gen/c/cleanc.v
++++ b/vlib/v/gen/c/cleanc.v
+@@ -1390,7 +1390,8 @@ mut:
+ 	comptime_for_iteration_depth   int
+ 	cur_return_drops               []types.OwnershipDropEntry
+ 	pending_return_scope_drops     []types.OwnershipDropEntry
+-	expected_expr_type             types.Type = cgen_void_type
++	expected_expr_type             types.Type  = cgen_void_type
++	expected_expr_node             flat.NodeId = flat.empty_node
+ 	expected_enum                  u32
+ 	known_expr_type_id             int        = -1
+ 	known_expr_type                types.Type = cgen_void_type
+@@ -14586,6 +14587,20 @@ fn (g &FlatGen) enum_selector_base_name_uncached(name_id u32) ?u32 {
+ 	if !g.type_id_may_reach_enum(name_id) {
+ 		return none
+ 	}
++	if !flat.source_type_shape(name_id).has(.dotted)
++		&& g.tc.cur_module !in ['', 'main', 'builtin'] {
++		// An enum of `main` has a bare name, too. The enum that the file imports with this name,
++		// or that this module declares, comes first.
++		if enum_id := g.selected_enum(name_id) {
++			return enum_id
++		}
++		own_id := g.tc.qualify_type_name(name_id)
++		if own_id != name_id {
++			if enum_id := g.enum_or_alias_target(own_id) {
++				return enum_id
++			}
++		}
++	}
+ 	if name_id in g.tc.enum_names || name_id in g.tc.flag_enums {
+ 		return name_id
+ 	}
+@@ -14611,21 +14626,49 @@ fn (g &FlatGen) enum_selector_base_name_uncached(name_id u32) ?u32 {
+ 	if target := g.enum_selector_alias_target(qualified_qname_id) {
+ 		return target
+ 	}
+-	if flat.source_type_shape(name_id).has(.dotted) || g.tc.cur_file.len == 0 {
++	if flat.source_type_shape(name_id).has(.dotted) {
++		return none
++	}
++	return g.selected_enum(name_id)
++}
++
++// selected_enum returns the enum that the current file imports with `import mod { Name }`.
++fn (g &FlatGen) selected_enum(name_id u32) ?u32 {
++	if g.tc.cur_file.len == 0 {
+ 		return none
+ 	}
+ 	candidates := g.tc.file_selective_import_ids(g.tc.cur_file, name_id) or { return none }
+ 	for candidate in candidates {
+-		if candidate in g.tc.enum_names || candidate in g.tc.flag_enums {
+-			return candidate
+-		}
+-		if target := g.enum_selector_alias_target(candidate) {
+-			return target
++		if enum_id := g.enum_or_alias_target(candidate) {
++			return enum_id
+ 		}
+ 	}
+ 	return none
+ }
+ 
++// selector_enum returns the enum of `Mode.on` as the transformer or the checker found it where the
++// name is written. The expected type can be the one of an outer expression, as in
++// `c = Color.red.conv()`, and the default of a field can be written into another module. A worker
++// of the parallel transform cannot note its type in such a shared default.
++fn (g &FlatGen) selector_enum(id flat.NodeId, typ u32) ?u32 {
++	if enum_id := g.enum_or_alias_target(typ) {
++		return enum_id
++	}
++	typ_ref := g.tc.expr_type_reference(id) or { return none }
++	checked := unalias_type(typ_ref)
++	if checked is types.Enum {
++		return g.enum_or_alias_target(checked.source_type_id())
++	}
++	return none
++}
++
++fn (g &FlatGen) enum_or_alias_target(name_id u32) ?u32 {
++	if name_id in g.tc.enum_names || name_id in g.tc.flag_enums {
++		return name_id
++	}
++	return g.enum_selector_alias_target(name_id)
++}
++
+ fn (g &FlatGen) enum_selector_alias_target(name_id u32) ?u32 {
+ 	mut cur := name_id
+ 	for _ in 0 .. 16 {
+@@ -15232,12 +15275,15 @@ fn (mut g FlatGen) gen_expr_with_expected_type_inner(id flat.NodeId, expected_ty
+ 	}
+ 	semantic_expected := unalias_type(expected)
+ 	old_expected := g.expected_expr_type
++	old_expected_node := g.expected_expr_node
+ 	old_expected_enum := g.expected_enum
+ 	defer {
+ 		g.expected_expr_type = old_expected
++		g.expected_expr_node = old_expected_node
+ 		g.expected_enum = old_expected_enum
+ 	}
+ 	g.expected_expr_type = expected
++	g.expected_expr_node = id
+ 	if expected is types.Enum {
+ 		g.expected_enum = expected.name_id
+ 	}
+@@ -16943,7 +16989,7 @@ fn (g &FlatGen) const_ref_name_from_node(node &flat.Node) string {
+ 			mut resolved_base := base.value
+ 			if module_name := g.import_alias_module_for_file(base.value, g.node_source_file(node)) {
+ 				resolved_base = module_name
+-			} else if module_name := g.selector_base_module_for_member(base.value, node.value) {
++			} else if module_name := g.selector_base_module_for_member(base.value, node.value, node) {
+ 				resolved_base = module_name
+ 			}
+ 			return g.const_ref_name('${resolved_base}.${node.value}')
+@@ -17042,11 +17088,16 @@ fn (g &FlatGen) const_ref_name_from_node_cached_for_collect(node flat.Node, uniq
+ 			|| g.current_module_global_type_for_ident(base.value) != none {
+ 			return ''
+ 		}
+-		cache_key := '${g.tc.cur_file}|${g.tc.cur_module}|selector|${base.value}|${node.value}'
++		file := if selector_base_names_module(base.value, g.tc.cur_module) {
++			g.node_source_file(&node)
++		} else {
++			g.tc.cur_file
++		}
++		cache_key := '${file}|${g.tc.cur_module}|selector|${base.value}|${node.value}'
+ 		if cached := cache[cache_key] {
+ 			return cached
+ 		}
+-		resolved_base := g.selector_base_module_for_member(base.value, node.value) or {
++		resolved_base := g.selector_base_module_for_member(base.value, node.value, &node) or {
+ 			base.value
+ 		}
+ 		const_name := g.const_ref_name_fast_for_collect('${resolved_base}.${node.value}', unique_index)
+@@ -19828,7 +19879,7 @@ fn (mut g FlatGen) gen_access_expr(id flat.NodeId, node &flat.Node) {
+ 						return
+ 					}
+ 				}
+-				if storage := g.current_module_selector_const_name(base.value, node.value) {
++				if storage := g.current_module_selector_const_name(base.value, node.value, node) {
+ 					g.write(g.const_ident_c_name(storage))
+ 					return
+ 				}
+@@ -19892,6 +19943,11 @@ fn (mut g FlatGen) gen_access_expr(id flat.NodeId, node &flat.Node) {
+ 					imported_selector_module = g.import_alias_module_for_file(base.value, source_file) or {
+ 						g.import_alias_module_for_file(base.value, g.tc.cur_file) or { '' }
+ 					}
++					if imported_selector_module.len > 0
++						&& selector_base_names_module(base.value, g.tc.cur_module) {
++						own_or_imported := g.selector_base_module_for_member(base.value, node.value, node)
++						imported_selector_module = own_or_imported or { '' }
++					}
+ 				}
+ 			}
+ 			mut enum_selector_qbase := if base.kind == .ident && base.value != 'C' && !base_is_local {
+@@ -19900,8 +19956,12 @@ fn (mut g FlatGen) gen_access_expr(id flat.NodeId, node &flat.Node) {
+ 				u32(0)
+ 			}
+ 			if base.kind == .ident && !base_is_local {
++				typed_enum := g.selector_enum(id, node.typ) or { u32(0) }
+ 				expected := unalias_type(g.expected_expr_type)
+-				if expected is types.Enum
++				if typed_enum != 0 && (enum_selector_qbase != 0
++					|| flat.source_type_syntax(typed_enum).unqualified() == base.source_value_id()) {
++					enum_selector_qbase = typed_enum
++				} else if expected is types.Enum
+ 					&& base.source_value_id() in [
+ 						flat.source_type_syntax(expected.source_type_id()).unqualified(),
+ 						flat.source_type_syntax(g.expected_expr_type.source_type_id()).unqualified(),
+@@ -19919,7 +19979,13 @@ fn (mut g FlatGen) gen_access_expr(id flat.NodeId, node &flat.Node) {
+ 			if enum_selector_qbase == 0 && base.kind == .selector && base.children_count > 0 && base.value.len > 0 && base.value[0] >= `A` && base.value[0] <= `Z` {
+ 				base_base := g.a.child_node(&base, 0)
+ 				if base_base.kind == .ident && base_base.value != 'C' && base_base.value.len > 0 && base_base.value[0] >= `a` && base_base.value[0] <= `z` && !g.selector_base_is_value(base_base.value) {
+-					enum_selector_qbase = g.enum_selector_base_name(flat.source_type_id('${base_base.value}.${base.value}')) or {
++					mut enum_module := base_base.value
++					if selector_base_names_module(enum_module, g.tc.cur_module) {
++						enum_module = g.selector_base_module_for_member(enum_module, base.value, &base) or {
++							enum_module
++						}
++					}
++					enum_selector_qbase = g.enum_selector_base_name(flat.source_type_id('${enum_module}.${base.value}')) or {
+ 						u32(0)
+ 					}
+ 				}
+@@ -20095,8 +20161,8 @@ fn (mut g FlatGen) gen_access_expr(id flat.NodeId, node &flat.Node) {
+ 				g.write(g.field_c_name(base_type0, node.value))
+ 			} else if base.kind == .ident && !g.selector_base_is_local_value(base.value)
+ 				&& g.global_type_for_ident(base.value) == none
+-				&& g.selector_base_is_module(base.value, node.value) {
+-				mod := g.selector_base_module_for_member(base.value, node.value) or { '' }
++				&& g.selector_base_is_module(base.value, node.value, node) {
++				mod := g.selector_base_module_for_member(base.value, node.value, node) or { '' }
+ 				short_mod := if mod.contains('.') {
+ 					mod.all_after_last('.')
+ 				} else {
+diff --git a/vlib/v/gen/c/current_module_global_test.v b/vlib/v/gen/c/current_module_global_test.v
+index 3b1ff1b2b7cf7ba77677dfca8d9c3a5f33f385f4..48e6d338901edbe765454b23e43037416deaefc1 100644
+--- a/vlib/v/gen/c/current_module_global_test.v
++++ b/vlib/v/gen/c/current_module_global_test.v
+@@ -13,10 +13,10 @@ fn test_foreign_global_does_not_shadow_current_module_qualifier() {
+ 	g.global_types['other.answer'] = types.Type(types.int_)
+ 	g.global_modules['answer'] = 'other'
+ 	g.global_modules['other.answer'] = 'other'
+-	assert g.current_module_selector_const_name('answer', 'value') or { '' } == 'answer.value'
++	assert g.current_module_selector_const_name('answer', 'value', &flat.Node{}) or { '' } == 'answer.value'
+ 	g.global_types['answer.answer'] = types.Type(types.int_)
+ 	g.global_modules['answer.answer'] = 'answer'
+-	assert g.current_module_selector_const_name('answer', 'value') == none
++	assert g.current_module_selector_const_name('answer', 'value', &flat.Node{}) == none
+ }
+ 
+ fn test_bare_main_and_builtin_globals_keep_value_precedence_after_foreign_owner() {
+@@ -33,7 +33,7 @@ fn test_bare_main_and_builtin_globals_keep_value_precedence_after_foreign_owner(
+ 		g.global_types['other.${current}'] = types.Type(types.int_)
+ 		g.global_modules['other.${current}'] = 'other'
+ 		assert g.current_module_global_type_for_ident(current) != none
+-		assert g.current_module_selector_const_name(current, 'value') == none
++		assert g.current_module_selector_const_name(current, 'value', &flat.Node{}) == none
+ 	}
+ }
+ 
+diff --git a/vlib/v/gen/c/fn.v b/vlib/v/gen/c/fn.v
+index 8dd34187e40f12e157b486d2630626cc87982c02..8f5a4dad95f284c54810369944d7d8e46e1e2128 100644
+--- a/vlib/v/gen/c/fn.v
++++ b/vlib/v/gen/c/fn.v
+@@ -2432,6 +2432,16 @@ fn (mut g FlatGen) direct_call_name_for_call_node(id flat.NodeId, node &flat.Nod
+ 			if node.call_type_args().len > 0 {
+ 				return g.direct_call_name(specialized)
+ 			}
++			// The type that the context expects can be the one of an outer expression: in
++			// `println(same(x).str())`, `same(x)` is not a `string`. In `return vec(1.0, 1.0)`
++			// it is the type of the call, and the literals alone do not give it.
++			old_expected := g.expected_expr_type
++			if !g.expr_gives_value_of(g.expected_expr_node, id) {
++				g.expected_expr_type = cgen_void_type
++			}
++			defer {
++				g.expected_expr_type = old_expected
++			}
+ 			call_ret := g.call_default_return_type(id)
+ 			if declared_ret := g.tc.fn_ret_types[specialized] {
+ 				// Transformed explicit generic calls already carry the correct concrete
+@@ -2462,6 +2472,22 @@ fn (mut g FlatGen) direct_call_name_for_call_node(id flat.NodeId, node &flat.Nod
+ 	return g.direct_call_name_for_call(id, name)
+ }
+ 
++// expr_gives_value_of reports whether the value of the expression `outer` is the value of `id`:
++// they are the same node, or `id` is inside `( )` or the last expression of an `unsafe` block.
++fn (g &FlatGen) expr_gives_value_of(outer flat.NodeId, id flat.NodeId) bool {
++	if outer == id {
++		return true
++	}
++	if !g.valid_node_id(outer) {
++		return false
++	}
++	node := unsafe { &g.a.nodes[int(outer)] }
++	if node.kind !in [.paren, .block, .expr_stmt] || node.children_count == 0 {
++		return false
++	}
++	return g.expr_gives_value_of(g.a.child(node, int(node.children_count) - 1), id)
++}
++
+ fn (g &FlatGen) exact_specialized_generic_call_name(name string) ?string {
+ 	if g.skip_generics {
+ 		return none
+@@ -2664,16 +2690,32 @@ fn (g &FlatGen) selector_base_module(name string) ?string {
+ 	return none
+ }
+ 
+-fn (g &FlatGen) selector_base_is_module(name string, member string) bool {
+-	if _ := g.selector_base_module_for_member(name, member) {
++fn (g &FlatGen) selector_base_is_module(name string, member string, selector &flat.Node) bool {
++	if _ := g.selector_base_module_for_member(name, member, selector) {
+ 		return true
+ 	}
+ 	return false
+ }
+ 
+-fn (g &FlatGen) selector_base_module_for_member(name string, member string) ?string {
++// selector_base_module_for_member returns the module that `name` means before `member` in
++// `selector`, or in the node that was made from it.
++fn (g &FlatGen) selector_base_module_for_member(name string, member string, selector &flat.Node) ?string {
+ 	if g.tc != unsafe { nil } {
+ 		current := if g.tc.cur_module.len > 0 { g.tc.cur_module } else { 'main' }
++		// As in the checker, an import comes before the own module of the same name. The file
++		// that wrote the selector decides: a function also gets the field defaults that another
++		// file wrote. A file that is not checked can name its own module besides the import.
++		if selector_base_names_module(name, current) {
++			file := g.node_source_file(selector)
++			mod := g.import_alias_module_for_file(name, file) or {
++				own := g.tc.file_modules[file] or { current }
++				if selector_base_names_module(name, own) { own } else { current }
++			}
++			if mod != current
++				&& (g.module_declares(mod, member) || !g.module_declares(current, member)) {
++				return mod
++			}
++		}
+ 		short := current.all_after_last('.')
+ 		if name == current || name == short || name == g.const_storage_name(current, short)
+ 			|| name == '${current}.${short}' {
+@@ -2688,6 +2730,15 @@ fn (g &FlatGen) selector_base_module_for_member(name string, member string) ?str
+ 	return g.selector_base_module(name)
+ }
+ 
++// module_declares reports whether `module_name` has a const, global, function or enum `name`.
++fn (g &FlatGen) module_declares(module_name string, name string) bool {
++	constant := g.const_storage_name(module_name, name)
++	symbol := qualify_name_in_module(module_name, name)
++	return constant in g.const_vals || constant in g.tc.const_types || symbol in g.global_types
++		|| symbol in g.tc.fn_ret_types || symbol in g.tc.fn_generic_params
++		|| flat.source_type_id(symbol) in g.tc.enum_names
++}
++
+ // selector_base_names_module reports whether `base` is `current`, its last
+ // segment, or `current.<last segment>`, without building those strings.
+ fn selector_base_names_module(base string, current string) bool {
+@@ -2711,7 +2762,7 @@ fn selector_base_names_module(base string, current string) bool {
+ 	return true
+ }
+ 
+-fn (g &FlatGen) current_module_selector_const_name(base string, member string) ?string {
++fn (g &FlatGen) current_module_selector_const_name(base string, member string, selector &flat.Node) ?string {
+ 	current := if g.tc.cur_module.len > 0 { g.tc.cur_module } else { 'main' }
+ 	if !selector_base_names_module(base, current) {
+ 		return none
+@@ -2719,7 +2770,7 @@ fn (g &FlatGen) current_module_selector_const_name(base string, member string) ?
+ 	if g.selector_base_is_local_value(base) || g.current_module_global_type_for_ident(base) != none {
+ 		return none
+ 	}
+-	mod := g.selector_base_module_for_member(base, member) or { return none }
++	mod := g.selector_base_module_for_member(base, member, selector) or { return none }
+ 	if mod != current {
+ 		return none
+ 	}
+@@ -16456,7 +16507,7 @@ fn (g &FlatGen) selector_module_call_name(id flat.NodeId, fn_node flat.Node, nod
+ 	if g.selector_base_is_local_value(base.value) {
+ 		return none
+ 	}
+-	mod_name := g.selector_base_module(base.value) or {
++	mod_name := g.selector_base_module_for_member(base.value, fn_node.value, &fn_node) or {
+ 		if base.value == g.tc.cur_module {
+ 			base.value
+ 		} else {
+@@ -16559,7 +16610,7 @@ fn (g &FlatGen) target_module_call_name(target string, node flat.Node) ?string {
+ 	} else if static_name in g.tc.fn_generic_params {
+ 		return none
+ 	}
+-	mod_name := g.selector_base_module(base) or {
++	mod_name := g.selector_base_module_for_member(base, method, &node) or {
+ 		if base == g.tc.cur_module {
+ 			base
+ 		} else {
+@@ -18121,6 +18172,10 @@ fn (mut g FlatGen) gen_flag_enum_from_call(id flat.NodeId, fn_node flat.Node, no
+ fn (g &FlatGen) enum_from_selector_base_name(base_id flat.NodeId) ?u32 {
+ 	base := g.a.nodes[int(base_id)]
+ 	if base.kind == .ident {
++		// The transformer notes the enum of `T.from(1)` here, because its name is resolved.
++		if enum_id := g.enum_or_alias_target(base.typ) {
++			return enum_id
++		}
+ 		return g.enum_selector_base_name(base.source_value_id())
+ 	}
+ 	if base.kind != .selector || base.children_count == 0 {
+@@ -18130,7 +18185,9 @@ fn (g &FlatGen) enum_from_selector_base_name(base_id flat.NodeId) ?u32 {
+ 	if module_node.kind != .ident || g.selector_base_is_value(module_node.value) {
+ 		return none
+ 	}
+-	module_name := g.selector_base_module(module_node.value) or { return none }
++	module_name := g.selector_base_module_for_member(module_node.value, base.value, &base) or {
++		return none
++	}
+ 	return g.enum_selector_base_name(flat.source_type_id('${module_name}.${base.value}'))
+ }
+ 
+diff --git a/vlib/v/gen/c/fn_parallel_notd_v3_no_parallel.v b/vlib/v/gen/c/fn_parallel_notd_v3_no_parallel.v
+index 6bb9f303b54c7da840b1761727c2f5e2e201b8f2..4f6f1593bd3a9c52ef816a4f681f765bec1b514b 100644
+--- a/vlib/v/gen/c/fn_parallel_notd_v3_no_parallel.v
++++ b/vlib/v/gen/c/fn_parallel_notd_v3_no_parallel.v
+@@ -4241,6 +4241,7 @@ fn (g &FlatGen) new_parallel_worker_config(worker_id int, result_only bool) &Fla
+ 		lean_parallel_worker_init:          g.lean_parallel_worker_init
+ 		lazy_param_abi_merge:               g.lazy_param_abi_merge
+ 		expected_expr_type:                 g.expected_expr_type
++		expected_expr_node:                 g.expected_expr_node
+ 		expected_enum:                      g.expected_enum
+ 		needed_optional_types:              g.needed_optional_types.clone()
+ 		optional_pointer_struct_tags:       g.optional_pointer_struct_tags.clone()
+diff --git a/vlib/v/gen/c/stmt.v b/vlib/v/gen/c/stmt.v
+index 468666ecea1b3f63c022f7939ee04e06caa4eb69..4abab561991f2fc4ba8a1cfd0428de8723499c5f 100644
+--- a/vlib/v/gen/c/stmt.v
++++ b/vlib/v/gen/c/stmt.v
+@@ -8302,7 +8302,7 @@ fn (g &FlatGen) usable_expr_type_reference_uncached(id flat.NodeId) &types.Type
+ 		if node.kind == .selector && node.children_count > 0 {
+ 			base_node := g.a.child_node(node, 0)
+ 			if base_node.kind == .ident {
+-				if storage := g.current_module_selector_const_name(base_node.value, node.value) {
++				if storage := g.current_module_selector_const_name(base_node.value, node.value, node) {
+ 					if typ := g.tc.const_types[storage] {
+ 						if typ !is types.Unknown && typ !is types.Void {
+ 							return g.tc.intern_type_reference(typ)
+diff --git a/vlib/v/gen/c/types.v b/vlib/v/gen/c/types.v
+index 9a80e06d8a7324d0a27e4062e107b1fa5a5c2a4b..f7d84c396e123436cf16343b065486dc420bbdbe 100644
+--- a/vlib/v/gen/c/types.v
++++ b/vlib/v/gen/c/types.v
+@@ -2840,7 +2840,7 @@ fn (g &FlatGen) enum_field_expr_value_with_enum(id flat.NodeId, enum_module stri
+ 				return ev
+ 			}
+ 			lookup_module := if enum_module.len > 0 { enum_module } else { g.tc.cur_module }
+-			return i64(g.tc.const_int_value_in_module(node.value, lookup_module, []string{})?)
++			return g.tc.comptime_enum_const_value(node.value, lookup_module, mut resolving)
+ 		}
+ 		.paren {
+ 			if node.children_count == 0 {
+@@ -2863,12 +2863,20 @@ fn (g &FlatGen) enum_field_expr_value_with_enum(id flat.NodeId, enum_module stri
+ 				return none
+ 			}
+ 			value := g.enum_field_expr_value_with_enum(g.a.child(&node, 0), enum_module, enum_name, mut field_values, field_exprs, mut resolving)?
+-			return match node.op {
++			result := match node.op {
+ 				.plus { value }
+ 				.minus { -value }
+ 				.bit_not { ~value }
+-				else { none }
++				else { return none }
+ 			}
++			if !isnil(g.tc) {
++				// A narrow result wraps in the type of its operand, like the run-time operation.
++				typ := types.unalias_type(g.usable_expr_type(id)).source_type_id()
++				if types.comptime_enum_arith_wraps_in_type(typ) {
++					return g.enum_comptime_integer_cast(result, typ)
++				}
++			}
++			return result
+ 		}
+ 		.infix {
+ 			if node.children_count < 2 {
+@@ -2952,6 +2960,11 @@ fn (g &FlatGen) enum_field_expr_value_with_enum(id flat.NodeId, enum_module stri
+ 			if field := g.enum_decl_selector_ref_field(id, enum_module, enum_name) {
+ 				return g.enum_decl_field_ref_value(field, enum_module, enum_name, mut field_values, field_exprs, mut resolving)
+ 			}
++			if !isnil(g.tc) {
++				if value := g.tc.comptime_enum_module_const_value(&node, enum_module, mut resolving) {
++					return value
++				}
++			}
+ 			prefix := g.enum_decl_selector_base_text(g.a.child(&node, 0))
+ 			if enum_type := g.enum_decl_selector_type(prefix, enum_module) {
+ 				if !isnil(g.tc) {
+diff --git a/vlib/v/modulecache/modulecache.v b/vlib/v/modulecache/modulecache.v
+index 962d8e58acea738937d15ea22cd1931fad796f62..48d86c5c9ba9e3395da078d4c76bb54c2de682f6 100644
+--- a/vlib/v/modulecache/modulecache.v
++++ b/vlib/v/modulecache/modulecache.v
+@@ -31,7 +31,7 @@ const source_body_marker = '// v3cache: source bodies required'
+ // build that reads it cannot tell otherwise that the program reaches that call.
+ const recover_call_marker = '// v3cache: calls recover'
+ const c_struct_source_marker = '// v3cache: c struct source '
+-const source_signature_cache_format = 'v3-source-signature-cache-15'
++const source_signature_cache_format = 'v3-source-signature-cache-16'
+ const program_executable_format = 'v3-program-executable-2'
+ const source_type_void_pointer_head = flat.source_type_id('&void')
+ 
+@@ -576,14 +576,20 @@ pub fn source_files_use_build_time_pseudo(source_files []string) bool {
+ }
+ 
+ struct SourceSignatureDetails {
+-	signature      string
+-	validation     []string
+-	source_digests []string
+-	// The module each source declares, as declared_module_in_source reads it.
+-	declared_modules []string
++	signature        string
++	validation       []string
++	source_digests   []string
++	declared_modules []DeclaredModule
+ 	cacheable        bool
+ }
+ 
++// DeclaredModule is what the head of a source file tells about its module.
++pub struct DeclaredModule {
++pub:
++	name            string // as declared_module_in_source reads it
++	own_name_import string // as pref.own_name_import_in_source reads it
++}
++
+ // declared_module_in_source returns the module that the source text `content`
+ // declares, or an empty string when it declares none.
+ pub fn declared_module_in_source(content string) string {
+@@ -624,7 +630,7 @@ fn source_signature_details_scoped(source_files []string, build_pseudo_values st
+ 	mut cacheable := true
+ 	mut validation := []string{}
+ 	mut source_digests := []string{cap: files.len}
+-	mut declared_modules := []string{cap: files.len}
++	mut declared_modules := []DeclaredModule{cap: files.len}
+ 	for file in files {
+ 		path := os.real_path(file)
+ 		hash = hash_bytes(hash, path.bytes())
+@@ -750,7 +756,7 @@ fn source_signature_details_scoped(source_files []string, build_pseudo_values st
+ // inputs of a build besides the file itself: the pseudo variables it reads, the
+ // environment variables its `$env` calls name and the packages it probes.
+ struct SourceFileFacts {
+-	declared_module     string
++	declared_module     DeclaredModule
+ 	uses_build_pseudo   bool
+ 	uses_version_pseudo bool
+ 	uses_vmod_hash      bool
+@@ -772,7 +778,7 @@ fn source_file_facts(path string) ?SourceFileFacts {
+ 
+ // source_file_facts_kind names the facts in the memo of file hashes; it changes
+ // with their encoding (encode_source_fact_names).
+-const source_file_facts_kind = 'facts4'
++const source_file_facts_kind = 'facts5'
+ 
+ fn source_file_facts_uncached(path string) string {
+ 	source := os.read_file(path) or { return '' }
+@@ -786,7 +792,12 @@ fn source_file_facts_uncached(path string) string {
+ 	] {
+ 		flags << if used { u8(`1`) } else { u8(`0`) }
+ 	}
+-	return 'f${flags.bytestr()}|${encode_source_fact_names(compile_time_env_names(source))}|${encode_source_fact_names(compile_time_pkgconfig_names(source))}|${encode_source_fact_names([declared_module_in_source(source)])}'
++	mut module_names := [declared_module_in_source(source)]
++	own_name_import := pref.own_name_import_in_source(source, module_names[0])
++	if own_name_import.len > 0 {
++		module_names << own_name_import
++	}
++	return 'f${flags.bytestr()}|${encode_source_fact_names(compile_time_env_names(source))}|${encode_source_fact_names(compile_time_pkgconfig_names(source))}|${encode_source_fact_names(module_names)}'
+ }
+ 
+ // encode_source_fact_names writes each of `names` in hexadecimal, separated by
+@@ -828,7 +839,10 @@ fn decode_source_file_facts(encoded string) ?SourceFileFacts {
+ 	flags := parts[0][1..]
+ 	modules := decode_source_fact_names(parts[3])?
+ 	return SourceFileFacts{
+-		declared_module:     if modules.len > 0 { modules[0] } else { '' }
++		declared_module:     DeclaredModule{
++			name:            modules[0] or { '' }
++			own_name_import: modules[1] or { '' }
++		}
+ 		uses_build_pseudo:   flags[0] == `1`
+ 		uses_version_pseudo: flags[1] == `1`
+ 		uses_vmod_hash:      flags[2] == `1`
+@@ -1180,11 +1194,11 @@ fn source_signature_cache_path(cache_dir string, namespace string, paths []strin
+ 	return os.join_path(cache_dir, '.source_signature_${cache_key}')
+ }
+ 
+-// recorded_declared_modules returns the module that each of `source_files`
+-// declares, by resolved path, from the record of their source signature, without
++// recorded_declared_modules returns what each of `source_files` declares about its
++// module, by resolved path, from the record of their source signature, without
+ // reading them. A record only holds while the files are as they were, so none is
+ // returned for a set of files that changed since, or that has no record.
+-pub fn (m &Manager) recorded_declared_modules(source_files []string) ?map[string]string {
++pub fn (m &Manager) recorded_declared_modules(source_files []string) ?map[string]DeclaredModule {
+ 	if !m.enabled || source_files.len == 0 {
+ 		return none
+ 	}
+@@ -1202,14 +1216,14 @@ pub fn (m &Manager) recorded_declared_modules(source_files []string) ?map[string
+ 		|| lines[1] != 'metadata=${metadata}' || lines.last() != 'complete=1' {
+ 		return none
+ 	}
+-	mut declared := map[string]string{}
++	mut declared := map[string]DeclaredModule{}
+ 	mut next := 0
+ 	for line in lines {
+ 		if line.starts_with('declared=') {
+ 			if next >= paths.len {
+ 				return none
+ 			}
+-			declared[paths[next]] = line['declared='.len..]
++			declared[paths[next]] = recorded_declared_module(line)
+ 			next++
+ 		}
+ 	}
+@@ -1219,6 +1233,12 @@ pub fn (m &Manager) recorded_declared_modules(source_files []string) ?map[string
+ 	return declared
+ }
+ 
++// recorded_declared_module reads a `declared=` line of source_signature_cache_content.
++fn recorded_declared_module(line string) DeclaredModule {
++	name, own_name_import := line['declared='.len..].split_once('\t') or { line['declared='.len..], '' }
++	return DeclaredModule{name, own_name_import}
++}
++
+ // pkg_conditions_evaluated_line marks a cached source signature whose `pkg=`
+ // answers are those of the `$pkgconfig` conditions that were evaluated, not of
+ // every condition the sources name.
+@@ -1277,7 +1297,7 @@ fn source_signature_cache_content(metadata string, fresh_metadata string, detail
+ 		out.writeln('digest=${digest}')
+ 	}
+ 	for declared in details.declared_modules {
+-		out.writeln('declared=${declared}')
++		out.writeln('declared=${declared.name}\t${declared.own_name_import}')
+ 	}
+ 	out.writeln('source=${details.signature}')
+ 	out.writeln('complete=1')
+@@ -1311,7 +1331,7 @@ fn valid_cached_source_signature(content string, metadata string, build_pseudo_v
+ 	}
+ 	mut signature := ''
+ 	mut source_digests := []string{cap: source_count}
+-	mut declared_modules := []string{cap: source_count}
++	mut declared_modules := []DeclaredModule{cap: source_count}
+ 	for line in lines[2..lines.len - 1] {
+ 		if line.starts_with('source=') {
+ 			if signature.len > 0 {
+@@ -1329,7 +1349,7 @@ fn valid_cached_source_signature(content string, metadata string, build_pseudo_v
+ 			continue
+ 		}
+ 		if line.starts_with('declared=') {
+-			declared_modules << line['declared='.len..]
++			declared_modules << recorded_declared_module(line)
+ 			continue
+ 		}
+ 		if line.starts_with('build=') {
+diff --git a/vlib/v/modulecache/modulecache_test.v b/vlib/v/modulecache/modulecache_test.v
+index 2313bad05eb8a7577eff089bda16191223ff93da..4c4f1f828af6e3f3b9ca2bf64a30831f833f8e35 100644
+--- a/vlib/v/modulecache/modulecache_test.v
++++ b/vlib/v/modulecache/modulecache_test.v
+@@ -2100,7 +2100,7 @@ fn test_source_signature_record_tells_the_declared_modules() {
+ 	}
+ 	first := os.join_path(root, 'first.v')
+ 	second := os.join_path(root, 'second.v')
+-	os.write_file(first, '// a comment\nmodule sample\n\npub fn first() {}\n')!
++	os.write_file(first, '// a comment\nmodule sample\n\nimport other.sample\n\npub fn first() {}\n')!
+ 	os.write_file(second, 'fn main() {}\n')!
+ 	os.utime(first, int(time.now().unix() - 100), int(time.now().unix() - 100))!
+ 	os.utime(second, int(time.now().unix() - 100), int(time.now().unix() - 100))!
+@@ -2119,9 +2119,13 @@ fn test_source_signature_record_tells_the_declared_modules() {
+ 	assert details.declared_modules.len == 2
+ 	recorded := m.recorded_declared_modules([second, first]) or { panic('no record') }
+ 	assert recorded == {
+-		os.real_path(first):  'sample'
+-		os.real_path(second): ''
++		os.real_path(first):  DeclaredModule{
++			name:            'sample'
++			own_name_import: 'other.sample'
++		}
++		os.real_path(second): DeclaredModule{}
+ 	}
++	assert m.source_signature_details([second, first]).declared_modules == details.declared_modules
+ 	os.write_file(second, 'module other\n')!
+ 	os.utime(second, int(time.now().unix() - 50), int(time.now().unix() - 50))!
+ 	assert m.recorded_declared_modules([first, second]) == none
+diff --git a/vlib/v/pref/pref.v b/vlib/v/pref/pref.v
+index 7002c501b58759c3779c97df6d0353070170b62f..6ff8cf57ac3dcc10214698d0dcd59d61d54d274f 100644
+--- a/vlib/v/pref/pref.v
++++ b/vlib/v/pref/pref.v
+@@ -1141,6 +1141,64 @@ pub fn declared_module_in_source(content string) string {
+ 	return ''
+ }
+ 
++// own_name_import_in_source returns the path of the import that takes the name of the
++// module `name` in the source text `content` of one of its files: `lib.zone` for
++// `import lib.zone` and `lib.other` for `import lib.other as zone` in `module zone`. It
++// returns an empty string when there is none. Imports come before every other
++// declaration, so the scan ends at the first one.
++@[direct_array_access]
++pub fn own_name_import_in_source(content string, name string) string {
++	if name.len == 0 || name == 'main' {
++		return ''
++	}
++	mut in_block_comment := false
++	mut line_start := 0
++	for line_start < content.len {
++		mut line_end := line_start
++		for line_end < content.len && content[line_end] != `\n` {
++			line_end++
++		}
++		for line_start < line_end && content[line_start] in [` `, `\t`] {
++			line_start++
++		}
++		// Most lines are only compared: do not copy them.
++		line := unsafe { content.substr_unsafe(line_start, line_end) }
++		line_start = line_end + 1
++		if in_block_comment || line.starts_with('/*') {
++			in_block_comment = !line.contains('*/')
++			continue
++		}
++		if !line.starts_with('import ') && !line.starts_with('import\t') {
++			if own_name_import_scan_ends(line) {
++				break
++			}
++			continue
++		}
++		// trim_space also drops the carriage return of a file with Windows line endings.
++		words := line[7..].trim_space().all_before('//').all_before('/*').all_before('{').fields()
++		if words.len == 0 || words[0] == name {
++			continue
++		}
++		alias := if words.len > 2 && words[1] == 'as' {
++			words[2]
++		} else {
++			words[0].all_after_last('.')
++		}
++		if alias == name {
++			return words[0]
++		}
++	}
++	return ''
++}
++
++// own_name_import_scan_ends reports whether `line` starts a declaration that no import follows.
++fn own_name_import_scan_ends(line string) bool {
++	return line.starts_with('pub ') || line.starts_with('fn ') || line.starts_with('const ')
++		|| line.starts_with('struct ') || line.starts_with('type ') || line.starts_with('enum ')
++		|| line.starts_with('interface ') || line.starts_with('union ')
++		|| line.starts_with('__global')
++}
++
+ // vlib_module_path maps an import name to its directory below vlib.
+ fn vlib_module_path(mod string) string {
+ 	return mod.replace('.', os.path_separator)
+diff --git a/vlib/v/pref/pref_test.v b/vlib/v/pref/pref_test.v
+index dc3d6a7eedef1c8490fef88ea25cb6611e37b9d5..3b5293a939dff969816e84c05fb01e7a05f08381 100644
+--- a/vlib/v/pref/pref_test.v
++++ b/vlib/v/pref/pref_test.v
+@@ -909,3 +909,26 @@ fn test_host_target_is_self_consistent() {
+ 		8 * 1024 * 1024
+ 	}
+ }
++
++fn test_own_name_import_in_source_reads_what_binds_the_name_of_the_module() {
++	for source, expected in {
++		'module zone\nimport lib.zone\n':                                        'lib.zone'
++		'module zone\r\n\r\nimport os\r\nimport lib.zone\r\n':                   'lib.zone'
++		'module zone\nimport lib.zone { State }\n':                              'lib.zone'
++		'module zone\nimport lib.zone // the outer one\n':                       'lib.zone'
++		'module zone\nimport lib.zone as zone\n':                                'lib.zone'
++		'module zone\nimport lib.other as zone\n':                               'lib.other'
++		'module zone\n\$if linux {\n\timport lib.zone\n}\n':                     'lib.zone'
++		'@[has_globals]\nmodule zone\n#flag -lm\n/*\nfn x\n*/\nimport a.zone\n': 'a.zone'
++		'module zone\nimport lib.zone as other\n':                               ''
++		'module zone\nimport lib.zones\nimport lib.ozone\nimport zone.lib\n':    ''
++		'module zone\nimport zone\n':                                            ''
++		'module zone\n/*\nimport lib.zone\n*/\n// import lib.zone\n':            ''
++		"module zone\npub const text = '\nimport lib.zone\n'\n":                 ''
++		'module main\nimport lib.main\n':                                        ''
++		'import lib.zone\n':                                                     ''
++		'':                                                                      ''
++	} {
++		assert own_name_import_in_source(source, declared_module_in_source(source)) == expected, source
++	}
++}
+diff --git a/vlib/v/tests/enums/enum_imported_constant_test.v b/vlib/v/tests/enums/enum_imported_constant_test.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..0016fdba753372cb0e2755f3620b6170bcb5f5d2
+--- /dev/null
++++ b/vlib/v/tests/enums/enum_imported_constant_test.v
+@@ -0,0 +1,113 @@
++import v.tests.enums.enumlimits
++import v.tests.enums.enumlimitsuser
++
++const size = 100
++const own_all_bits = u64(0xffffffffffffffff)
++const own_half = own_all_bits >> 1
++const own_third = own_all_bits / 3
++const own_top_bits = int(own_all_bits >> 60)
++
++enum Level {
++	own      = size
++	imported = enumlimits.size
++	next
++	sum      = enumlimits.derived + 1
++	power    = enumlimits.size ** 2
++}
++
++enum Backed as u8 {
++	a = enumlimits.bit
++	b = u8(enumlimits.size) << 2
++}
++
++@[flag]
++enum Access {
++	read
++	write = enumlimits.bit
++	exec
++}
++
++enum Wide as u64 {
++	low_byte = enumlimits.low_byte
++	half     = enumlimits.half
++	high_bit = enumlimits.high_bit
++	below    = enumlimits.all_bits - 1
++	all_bits = enumlimits.all_bits
++}
++
++enum OwnWide as u64 {
++	shifted  = own_all_bits >> 60
++	third    = own_third
++	half     = own_half
++	all_bits = own_all_bits
++}
++
++enum OwnTop {
++	bits = own_top_bits
++}
++
++enum Selected {
++	own    = main.size
++	member = enumlimits.from_member
++}
++
++comptime fn double_size() int {
++	return enumlimits.size * 2
++}
++
++enum Computed {
++	a = double_size()
++}
++
++fn test_enum_value_from_imported_constant() {
++	assert int(Level.own) == 100
++	assert int(Level.imported) == 4
++	assert int(Level.next) == 5
++	assert int(Level.sum) == 15
++	assert int(Level.power) == 16
++	assert Level.imported.str() == 'imported'
++	mut values := []i64{}
++	$for item in Level.values {
++		values << i64(item.value)
++	}
++	assert values == [i64(100), 4, 5, 15, 16]
++}
++
++fn test_backed_and_flag_enum_values_from_imported_constant() {
++	assert u8(Backed.a) == 3
++	assert u8(Backed.b) == 16
++	assert int(Access.write) == 8
++	assert int(Access.exec) == 16
++	assert (Access.read | .write).has(.write)
++}
++
++fn test_enum_values_from_unsigned_constants() {
++	assert u64(Wide.low_byte) == 255
++	assert u64(Wide.half) == 0x7fffffffffffffff
++	assert u64(Wide.high_bit) == u64(1) << 63
++	assert u64(Wide.below) == enumlimits.all_bits - 1
++	assert u64(Wide.all_bits) == enumlimits.all_bits
++	assert u64(OwnWide.shifted) == 15
++	assert u64(OwnWide.third) == 0x5555555555555555
++	assert u64(OwnWide.half) == 0x7fffffffffffffff
++	assert u64(OwnWide.all_bits) == own_all_bits
++	assert int(OwnTop.bits) == 15
++}
++
++fn test_enum_values_from_main_selector_and_enum_member() {
++	assert int(Selected.own) == 100
++	assert int(Selected.member) == 8
++}
++
++fn test_constant_of_a_module_whose_name_is_an_alias_elsewhere() {
++	assert int(enumlimits.Derived.a) == 14
++}
++
++fn test_enum_helper_reads_imported_constant() {
++	assert int(Computed.a) == 8
++}
++
++fn test_import_alias_of_the_declaring_file() {
++	assert int(enumlimitsuser.Level.a) == 40
++	assert int(enumlimitsuser.Level.b) == 41
++}
+diff --git a/vlib/v/tests/enums/enum_named_like_module_enum/lib/imported.v b/vlib/v/tests/enums/enum_named_like_module_enum/lib/imported.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..c97949e006b114f6a1aeaa61bf1f97cbd0f5c161
+--- /dev/null
++++ b/vlib/v/tests/enums/enum_named_like_module_enum/lib/imported.v
+@@ -0,0 +1,14 @@
++module lib
++
++// This name hides the `Mode` that the other file of this module declares.
++import value { Mode }
++
++// imported_mode returns the `Mode.on` of the module `value`.
++pub fn imported_mode() Mode {
++	return Mode.on
++}
++
++// imported_mode_number returns the number of the same value.
++pub fn imported_mode_number() int {
++	return int(Mode.on)
++}
+diff --git a/vlib/v/tests/enums/enum_named_like_module_enum/lib/lib.v b/vlib/v/tests/enums/enum_named_like_module_enum/lib/lib.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..f682d88676c8ec622d23d72ece3df04ec58da5c7
+--- /dev/null
++++ b/vlib/v/tests/enums/enum_named_like_module_enum/lib/lib.v
+@@ -0,0 +1,59 @@
++module lib
++
++import value { Level }
++
++pub enum Mode {
++	off
++	on = 4
++	label
++}
++
++pub enum Color {
++	blue
++	red
++}
++
++fn (c Color) conv() value.Level {
++	return if c == .red { value.Level.high } else { value.Level.low }
++}
++
++pub struct Box {
++pub:
++	mode   Mode  = Mode.on
++	number int   = int(Mode.on)
++	level  Level = Level.high
++	height int   = int(Level.high)
++	conv   Level = Color.red.conv()
++}
++
++pub struct Generic[T] {
++pub:
++	mode   Mode = Mode.on
++	number int  = int(Mode.on)
++	value  T
++}
++
++pub const number = int(Mode.on)
++
++// mode_number returns the value of `Mode.on`.
++pub fn mode_number() int {
++	return int(Mode.on)
++}
++
++// is_high is called with the `Level` of `main`. That one needs no `else`, but the imported one does.
++pub fn is_high[T](level T) bool {
++	return match level {
++		.high { true }
++		.low { false }
++	}
++}
++
++// label_of calls the method `label`. The enum of this module has a value with this name.
++pub fn label_of[T](mode T) string {
++	return mode.label()
++}
++
++// level_number returns the value of the imported `Level.high`.
++pub fn level_number() int {
++	return int(Level.high)
++}
+diff --git a/vlib/v/tests/enums/enum_named_like_module_enum/main_test.v b/vlib/v/tests/enums/enum_named_like_module_enum/main_test.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..ca325bdeb169f5832c24c148b595ee06de0bbbd6
+--- /dev/null
++++ b/vlib/v/tests/enums/enum_named_like_module_enum/main_test.v
+@@ -0,0 +1,96 @@
++import lib
++import other
++import value
++
++// These enums have the names of enums of the modules, but other values.
++enum Color {
++	red
++	green
++	blue
++}
++
++enum Mode {
++	x
++	on
++	y
++}
++
++enum Level {
++	high
++	low
++}
++
++fn (m Mode) label() string {
++	return 'main ${m}'
++}
++
++fn (c Color) conv() other.Color {
++	return match c {
++		.red { other.Color.red }
++		.green { other.Color.green }
++		.blue { other.Color.blue }
++	}
++}
++
++struct Hold {
++	c other.Color
++}
++
++fn returned() other.Color {
++	return Color.red.conv()
++}
++
++fn test_receiver_with_the_type_name_of_the_result() {
++	mut c := other.Color.blue
++	c = Color.red.conv()
++	assert c == .red
++	assert other.name(Color.red.conv()) == 'red'
++	hold := Hold{
++		c: Color.red.conv()
++	}
++	assert hold.c == .red
++	assert returned() == .red
++	assert [other.Color.blue, Color.red.conv()] == [other.Color.blue, other.Color.red]
++	assert int(Color.red) == 0
++}
++
++fn test_field_defaults_of_a_module() {
++	box := lib.Box{}
++	assert box.mode == .on
++	assert box.number == 4
++	assert box.level == value.Level.high
++	assert box.height == 9
++	assert box.conv == value.Level.high
++}
++
++fn test_field_defaults_of_the_elements_of_an_array() {
++	boxes := []lib.Box{len: 2}
++	assert boxes[1].mode == .on
++	assert boxes[1].number == 4
++	assert boxes[1].level == value.Level.high
++	assert boxes[1].height == 9
++	assert boxes[1].conv == value.Level.high
++}
++
++fn test_field_defaults_of_a_generic_struct_of_a_module() {
++	generic := lib.Generic[int]{}
++	assert generic.mode == .on
++	assert generic.number == 4
++	assert int(Mode.on) == 1
++}
++
++fn test_enums_of_main_in_generic_functions_of_a_module() {
++	assert lib.is_high(Level.high)
++	assert !lib.is_high(Level.low)
++	assert lib.label_of(Mode.on) == 'main on'
++	assert lib.Mode.label != .on
++}
++
++fn test_functions_and_constants_of_a_module() {
++	assert lib.number == 4
++	assert lib.mode_number() == 4
++	assert lib.level_number() == 9
++	assert lib.imported_mode_number() == 7
++	assert lib.imported_mode() == value.Mode.on
++	assert int(Level.low) == 1
++}
+diff --git a/vlib/v/tests/enums/enum_named_like_module_enum/other/other.v b/vlib/v/tests/enums/enum_named_like_module_enum/other/other.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..befd6273230938a3ae4e02e5685e6fb97335b001
+--- /dev/null
++++ b/vlib/v/tests/enums/enum_named_like_module_enum/other/other.v
+@@ -0,0 +1,12 @@
++module other
++
++pub enum Color {
++	blue
++	green
++	red
++}
++
++// name returns the name of `c`.
++pub fn name(c Color) string {
++	return c.str()
++}
+diff --git a/vlib/v/tests/enums/enum_named_like_module_enum/v.mod b/vlib/v/tests/enums/enum_named_like_module_enum/v.mod
+new file mode 100644
+index 0000000000000000000000000000000000000000..91907d77308d74e1cb35c66684242e8c51528d4c
+--- /dev/null
++++ b/vlib/v/tests/enums/enum_named_like_module_enum/v.mod
+@@ -0,0 +1 @@
++Module { name: 'enum_named_like_module_enum' }
+diff --git a/vlib/v/tests/enums/enum_named_like_module_enum/value/value.v b/vlib/v/tests/enums/enum_named_like_module_enum/value/value.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..5b7e52d5b074303fdd5a95c2d6239d2acf82e57a
+--- /dev/null
++++ b/vlib/v/tests/enums/enum_named_like_module_enum/value/value.v
+@@ -0,0 +1,11 @@
++module value
++
++@[non_exhaustive]
++pub enum Level {
++	low
++	high = 9
++}
++
++pub enum Mode {
++	on = 7
++}
+diff --git a/vlib/v/tests/enums/enumlimits/enumlimits.v b/vlib/v/tests/enums/enumlimits/enumlimits.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..c0014b5a4a8150b0e983a4b6f19b75e59b2cf674
+--- /dev/null
++++ b/vlib/v/tests/enums/enumlimits/enumlimits.v
+@@ -0,0 +1,21 @@
++module enumlimits
++
++const base = 10
++
++pub const size = 4
++pub const derived = base + size
++pub const bit = u8(3)
++pub const high_bit = u64(1) << 63
++pub const all_bits = u64(0xffffffffffffffff)
++pub const half = all_bits >> 1
++pub const low_byte = ~u8(0)
++pub const from_member = int(Source.second)
++
++pub enum Source {
++	first = 7
++	second
++}
++
++pub enum Derived {
++	a = derived
++}
+diff --git a/vlib/v/tests/enums/enumlimits/other/other.v b/vlib/v/tests/enums/enumlimits/other/other.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..379d83a4ca72af3a3cf860cbb53e7f0a28ab79df
+--- /dev/null
++++ b/vlib/v/tests/enums/enumlimits/other/other.v
+@@ -0,0 +1,3 @@
++module other
++
++pub const size = 40
+diff --git a/vlib/v/tests/enums/enumlimitsuser/enumlimitsuser.v b/vlib/v/tests/enums/enumlimitsuser/enumlimitsuser.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..b02dce35ace23d74e8c95570cd28527f7e6a522d
+--- /dev/null
++++ b/vlib/v/tests/enums/enumlimitsuser/enumlimitsuser.v
+@@ -0,0 +1,9 @@
++module enumlimitsuser
++
++// The test that uses this module knows another module as `enumlimits`.
++import v.tests.enums.enumlimits.other as enumlimits
++
++pub enum Level {
++	a = enumlimits.size
++	b
++}
+diff --git a/vlib/v/tests/generics/generic_call_as_receiver_in_string_context_test.v b/vlib/v/tests/generics/generic_call_as_receiver_in_string_context_test.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..c93f9ab758763bace046784dc9ca611aa35dbcea
+--- /dev/null
++++ b/vlib/v/tests/generics/generic_call_as_receiver_in_string_context_test.v
+@@ -0,0 +1,144 @@
++struct Point {
++	x int
++}
++
++fn (p Point) label() string {
++	return 'x=${p.x}'
++}
++
++fn same[T](x T) T {
++	return x
++}
++
++fn first[T](list []T) T {
++	return list[0]
++}
++
++fn text(s string) string {
++	return s
++}
++
++fn show[T](x T) string {
++	return text(same(x).str())
++}
++
++fn show_explicit[T](x T) string {
++	return text(same[T](x).str())
++}
++
++fn show_interpolated[T](x T) string {
++	return text('${same(x)}')
++}
++
++fn show_nested[T](x T) string {
++	return text(same(first([x])).str())
++}
++
++fn show_label[T](x T) string {
++	return text(same(x).label())
++}
++
++enum Color {
++	red
++	green
++}
++
++interface Named {
++	label() string
++}
++
++fn show_enum[T](x T) string {
++	color := Color.green
++	return text(same(color).str())
++}
++
++fn show_map[T](x T) string {
++	pairs := {
++		'k': 'v'
++	}
++	return text(same(pairs).str())
++}
++
++fn show_interface[T](x T) string {
++	named := Named(Point{4})
++	return text(same(named).label())
++}
++
++fn show_index[T](x T) string {
++	words := ['a', 'b']
++	return text(same(words)[1])
++}
++
++fn show_array_method[T](x T) string {
++	words := ['a', 'b']
++	return text(same(words).first())
++}
++
++fn show_sum[T](x T) string {
++	n := 1
++	return text('.' + same(n).str() + '.')
++}
++
++fn show_format[T](x T) string {
++	number := 1.5
++	return text('${same(number):.2f}')
++}
++
++fn test_the_operand_of_an_outer_string_expression_does_not_get_its_type() {
++	assert same('s') == 's'
++	assert show_enum(1.5) == 'green'
++	assert show_map(1.5) == "{'k': 'v'}"
++	assert show_interface(1.5) == 'x=4'
++	assert show_index(1.5) == 'b'
++	assert show_array_method(1.5) == 'a'
++	assert show_sum(1.5) == '.1.'
++	assert show_format(1.5) == '1.50'
++}
++
++fn test_the_receiver_does_not_get_the_type_that_the_result_has() {
++	// The `string` instances have to exist: they were called for every `T`.
++	assert show('s') == 's'
++	assert show(1.5) == '1.5'
++	assert show(7) == '7'
++	assert show(true) == 'true'
++	assert show_explicit('s') == 's'
++	assert show_explicit(1.5) == '1.5'
++	assert show_interpolated('s') == 's'
++	assert show_interpolated(1.5) == '1.5'
++	assert show_nested('s') == 's'
++	assert show_nested(1.5) == '1.5'
++	assert show_label(Point{3}) == 'x=3'
++}
++
++struct Vec[T] {
++	x T
++	y T
++}
++
++fn vec[T](x T, y T) Vec[T] {
++	return Vec[T]{x, y}
++}
++
++fn returned[T]() Vec[T] {
++	return vec(1.0, 1.0)
++}
++
++fn assigned_in_parentheses[T]() T {
++	mut v := Vec[T]{}
++	v = (vec(1.0, 1.0))
++	return v.x
++}
++
++fn returned_from_unsafe[T]() Vec[T] {
++	return unsafe { vec(1.0, 1.0) }
++}
++
++fn test_literal_arguments_follow_the_type_of_the_result() {
++	// Both instances of `vec` exist, so the literals alone would choose the one for `f64`.
++	assert vec(f64(3), f64(3)).x == 3
++	assert vec(f32(2), f32(2)).x == 2
++	assert returned[f32]().x == 1
++	assert returned[f64]().x == 1
++	assert assigned_in_parentheses[f32]() == 1
++	assert returned_from_unsafe[f32]().x == 1
++}
+diff --git a/vlib/v/tests/generics/selective_generic_arguments/holders/holders.v b/vlib/v/tests/generics/selective_generic_arguments/holders/holders.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..b83f090dd667aa2109848f2a135bdaa2f4f3890f
+--- /dev/null
++++ b/vlib/v/tests/generics/selective_generic_arguments/holders/holders.v
+@@ -0,0 +1,33 @@
++module holders
++
++import payloads { Payload }
++
++// Item is a type argument in `Pair`.
++pub struct Item {
++pub:
++	id int
++}
++
++// Pair has two type parameters.
++pub struct Pair[A, B] {
++pub:
++	a A
++	b B
++}
++
++pub struct Holder[T] {
++pub:
++	one    Payload[T]
++	many   []Payload[T]
++	opt    ?Payload[T]
++	nested Payload[Payload[T]]
++	pair   Pair[T, Item]
++}
++
++// new_holder returns a holder of the payload `one`.
++pub fn new_holder[T](one Payload[T]) Holder[T] {
++	return Holder[T]{
++		one:  one
++		many: [one]
++	}
++}
+diff --git a/vlib/v/tests/generics/selective_generic_arguments/labels/labels.v b/vlib/v/tests/generics/selective_generic_arguments/labels/labels.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..9515afd37eb78cdde2c45fd1c81f44a0e3beafae
+--- /dev/null
++++ b/vlib/v/tests/generics/selective_generic_arguments/labels/labels.v
+@@ -0,0 +1,7 @@
++module labels
++
++// Payload has the name of the struct that `holders` imports from `payloads`.
++pub struct Payload[T] {
++pub:
++	label T
++}
+diff --git a/vlib/v/tests/generics/selective_generic_arguments/selected_field_type_homonym_test.v b/vlib/v/tests/generics/selective_generic_arguments/selected_field_type_homonym_test.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..9221052e738e806db04163bdbcd1dae71612acc3
+--- /dev/null
++++ b/vlib/v/tests/generics/selective_generic_arguments/selected_field_type_homonym_test.v
+@@ -0,0 +1,20 @@
++import holders
++import labels
++import payloads
++
++// `labels` has a generic struct `Payload`, too. `holders` does not import it.
++fn test_field_with_the_name_of_a_generic_struct_of_another_module() {
++	holder := holders.Holder[int]{
++		one: payloads.Payload[int]{
++			value: 1
++		}
++		opt: payloads.Payload[int]{
++			value: 2
++		}
++	}
++	assert holder.one.value == 1
++	opt := holder.opt or { payloads.Payload[int]{} }
++	assert opt.value == 2
++	assert labels.Payload[int]{ label: 3 }.label == 3
++	assert holders.new_holder(payloads.Payload[string]{ value: 'a' }).one.value == 'a'
++}
+diff --git a/vlib/v/tests/generics/selective_generic_arguments/selected_field_type_test.v b/vlib/v/tests/generics/selective_generic_arguments/selected_field_type_test.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..f8ea151ffddd377e03f990767542b2932877cecb
+--- /dev/null
++++ b/vlib/v/tests/generics/selective_generic_arguments/selected_field_type_test.v
+@@ -0,0 +1,39 @@
++import holders
++import payloads
++
++fn test_field_with_a_selectively_imported_generic_struct() {
++	holder := holders.Holder[int]{
++		one:    payloads.Payload[int]{
++			value: 1
++		}
++		many:   [payloads.Payload[int]{ value: 2 }]
++		opt:    payloads.Payload[int]{
++			value: 3
++		}
++		nested: payloads.Payload[payloads.Payload[int]]{
++			value: payloads.Payload[int]{
++				value: 4
++			}
++		}
++		pair:   holders.Pair[int, holders.Item]{
++			a: 5
++			b: holders.Item{
++				id: 6
++			}
++		}
++	}
++	assert holder.one.value == 1
++	assert holder.many[0].value == 2
++	opt := holder.opt or { payloads.Payload[int]{} }
++	assert opt.value == 3
++	assert holder.nested.value.value == 4
++	assert holder.pair.a == 5
++	assert holder.pair.b.id == 6
++}
++
++fn test_parameter_with_a_selectively_imported_generic_struct() {
++	holder := holders.new_holder(payloads.Payload[string]{ value: 'a' })
++	assert holder.one.value == 'a'
++	assert holder.many.len == 1
++	assert holders.Holder[int]{}.one.value == 0
++}
+diff --git a/vlib/v/tests/structs/struct_literal_field_type_test.v b/vlib/v/tests/structs/struct_literal_field_type_test.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..c15d48a71f5415fe6cfc77823f41aa9b7fb862bf
+--- /dev/null
++++ b/vlib/v/tests/structs/struct_literal_field_type_test.v
+@@ -0,0 +1,42 @@
++// The compiler reads the type of a field from the struct of the literal. A field with the name of
++// a `string` field of another struct can have another type.
++struct Own {
++	name          int    = 5
++	generic_types int    = 2
++	text          string = 'own'
++}
++
++struct Box[T] {
++	name T
++}
++
++struct Outer {
++	inner Own
++}
++
++fn number(n int) string {
++	return n.str()
++}
++
++fn test_operator_with_a_field_of_a_literal() {
++	assert number(Own{}.name + 1) == '6'
++	assert '${Own{}.name + 1}' == '6'
++	sum := Own{ name: 7 }.name + 1
++	assert sum == 8
++	assert Own{}.generic_types + 1 == 3
++	assert (Own{}).name * 2 == 10
++	assert Outer{}.inner.name + 1 == 6
++}
++
++fn test_operator_with_a_field_of_a_generic_literal() {
++	assert Box[int]{ name: 3 }.name + 1 == 4
++	assert Box[string]{ name: 'a' }.name + 'b' == 'ab'
++}
++
++fn test_operator_with_a_field_of_an_updated_literal() {
++	own := Own{
++		text: 'changed'
++	}
++	assert Own{ ...own, name: 8 }.name + 1 == 9
++	assert Own{ ...own, name: 8 }.text + '!' == 'changed!'
++}
+diff --git a/vlib/v/transform/array.v b/vlib/v/transform/array.v
+index 09fb0c49b5794e9bcf5113d14a4508130a3b5ad1..8f18f719b9e4d3e40022cfc1748f8d96a347cf1f 100644
+--- a/vlib/v/transform/array.v
++++ b/vlib/v/transform/array.v
+@@ -1192,7 +1192,7 @@ fn (mut t Transformer) fixed_array_len_value(fixed_type_id u32) ?int {
+ 	syntax := source_type_syntax(length_id)
+ 	if syntax.decimal() { return syntax.decimal_value() }
+ 	if !isnil(t.tc) {
+-		return t.tc.const_int_value_in_module(source_type_name(length_id), t.cur_module, []string{}) or { none }
++		return t.const_length_value(length_id) or { none }
+ 	}
+ 	return none
+ }
+diff --git a/vlib/v/transform/enum_selector_filter_test.v b/vlib/v/transform/enum_selector_filter_test.v
+index f120f3b71c5e693634d51879154a014cc72aa309..5b847386915f113acc86b58be20db8963a4c48b8 100644
+--- a/vlib/v/transform/enum_selector_filter_test.v
++++ b/vlib/v/transform/enum_selector_filter_test.v
+@@ -49,7 +49,8 @@ fn test_enum_selector_filter_keeps_alias_module_generated_and_regular_value_reso
+ 	nodes << enum_filter_selector(mut a, module_id, 'generated')
+ 	mut before := []u32{}
+ 	for node in nodes { before << t.resolve_selector_type_uncached(node) }
+-	assert before[0] == flat.source_type_id('Kind')
++	// The enum that the module `model` declares, and not one of `main` with this name.
++	assert before[0] == flat.source_type_id('model.Kind')
+ 	assert before[7] == flat.source_type_id('model.Kind')
+ 	assert before[before.len - 2] == flat.source_type_id('model.Kind')
+ 	assert before.last() == flat.source_type_id('model.generated')
+diff --git a/vlib/v/transform/expr.v b/vlib/v/transform/expr.v
+index b9f412a8457b4dca912e5fd3793c5d3eac4fb07b..20937d396a6bd5c4afe660d65c53a25a5eb275a8 100644
+--- a/vlib/v/transform/expr.v
++++ b/vlib/v/transform/expr.v
+@@ -4728,9 +4728,7 @@ fn (t &Transformer) is_postfix_fixed_array_type(type_id u32) bool {
+ 	// which distinguishes it from a generic instance (`vec.Vec4[f32]`, whose bracket is a type).
+ 	if length_syntax.contains_comma() || isnil(t.tc) { return false }
+ 	len_text := source_type_name(length_id)
+-	if t.tc.const_int_value_in_module(len_text, t.cur_module, []string{}) != none {
+-		return true
+-	}
++	if t.const_length_value(length_id) != none { return true }
+ 	return t.const_type_key(len_text) != none
+ }
+ 
+@@ -4816,13 +4814,18 @@ fn (t &Transformer) resolved_fixed_array_canonical_type(type_id u32) u32 {
+ 		flat.SourceTypeComposition.fixed_array_suffix
+ 	}
+ 	if !source_type_syntax(length_id).decimal() && !isnil(t.tc) {
+-		if v := t.tc.const_int_value_in_module(source_type_name(length_id), t.cur_module, []string{}) {
++		if v := t.const_length_value(length_id) {
+ 			return flat.source_type_fixed_array(v, '', resolved_elem_id, !prefix)
+ 		}
+ 	}
+ 	return flat.source_type_composition_two(kind, length_id, resolved_elem_id)
+ }
+ 
++// const_length_value evaluates a fixed array length written in the file being transformed.
++fn (t &Transformer) const_length_value(length_id u32) ?int {
++	return t.tc.const_length_value(length_id, t.cur_module, t.cur_file)
++}
++
+ // is_decimal_text reports whether is decimal text applies in transform.
+ fn is_decimal_text(s string) bool {
+ 	if s == '' { return false }
+@@ -4843,7 +4846,7 @@ fn (mut t Transformer) make_fixed_array_len_expr(s_id u32) NodeId {
+ 	// the raw expression as an ident would c_name-mangle it into an undeclared
+ 	// identifier such as `segs_+_1`.
+ 	if !isnil(t.tc) {
+-		if v := t.tc.const_int_value_in_module(len_text, t.cur_module, []string{}) {
++		if v := t.const_length_value(length_id) {
+ 			return t.make_int_literal(v)
+ 		}
+ 	}
+diff --git a/vlib/v/transform/fn.v b/vlib/v/transform/fn.v
+index 7c728e6cccb5b4268a9e8d88ec749cfc7de8adde..321e79be7e16b68ec48c9ca1ae59d7132fc4152a 100644
+--- a/vlib/v/transform/fn.v
++++ b/vlib/v/transform/fn.v
+@@ -3738,7 +3738,14 @@ fn (t &Transformer) decl_param_type_in_scope(typ_id u32, module_name string, fil
+ 		return map_of(key, value)
+ 	}
+ 	if shape.has(.leading_bracket) && syntax.bracket_closed() {
+-		return flat.source_type_composition_two(.concat, syntax.bracket_prefix(), t.decl_param_type_in_scope(syntax.raw_base(), module_name, file_name))
++		elem := t.decl_param_type_in_scope(syntax.raw_base(), module_name, file_name)
++		if file_name != '' && !isnil(t.tc) {
++			length := t.tc.module_length_text_in_file(syntax.bracket_inner(), file_name)
++			if length != syntax.bracket_inner() {
++				return flat.source_type_composition_two(.fixed_array, length, elem)
++			}
++		}
++		return flat.source_type_composition_two(.concat, syntax.bracket_prefix(), elem)
+ 	}
+ 	if shape.has(.function_compact) || shape.has(.function_spaced) {
+ 		if scoped := t.decl_fn_type_in_scope(clean_id, module_name, file_name) { return scoped }
+@@ -8530,9 +8537,7 @@ fn (t &Transformer) fixed_array_c_name_len_value(len_type u32) ?int {
+ 	if syntax.decimal() { return syntax.decimal_value() }
+ 	if isnil(t.tc) { return none }
+ 	len_text := source_type_name(len_type)
+-	if value := t.tc.const_int_value_in_module(len_text, t.cur_module, []string{}) {
+-		return value
+-	}
++	if value := t.const_length_value(len_type) { return value }
+ 	return t.tc.const_int_value(len_text, []string{})
+ }
+ 
+@@ -13357,7 +13362,8 @@ fn (mut t Transformer) try_lower_builtin_call(_id NodeId, node Node) ?NodeId {
+ fn (mut t Transformer) lower_specialized_enum_from_call(node Node, enum_type_id u32) NodeId {
+ 	enum_type := source_type_name(enum_type_id)
+ 	arg := t.transform_expr(t.child(node, 1))
+-	callee := t.make_named_selector(enum_type, 'from', 0)
++	// The module of the generic function can know another enum by this name.
++	callee := t.make_selector(t.make_ident_typed(enum_type, enum_type_id), 'from', 0)
+ 	return t.make_call_expr_typed(callee, [arg], result_of(enum_type_id))
+ }
+ 
+diff --git a/vlib/v/transform/for.v b/vlib/v/transform/for.v
+index 34e6d804982408691b5ef7241aced00397043aaa..824a6f2e416e6b4d7699eab5debe578ad3adde9d 100644
+--- a/vlib/v/transform/for.v
++++ b/vlib/v/transform/for.v
+@@ -1887,7 +1887,7 @@ fn (mut t Transformer) make_for_in_fixed_array_len_expr(source_id u32) NodeId {
+ 	if length_syntax.decimal() { return t.make_int_literal(length_syntax.decimal_value()) }
+ 	len_text := source_type_name(length_id)
+ 	if !isnil(t.tc) {
+-		if v := t.tc.const_int_value(len_text, []string{}) {
++		if v := t.const_length_value(length_id) {
+ 			return t.make_int_literal(v)
+ 		}
+ 	}
+diff --git a/vlib/v/transform/map.v b/vlib/v/transform/map.v
+index b9a859c4259f45f73438a8f333632227ad504808..57974b24743fc80edaad9542e32054842a87819b 100644
+--- a/vlib/v/transform/map.v
++++ b/vlib/v/transform/map.v
+@@ -2181,7 +2181,7 @@ fn (t &Transformer) fixed_array_map_value_type_text(value_type_id u32) u32 {
+ 		if syntax.postfix_dims().len > 0 {
+ 			length_id := syntax.postfix_dims()[0]
+ 			if source_type_syntax(length_id).decimal() || (!isnil(t.tc)
+-				&& t.tc.const_int_value_in_module(source_type_name(length_id), t.cur_module, []string{}) != none) {
++				&& t.const_length_value(length_id) != none) {
+ 				return flat.source_type_composition_two(.fixed_array, length_id, syntax.postfix_base())
+ 			}
+ 		}
+@@ -2224,7 +2224,8 @@ fn (t &Transformer) resolve_type_text_import_aliases(typ_id u32) u32 {
+ 		return typ_id
+ 	}
+ 	if shape.has(.leading_bracket) && syntax.first_bracket_closed() {
+-		return flat.source_type_composition_two(.concat, syntax.first_bracket_prefix(),
++		return flat.source_type_composition_two(.fixed_array,
++			t.tc.module_length_text_in_file(syntax.first_bracket_length(), t.cur_file),
+ 			t.resolve_type_text_import_aliases(syntax.first_bracket_base()))
+ 	}
+ 	return t.tc.resolve_imported_type_text_in_file(typ_id, t.cur_file)
+diff --git a/vlib/v/transform/sum.v b/vlib/v/transform/sum.v
+index 5858d4659001e233866e737881bfab5340e9ac68..dbdbfe2ce65a14b542a9f76d50028ca391e7de01 100644
+--- a/vlib/v/transform/sum.v
++++ b/vlib/v/transform/sum.v
+@@ -1848,7 +1848,7 @@ fn (mut t Transformer) fixed_array_sum_literal_expr(expr_id NodeId, expr Node, r
+ 		fixed_len := if length_syntax.decimal() {
+ 			length_syntax.decimal_value()
+ 		} else if !isnil(t.tc) {
+-			t.tc.const_int_value_in_module(source_type_name(length_id), t.cur_module, []string{}) or { continue }
++			t.const_length_value(length_id) or { continue }
+ 		} else {
+ 			continue
+ 		}
+diff --git a/vlib/v/transform/transform.v b/vlib/v/transform/transform.v
+index f2536fff8d4d71e8fe44d39617ccbd64452ee718..08c03652c7fc9ee02f428ee1d56c03ac950b7a78 100644
+--- a/vlib/v/transform/transform.v
++++ b/vlib/v/transform/transform.v
+@@ -3209,7 +3209,15 @@ fn (t &Transformer) enum_method_name_shadows_field(name string) bool {
+ 	if !name.contains('.') { return false }
+ 	receiver := name.all_before_last('.')
+ 	field := name.all_after_last('.')
+-	enum_name := t.enum_type_name_from_selector_name(receiver) or { return false }
++	if !t.enum_selector_base_may_match(receiver) { return false }
++	// The name of a function is resolved already. So a receiver without a module is an enum of
++	// `main`, also if the current module knows another enum by this name.
++	receiver_id := source_type_id(receiver)
++	enum_name := if receiver_id in t.enum_types {
++		receiver_id
++	} else {
++		t.enum_type_name_from_selector_name(receiver) or { return false }
++	}
+ 	fields := t.enum_types[enum_name] or { return false }
+ 	return field in fields
+ }
+@@ -4880,11 +4888,20 @@ fn (mut t Transformer) collect_types() {
+ 					} else {
+ 						flat.empty_node
+ 					}
+-					raw_field_typ := (if f.typ != 0 {
++					mut raw_field_typ := (if f.typ != 0 {
+ 						f.typ
+ 					} else {
+ 						f.source_value_id()
+ 					})
++					if !isnil(t.tc) && has_shape(raw_field_typ, .leading_bracket)
++						&& has_shape(raw_field_typ, .dotted) {
++						// Users of a generic struct read this text with their own imports.
++						syntax := source_type_syntax(raw_field_typ)
++						if syntax.first_bracket_closed() {
++							length := t.tc.module_length_text_in_file(syntax.first_bracket_length(), cur_file)
++							raw_field_typ = flat.source_type_composition_two(.fixed_array, length, syntax.first_bracket_base())
++						}
++					}
+ 					field_typ := t.normalize_field_type(raw_field_typ, owner_type)
+ 
+ 					fields << FieldInfo{
+diff --git a/vlib/v/transform/type_propagation.v b/vlib/v/transform/type_propagation.v
+index 1257f27760d4393d62f33378229f0936c2e1c705..0f1c02127494e39ff6216415179df054e18f36ac 100644
+--- a/vlib/v/transform/type_propagation.v
++++ b/vlib/v/transform/type_propagation.v
+@@ -593,7 +593,12 @@ fn (t &Transformer) resolve_selector_type_uncached(node Node) u32 {
+ 			}
+ 		}
+ 	}
+-	base_type := t.resolve_expr_type(base_id)
++	mut base_type := t.resolve_expr_type(base_id)
++	if base_type == 0 && base_node.kind == .struct_init {
++		// `Own{}.name`: without the type of the literal, the name of the field alone decides
++		// below, and each field `name` is a `string`.
++		base_type = t.node_type(base_id)
++	}
+ 	if base_type == 0 {
+ 		if base_node.kind == .ident && t.is_import_alias_ident(base_id) {
+ 			// A module-qualified name is a namespace member, not a field of an
+@@ -768,6 +773,12 @@ fn (t &Transformer) enum_type_name_from_selector_name(name string) ?u32 {
+ }
+ 
+ fn (t &Transformer) enum_type_name_from_selector_id(name_id u32) ?u32 {
++	if !is_dotted_type(name_id) && qualifies_names(t.cur_module) {
++		// The bare name is also the one of an enum of `main`, and the short name of an enum of
++		// another module. The enum that this module knows by it comes first.
++		known_id := t.normalize_type_in_module(name_id, t.cur_module)
++		if known_id != name_id && known_id in t.enum_types { return known_id }
++	}
+ 	if name_id in t.enum_types { return name_id }
+ 	resolved_id := t.normalize_type_in_module(name_id, t.cur_module)
+ 	if resolved_id in t.enum_types { return resolved_id }
+diff --git a/vlib/v/types/checker.v b/vlib/v/types/checker.v
+index c2f90368a2aa491c8c6a672b4494d0acbeabe767..f4be15932b4a9d3e4a64650e9c8d53a72d371d05 100644
+--- a/vlib/v/types/checker.v
++++ b/vlib/v/types/checker.v
+@@ -7817,7 +7817,12 @@ fn (tc &TypeChecker) qualify_type_text_impl(typ_id u32, resolution bool, generic
+ 		return flat.source_type_composition_two(.map, key, value)
+ 	}
+ 	if shape.has(.leading_bracket) && syntax.bracket_closed() {
+-		return flat.source_type_composition_two(.concat, syntax.bracket_prefix(), tc.qualify_type_text_impl(syntax.bracket_suffix(), resolution, generic_params))
++		elem := tc.qualify_type_text_impl(syntax.bracket_suffix(), resolution, generic_params)
++		length := tc.module_length_text_in_file(syntax.bracket_inner(), tc.cur_file)
++		if length != syntax.bracket_inner() {
++			return flat.source_type_composition_two(.fixed_array, length, elem)
++		}
++		return flat.source_type_composition_two(.concat, syntax.bracket_prefix(), elem)
+ 	}
+ 	if syntax.tuple_like() && syntax.tuple_contains_comma() {
+ 		mut parts := []u32{cap: syntax.checker_raw_tuple_components().len}
+diff --git a/vlib/v/types/checker_comptime.v b/vlib/v/types/checker_comptime.v
+index f8c084071bb3a230ee16ffdb986935de48bfb5ff..f4ed23116e71c2c0a6f54bcb4c4f0e435a4435f1 100644
+--- a/vlib/v/types/checker_comptime.v
++++ b/vlib/v/types/checker_comptime.v
+@@ -1242,7 +1242,7 @@ fn (tc &TypeChecker) comptime_static_enum_field_value(id flat.NodeId, enum_modul
+ 			}
+ 		}
+ 		.ident {
+-			if value := tc.const_int_value_in_module(node.value, enum_module, []string{}) {
++			if value := tc.comptime_enum_const_value(node.value, enum_module, mut resolving) {
+ 				return value
+ 			}
+ 			return tc.comptime_static_enum_field_ref_value(node.value, enum_module, enum_name, mut field_values, field_exprs, mut resolving) or { return none }
+@@ -1271,12 +1271,18 @@ fn (tc &TypeChecker) comptime_static_enum_field_value(id flat.NodeId, enum_modul
+ 		}
+ 		.prefix {
+ 			value := tc.comptime_static_enum_field_value(tc.first_child_id(&node)?, enum_module, enum_name, mut field_values, field_exprs, mut resolving) or { return none }
+-			return match node.op {
++			result := match node.op {
+ 				.minus { -value }
+ 				.plus { value }
+ 				.bit_not { ~value }
+-				else { none }
++				else { return none }
+ 			}
++			// A narrow result wraps in the type of its operand, like the run-time operation.
++			typ := unalias_type(tc.comptime_enum_local_expr_type(id, map[string]Type{})).source_type_id()
++			if comptime_enum_arith_wraps_in_type(typ) {
++				return comptime_enum_integer_cast(result, typ)
++			}
++			return result
+ 		}
+ 		.infix {
+ 			if node.children_count < 2 {
+@@ -1306,6 +1312,9 @@ fn (tc &TypeChecker) comptime_static_enum_field_value(id flat.NodeId, enum_modul
+ 			if field := tc.comptime_static_enum_selector_ref_field(id, enum_module, enum_name) {
+ 				return tc.comptime_static_enum_field_ref_value(field, enum_module, enum_name, mut field_values, field_exprs, mut resolving)
+ 			}
++			if value := tc.comptime_enum_module_const_value(&node, enum_module, mut resolving) {
++				return value
++			}
+ 			prefix := tc.comptime_static_enum_selector_base_text(tc.a.child(&node, 0))
+ 			file := if source := tc.a.source_files[node.pos.id] { source.name } else { tc.cur_file }
+ 			qualified := if !prefix.contains('.') {
+@@ -1342,6 +1351,76 @@ fn (tc &TypeChecker) comptime_static_enum_field_value(id flat.NodeId, enum_modul
+ 	return none
+ }
+ 
++// comptime_enum_module_const_value folds `mod.name`, a constant that an enum value or an enum
++// helper reads through a module. The imports of the file that contains it decide what `mod` is.
++pub fn (tc &TypeChecker) comptime_enum_module_const_value(selector &flat.Node, enum_module string, mut resolving map[string]bool) ?i64 {
++	base := tc.child_of_kind(selector, 0, .ident)?
++	file := if source := tc.a.source_files[selector.pos.id] { source.name } else { tc.cur_file }
++	module_name := tc.file_imports[file_import_key(file, base.value)] or {
++		own_name := if is_main_module_name(enum_module) {
++			'main'
++		} else {
++			enum_module.all_after_last('.')
++		}
++		if base.value != own_name {
++			return none
++		}
++		return tc.comptime_enum_const_value(selector.value, enum_module, mut resolving)
++	}
++	return tc.comptime_enum_const_value('${module_name}.${selector.value}', enum_module, mut resolving)
++}
++
++// comptime_enum_const_value folds a constant that an enum value reads. `name` is its name in
++// `module_name`, or its key: the transformer writes `m.size` in place of the name `size`, and
++// an import alias `m` of another module does not change that key. The initializer is evaluated
++// with its integer types, so the value of a u64 constant is not read as signed. `resolving`
++// ends a cycle of constants and enum values.
++pub fn (tc &TypeChecker) comptime_enum_const_value(name string, module_name string, mut resolving map[string]bool) ?i64 {
++	mut key := name
++	if name.contains('.') {
++		key = tc.main_const_key(name) or { name }
++	} else {
++		// Most plain names in an enum value are names of its fields.
++		if tc.const_expr_short_names_count == tc.const_exprs.len
++			&& const_eval_plain_identifier(name) && name !in tc.const_expr_short_names {
++			return none
++		}
++		key, _ = tc.const_decl_key_in_module(name, module_name, []string{}) or { return none }
++	}
++	expr_id := tc.const_exprs[key] or { return none }
++	const_type := tc.const_types[key] or { return none }
++	const_module := tc.const_modules[key] or { module_name }
++	file := tc.const_files[key] or { tc.cur_file }
++	view := if tc.cur_file == file && tc.cur_module == const_module {
++		tc
++	} else {
++		tc.fork_type_parse_view(file, const_module)
++	}
++	// The keys of enum fields in `resolving` have no space.
++	resolving_key := 'const ${key}'
++	if resolving[resolving_key] {
++		return none
++	}
++	resolving[resolving_key] = true
++	value := view.comptime_static_enum_local_expr_value(expr_id, map[string]i64{}, map[string]Type{}, const_module, true, mut resolving) or {
++		resolving.delete(resolving_key)
++		return none
++	}
++	resolving.delete(resolving_key)
++	return comptime_enum_const_value_in_type(value, const_type)
++}
++
++// comptime_enum_const_value_in_type converts a part of a constant to its type. It gives none for
++// a type whose values are not integers of at most 64 bits.
++fn comptime_enum_const_value_in_type(value i64, typ &Type) ?i64 {
++	clean := unalias_type(typ)
++	if clean is Unknown || clean is Enum {
++		return value
++	}
++	_ := const_integer_bit_width(clean) or { return none }
++	return comptime_enum_integer_cast(value, clean.source_type_id())
++}
++
+ // comptime_enum_call_value folds an enum helper using its checked declaration context.
+ // Arguments retain the enum initializer's source context.
+ pub fn (tc &TypeChecker) comptime_enum_call_value(id flat.NodeId, enum_module string, enum_name u32, mut field_values map[string]i64, field_exprs map[string]flat.NodeId, mut resolving map[string]bool) ?i64 {
+@@ -1424,13 +1503,13 @@ fn (tc &TypeChecker) comptime_static_enum_call_value(id flat.NodeId, enum_module
+ 	for i in 0 .. fn_node.children_count {
+ 		stmt := tc.a.child_node(fn_node, i)
+ 		if stmt.kind in [.decl_assign, .assign] {
+-			if !helper.comptime_static_enum_update_locals(stmt, mut locals, mut local_types, decl.mod) {
++			if !helper.comptime_static_enum_update_locals(stmt, mut locals, mut local_types, decl.mod, mut resolving) {
+ 				return none
+ 			}
+ 			continue
+ 		}
+ 		if stmt.kind == .return_stmt && stmt.children_count > 0 {
+-			value := helper.comptime_static_enum_local_expr_value(tc.a.child(stmt, 0), locals, local_types, decl.mod) or { return none }
++			value := helper.comptime_static_enum_local_expr_value(tc.a.child(stmt, 0), locals, local_types, decl.mod, false, mut resolving) or { return none }
+ 			return comptime_enum_integer_cast(value, unalias_type(helper.parse_type(fn_node.typ)).source_type_id())
+ 		}
+ 	}
+@@ -1528,13 +1607,13 @@ fn (tc &TypeChecker) comptime_static_enum_helper_decl(id flat.NodeId, enum_modul
+ 	return decl
+ }
+ 
+-fn (tc &TypeChecker) comptime_static_enum_update_locals(stmt flat.Node, mut locals map[string]i64, mut local_types map[string]Type, enum_module string) bool {
++fn (tc &TypeChecker) comptime_static_enum_update_locals(stmt flat.Node, mut locals map[string]i64, mut local_types map[string]Type, enum_module string, mut resolving map[string]bool) bool {
+ 	if stmt.children_count != 2 || (stmt.kind == .assign && stmt.op != .assign) {
+ 		return false
+ 	}
+ 	lhs := tc.binding_ident(tc.a.child(stmt, 0)) or { return false }
+ 	rhs_id := tc.a.child(stmt, 1)
+-	value := tc.comptime_static_enum_local_expr_value(rhs_id, locals, local_types, enum_module) or { return false }
++	value := tc.comptime_static_enum_local_expr_value(rhs_id, locals, local_types, enum_module, false, mut resolving) or { return false }
+ 	typ := if stmt.kind == .decl_assign {
+ 		tc.comptime_enum_local_expr_type(rhs_id, local_types)
+ 	} else {
+@@ -1545,7 +1624,9 @@ fn (tc &TypeChecker) comptime_static_enum_update_locals(stmt flat.Node, mut loca
+ 	return true
+ }
+ 
+-fn (tc &TypeChecker) comptime_static_enum_local_expr_value(id flat.NodeId, locals map[string]i64, local_types map[string]Type, enum_module string) ?i64 {
++// comptime_static_enum_local_expr_value folds an expression in the body of an enum helper, or,
++// with `in_const`, in the initializer of a constant.
++fn (tc &TypeChecker) comptime_static_enum_local_expr_value(id flat.NodeId, locals map[string]i64, local_types map[string]Type, enum_module string, in_const bool, mut resolving map[string]bool) ?i64 {
+ 	node := tc.checked_node(id)?
+ 	match node.kind {
+ 		.int_literal {
+@@ -1555,18 +1636,26 @@ fn (tc &TypeChecker) comptime_static_enum_local_expr_value(id flat.NodeId, local
+ 			if value := locals[node.value] {
+ 				return value
+ 			}
+-			return i64(tc.const_int_value_in_module(node.value, enum_module, []string{}) or { return none })
++			return tc.comptime_enum_const_value(node.value, enum_module, mut resolving)
++		}
++		.selector {
++			if value := tc.comptime_enum_module_const_value(node, enum_module, mut resolving) {
++				return value
++			}
+ 		}
+ 		.paren, .cast_expr {
+-			value := tc.comptime_static_enum_local_expr_value(tc.first_child_id(node)?, locals, local_types, enum_module) or { return none }
+-			return if node.kind == .cast_expr {
+-				comptime_enum_integer_cast(value, unalias_type(tc.parse_type(node.source_value_id())).source_type_id())
+-			} else {
+-				value
++			value := tc.comptime_static_enum_local_expr_value(tc.first_child_id(node)?, locals, local_types, enum_module, in_const, mut resolving) or { return none }
++			if node.kind == .paren {
++				return value
++			}
++			cast_type := unalias_type(tc.parse_type(node.source_value_id()))
++			if in_const {
++				return comptime_enum_const_value_in_type(value, cast_type)
+ 			}
++			return comptime_enum_integer_cast(value, cast_type.source_type_id())
+ 		}
+ 		.prefix {
+-			value := tc.comptime_static_enum_local_expr_value(tc.first_child_id(node)?, locals, local_types, enum_module) or { return none }
++			value := tc.comptime_static_enum_local_expr_value(tc.first_child_id(node)?, locals, local_types, enum_module, in_const, mut resolving) or { return none }
+ 			result := match node.op {
+ 				.plus { value }
+ 				.minus { -value }
+@@ -1582,8 +1671,8 @@ fn (tc &TypeChecker) comptime_static_enum_local_expr_value(id flat.NodeId, local
+ 			if node.children_count < 2 {
+ 				return none
+ 			}
+-			left := tc.comptime_static_enum_local_expr_value(tc.a.child(node, 0), locals, local_types, enum_module) or { return none }
+-			right := tc.comptime_static_enum_local_expr_value(tc.a.child(node, 1), locals, local_types, enum_module) or { return none }
++			left := tc.comptime_static_enum_local_expr_value(tc.a.child(node, 0), locals, local_types, enum_module, in_const, mut resolving) or { return none }
++			right := tc.comptime_static_enum_local_expr_value(tc.a.child(node, 1), locals, local_types, enum_module, in_const, mut resolving) or { return none }
+ 			result_type := unalias_type(tc.comptime_enum_local_expr_type(id, local_types)).source_type_id()
+ 			typ := if node.op in [.right_shift, .right_shift_unsigned] {
+ 				unalias_type(tc.comptime_enum_local_expr_type(tc.a.child(node, 0), local_types)).source_type_id()
+@@ -1593,10 +1682,17 @@ fn (tc &TypeChecker) comptime_static_enum_local_expr_value(id flat.NodeId, local
+ 			result := comptime_enum_infix(node.op, left, right, typ) or { return none }
+ 			return comptime_enum_integer_cast(result, result_type)
+ 		}
+-		else {
+-			return none
+-		}
++		else {}
++	}
++	if !in_const {
++		return none
++	}
++	// A constant can also be a member of an enum, a character or the size of a type.
++	if node.kind in [.selector, .enum_val] {
++		text := if node.kind == .selector { tc.source_text_for_node(id) } else { node.value }
++		return i64(tc.const_int_enum_selector_value_resolving(text, mut resolving) or { return none })
+ 	}
++	return i64(tc.const_int_expr(id, enum_module, []string{}) or { return none })
+ }
+ 
+ // Division uses the promoted expression type. Right shifts use the left operand type.
+@@ -1654,6 +1750,9 @@ fn (tc &TypeChecker) comptime_enum_local_expr_type(id flat.NodeId, local_types m
+ 	if typ := tc.expr_type(id) {
+ 		return typ
+ 	}
++	if typ := tc.comptime_enum_const_type(node) {
++		return typ
++	}
+ 	if node.kind == .infix && node.children_count >= 2 {
+ 		left_id := tc.a.child(node, 0)
+ 		right_id := tc.a.child(node, 1)
+@@ -1673,6 +1772,28 @@ fn (tc &TypeChecker) comptime_enum_local_expr_type(id flat.NodeId, local_types m
+ 	return builtin_int_type
+ }
+ 
++// comptime_enum_const_type returns the type of an integer constant. Enum values are evaluated
++// before the checker records the types of their expressions.
++fn (tc &TypeChecker) comptime_enum_const_type(node &flat.Node) ?Type {
++	typ := match node.kind {
++		.ident {
++			// The transformer writes `main.size` for `size` in the initializer of a constant.
++			key := tc.main_const_key(node.value) or { node.value }
++			tc.const_type_for_name(key) or { return none }
++		}
++		.selector {
++			tc.const_type_for_selector(*node) or { return none }
++		}
++		else {
++			return none
++		}
++	}
++	if !unalias_type(typ).is_integer() {
++		return none
++	}
++	return typ
++}
++
+ fn (tc &TypeChecker) comptime_static_enum_field_ref_value(field_ref string, enum_module string, enum_name u32, mut field_values map[string]i64, field_exprs map[string]flat.NodeId, mut resolving map[string]bool) ?i64 {
+ 	qualified_name := if flat.source_type_shape(enum_name).has(.dotted) || enum_module in ['',
+ 		'main', 'builtin'] {
+@@ -10520,7 +10641,7 @@ fn (mut tc TypeChecker) check_array_init(id flat.NodeId, node flat.Node) {
+ 	if nested_bound_id := nested_fixed_array_bound_id(node.typ) {
+ 		nested_bound := flat.source_type_name(nested_bound_id)
+ 		if tc.fixed_array_bound_type_diagnostic(nested_bound, nested_bound_id) == none
+-			&& tc.const_int_value(nested_bound, []string{}) == none
++			&& tc.const_length_value(nested_bound_id, tc.cur_module, tc.cur_file) == none
+ 			&& !fixed_array_bound_is_sizeof(nested_bound) {
+ 			tc.record_error_at(.assignment_mismatch, 'fixed array size cannot use non-constant value',
+ 				id, tc.nested_fixed_array_bound_pos(node, nested_bound))
+@@ -10537,7 +10658,7 @@ fn (mut tc TypeChecker) check_array_init(id flat.NodeId, node flat.Node) {
+ 					&& flat.source_type_shape(bound_id).has(.dotted) {
+ 					tc.record_error_at(.assignment_mismatch, 'fixed size cannot be zero or negative (fixed_size: 0)', id, bound_pos)
+ 				}
+-			} else if fixed_size := tc.const_int_value(bound, []string{}) {
++			} else if fixed_size := tc.const_length_value(bound_id, tc.cur_module, tc.cur_file) {
+ 				if fixed_size <= 0 {
+ 					tc.record_error_at(.assignment_mismatch, 'fixed size cannot be zero or negative (fixed_size: ${fixed_size})', id, bound_pos)
+ 				}
+diff --git a/vlib/v/types/checker_tail.v b/vlib/v/types/checker_tail.v
+index fafbec7a3b4e733df8ceae9f0895e8ab8700207e..f4263e8f0cc64ea68ce3bd0c115afd61f2570cd6 100644
+--- a/vlib/v/types/checker_tail.v
++++ b/vlib/v/types/checker_tail.v
+@@ -5341,7 +5341,7 @@ fn (mut tc TypeChecker) check_call(id flat.NodeId, node flat.Node) {
+ 			if callee.value == 'from_string' && receiver.kind == .ident
+ 				&& !tc.ident_resolves_to_value(receiver.value)
+ 				&& !tc.has_active_import(receiver.value) {
+-				if enum_name_source_id := tc.resolve_enum_name(receiver.source_value_id()) {
++				if enum_name_source_id := tc.resolve_written_enum_name(receiver.source_value_id()) {
+ 					enum_name := flat.source_type_name(enum_name_source_id)
+ 
+ 					if _ := tc.private_type_declaration(enum_name_source_id) {
+@@ -10510,7 +10510,7 @@ fn (tc &TypeChecker) enum_conversion_call_info(type_id u32, method string) ?Call
+ 	if method !in ['from', 'from_string'] {
+ 		return none
+ 	}
+-	enum_name_id := tc.resolve_enum_name(type_id) or { return none }
++	enum_name_id := tc.resolve_written_enum_name(type_id) or { return none }
+ 	if method == 'from_string' {
+ 		return CallInfo{
+ 			params:       tarr1(builtin_string_type)
+diff --git a/vlib/v/types/checker_tail_stmt.v b/vlib/v/types/checker_tail_stmt.v
+index 6dd8416c15be7ae6814c208821d0bb46750b5f99..c679a1296178f94511814414130d9f2ade9c756f 100644
+--- a/vlib/v/types/checker_tail_stmt.v
++++ b/vlib/v/types/checker_tail_stmt.v
+@@ -7610,7 +7610,7 @@ fn (mut tc TypeChecker) check_selector(id flat.NodeId, node flat.Node) {
+ 	// `Color.nope`: the enum is a namespace below, which accepts any member, so a
+ 	// value the enum does not declare would otherwise pass unnoticed.
+ 	if base.kind == .ident && tc.ident_may_be_type(base.value) {
+-		if enum_name_source_id := tc.resolve_enum_name(base.source_value_id()) {
++		if enum_name_source_id := tc.resolve_written_enum_name(base.source_value_id()) {
+ 			if !tc.enum_has_field(enum_name_source_id, node.value)
+ 				&& !tc.enum_member_is_callable(enum_name_source_id, base.source_value_id(), node.value) {
+ 				enum_name := flat.source_type_name(enum_name_source_id)
+@@ -8100,7 +8100,7 @@ fn (mut tc TypeChecker) reject_nonkeyword_enum_selector_escape(id flat.NodeId, n
+ 	base := tc.a.child_node(&node, 0)
+ 	mut enum_name_id := u32(0)
+ 	if base.kind == .ident {
+-		enum_name_id = tc.resolve_enum_name(base.source_value_id()) or { u32(0) }
++		enum_name_id = tc.resolve_written_enum_name(base.source_value_id()) or { u32(0) }
+ 	} else if base.kind == .selector && base.children_count > 0 {
+ 		module_node := tc.a.child_node(base, 0)
+ 		if module_node.kind == .ident && tc.has_active_import(module_node.value) {
+@@ -11133,15 +11133,8 @@ fn (tc &TypeChecker) resolve_enum_name(name_id u32) ?u32 {
+ 			return tail_id
+ 		}
+ 	}
+-	if !flat.source_type_shape(name_id).has(.dotted) {
+-		if resolved_id := tc.resolve_selective_import_type_symbol_id(name_id) {
+-			if resolved_id in tc.enum_names || resolved_id in tc.flag_enums {
+-				return resolved_id
+-			}
+-			if target_source_id := tc.resolve_enum_alias_target(resolved_id) {
+-				return target_source_id
+-			}
+-		}
++	if selected_id := tc.selected_enum_name(name_id) {
++		return selected_id
+ 	}
+ 	if target_source_id := tc.resolve_enum_alias_target(name_id) {
+ 		return target_source_id
+@@ -11149,6 +11142,31 @@ fn (tc &TypeChecker) resolve_enum_name(name_id u32) ?u32 {
+ 	return tc.resolve_enum_alias_target(qname_id) or { return none }
+ }
+ 
++// resolve_written_enum_name resolves the name of an enum in an expression such as `Mode.on`. In a
++// module, an enum that the file imports with this name comes first, as in the type of a field.
++// resolve_enum_name also gets names of types that are resolved already. There, a name without a
++// module is an enum of `main`, whatever the file imports.
++fn (tc &TypeChecker) resolve_written_enum_name(name_id u32) ?u32 {
++	if tc.cur_module !in ['', 'main', 'builtin'] {
++		if selected_id := tc.selected_enum_name(name_id) {
++			return selected_id
++		}
++	}
++	return tc.resolve_enum_name(name_id)
++}
++
++// selected_enum_name returns the enum that the current file imports with `import mod { Name }`.
++fn (tc &TypeChecker) selected_enum_name(name_id u32) ?u32 {
++	if flat.source_type_shape(name_id).has(.dotted) {
++		return none
++	}
++	resolved_id := tc.resolve_selective_import_type_symbol_id(name_id) or { return none }
++	if resolved_id in tc.enum_names || resolved_id in tc.flag_enums {
++		return resolved_id
++	}
++	return tc.resolve_enum_alias_target(resolved_id)
++}
++
+ fn (tc &TypeChecker) resolve_enum_alias_target(name_id u32) ?u32 {
+ 	mut cur := name_id
+ 	for _ in 0 .. 16 {
+@@ -11175,7 +11193,7 @@ fn (tc &TypeChecker) enum_selector_type_from_base(base_id flat.NodeId, field str
+ 		if !tc.ident_may_be_type(base.value) {
+ 			return none
+ 		}
+-		enum_name = (tc.resolve_enum_name(base.source_value_id()) or { u32(0) })
++		enum_name = (tc.resolve_written_enum_name(base.source_value_id()) or { u32(0) })
+ 	} else if base.kind == .selector && base.children_count > 0 {
+ 		inner := tc.a.child_node(base, 0)
+ 		if inner.kind == .ident && tc.module_member_may_be_type(inner.value, base.value) {
+@@ -12515,14 +12533,21 @@ fn (tc &TypeChecker) const_int_cast_text_value(text string, module_name string,
+ }
+ 
+ fn (tc &TypeChecker) const_int_enum_selector_value(text string) ?int {
++	mut resolving := map[string]bool{}
++	return tc.const_int_enum_selector_value_resolving(text, mut resolving)
++}
++
++// const_int_enum_selector_value_resolving evaluates only the enum fields that the value needs.
++fn (tc &TypeChecker) const_int_enum_selector_value_resolving(text string, mut resolving map[string]bool) ?int {
+ 	expr := trimmed_space(text)
+ 	dot := expr.last_index_u8(`.`)
+ 	if dot <= 0 || dot >= expr.len - 1 {
+ 		return none
+ 	}
+-	enum_name_id := tc.resolve_enum_name(flat.source_type_id(trimmed_space(expr[..dot]))) or { return none }
++	written_id := flat.source_type_id(trimmed_space(expr[..dot]))
++	enum_name_id := tc.resolve_written_enum_name(written_id) or { return none }
+ 	field := tc.enum_field_name(enum_name_id, trimmed_space(expr[dot + 1..])) or { return none }
+-	for item in tc.comptime_static_enum_decl_value_cases(enum_name_id) {
++	for item in tc.comptime_static_enum_decl_value_cases_resolving(enum_name_id, field, mut resolving) {
+ 		if item.name == field && item.has_value {
+ 			if item.value_from_c {
+ 				return none
+@@ -19166,6 +19191,65 @@ fn (tc &TypeChecker) parse_scope_param_type(typ_id u32) Type {
+ 	return tc.parse_open_generic_struct_type(typ_id) or { return *tc.parse_type(typ_id) }
+ }
+ 
++// fixed_array_of_length returns the type of `[length]elem`, as the current file writes it.
++fn (tc &TypeChecker) fixed_array_of_length(elem &Type, written_length_id u32) Type {
++	length_id := tc.module_length_text_in_file(written_length_id, tc.cur_file)
++	length := flat.source_type_syntax(length_id)
++	return Type(ArrayFixed{
++		elem_type: elem
++		len:       if length.decimal() { length.decimal_value() } else { 0 }
++		len_expr:  if length.decimal() { '' } else { flat.source_type_name(length_id) }
++	})
++}
++
++// module_length_text_in_file returns the fixed array length `length_id`, written in `file`, with
++// the full path of each module that it names by the last part of its path, or by the name of the
++// module of `file`. The text of a type is read again in other files, where that part can name
++// another module or none.
++pub fn (tc &TypeChecker) module_length_text_in_file(length_id u32, file string) u32 {
++	if !flat.source_type_shape(length_id).has(.dotted) {
++		return length_id
++	}
++	info := tc.file_imports_by_file[file] or { return length_id }
++	if isnil(info) {
++		return length_id
++	}
++	text := flat.source_type_name(length_id)
++	mut resolved := ''
++	mut done := 0
++	mut i := 0
++	for i < text.len {
++		start := i
++		for i < text.len && (text[i].is_alnum() || text[i] in [`_`, `.`]) {
++			i++
++		}
++		if i == start {
++			i++
++			continue
++		}
++		alias, name := text[start..i].split_once('.') or { continue }
++		if name.contains('.') && !name[0].is_capital() {
++			// The path of a module. An enum value is `alias.Enum.value`.
++			continue
++		}
++		module_name := info.imports[alias] or {
++			tc.resolve_own_module_alias(info, alias) or { continue }
++		}
++		if alias == info.own_module_alias || module_name.ends_with('.' + alias) {
++			resolved += text[done..start] + module_name
++			done = start + alias.len
++		}
++	}
++	return if done == 0 { length_id } else { flat.source_type_id(resolved + text[done..]) }
++}
++
++// const_length_value evaluates the fixed array length `length_id`, written in `file` of the module
++// `module_name`.
++pub fn (tc &TypeChecker) const_length_value(length_id u32, module_name string, file string) ?int {
++	length := flat.source_type_name(tc.module_length_text_in_file(length_id, file))
++	return tc.const_int_value_in_module(length, module_name, []string{})
++}
++
+ fn (tc &TypeChecker) parse_open_generic_struct_type(typ_id u32) ?Type {
+ 	clean_id := trimmed_source_type_id(typ_id)
+ 	if clean_id == 0 {
+@@ -19203,13 +19287,7 @@ fn (tc &TypeChecker) parse_open_generic_struct_type(typ_id u32) ?Type {
+ 	}
+ 	if shape.has(.leading_bracket) && syntax.bracket_closed() {
+ 		elem := tc.parse_open_generic_struct_type(syntax.bracket_suffix())?
+-		len_id := syntax.bracket_inner()
+-		len_syntax := flat.source_type_syntax(len_id)
+-		return Type(ArrayFixed{
+-			elem_type: tc.intern_type_reference(elem)
+-			len:       len_syntax.decimal_value()
+-			len_expr:  if len_syntax.decimal() { '' } else { flat.source_type_name(len_id) }
+-		})
++		return tc.fixed_array_of_length(tc.intern_type_reference(elem), syntax.bracket_inner())
+ 	}
+ 	if !syntax.application_valid() || tc.generic_args_are_concrete(syntax.application_args()) {
+ 		return none
+@@ -19217,9 +19295,15 @@ fn (tc &TypeChecker) parse_open_generic_struct_type(typ_id u32) ?Type {
+ 	base_id := syntax.application_base()
+ 	mut qbase := base_id
+ 	if !flat.source_type_shape(base_id).has(.dotted) {
+-		resolved := tc.qualify_type_name(base_id)
++		// `Box` can come from `import value { Box }`. The bare name is also the short name of a
++		// generic struct of any other module, so it decides only if this file knows no `Box`.
++		resolved := tc.resolve_selective_import_type_symbol_id(base_id) or {
++			tc.qualify_type_name(base_id)
++		}
+ 		if resolved in tc.structs || resolved in tc.struct_generic_params {
+ 			qbase = resolved
++		} else if resolved != base_id && tc.type_symbol_known(resolved) {
++			return none
+ 		}
+ 	}
+ 	if qbase !in tc.structs && qbase !in tc.struct_generic_params && base_id !in tc.structs && base_id !in tc.struct_generic_params {
+@@ -19232,6 +19316,12 @@ fn (tc &TypeChecker) parse_open_generic_struct_type(typ_id u32) ?Type {
+ 		arg_syntax := flat.source_type_syntax(arg_id)
+ 		preserved_parts << if arg_syntax.named_type() && flat.source_type_syntax(arg_syntax.unqualified()).bare_generic() {
+ 			arg_syntax.unqualified()
++		} else if open := tc.parse_open_generic_struct_type(arg_id) {
++			// `Box[Box[T]]`: the inner name belongs to this file, too.
++			open.source_type_id()
++		} else if !tc.type_text_has_generic_placeholder(arg_id) {
++			// `Pair[T, Item]`
++			tc.qualify_resolution_type_text(arg_id)
+ 		} else {
+ 			arg_id
+ 		}
+@@ -19390,21 +19480,11 @@ fn (tc &TypeChecker) parse_type_uncached(source_id u32) Type {
+ 		length_id := trimmed_source_type_id(syntax.last_bracket_span_inner())
+ 		length := flat.source_type_syntax(length_id)
+ 		if length.decimal() || flat.source_type_shape(syntax.last_bracket_prefix()).has(.bracketed) {
+-			return Type(ArrayFixed{
+-				elem_type: tc.parse_type(syntax.last_bracket_prefix())
+-				len:       if length.decimal() { length.decimal_value() } else { 0 }
+-				len_expr:  if length.decimal() { '' } else { flat.source_type_name(length_id) }
+-			})
++			return tc.fixed_array_of_length(tc.parse_type(syntax.last_bracket_prefix()), length_id)
+ 		}
+ 	}
+ 	if shape.has(.leading_bracket) && syntax.first_bracket_closed() {
+-		length_id := syntax.first_bracket_length()
+-		length := flat.source_type_syntax(length_id)
+-		return Type(ArrayFixed{
+-			elem_type: tc.parse_type(syntax.first_bracket_base())
+-			len:       if length.decimal() { length.decimal_value() } else { 0 }
+-			len_expr:  if length.decimal() { '' } else { flat.source_type_name(length_id) }
+-		})
++		return tc.fixed_array_of_length(tc.parse_type(syntax.first_bracket_base()), syntax.first_bracket_length())
+ 	}
+ 	if syntax.paren_prefix() && syntax.contains_comma() {
+ 		tuple_types := syntax.raw_tuple_parse_components().map(*tc.parse_type(trimmed_source_type_id(it)))
+@@ -19635,13 +19715,7 @@ fn (tc &TypeChecker) parse_type_uncached(source_id u32) Type {
+ 	if shape.has(.bracketed) && !shape.has(.leading_bracket) && syntax.last_bracket_span_valid() {
+ 		// ArrayFixed renders the outermost dimension last, so recurse through
+ 		// the final bracket pair, retaining source expressions as expressions.
+-		length_id := trimmed_source_type_id(syntax.last_bracket_span_inner())
+-		length := flat.source_type_syntax(length_id)
+-		return Type(ArrayFixed{
+-			elem_type: tc.parse_type(syntax.last_bracket_prefix())
+-			len:       if length.decimal() { length.decimal_value() } else { 0 }
+-			len_expr:  if length.decimal() { '' } else { flat.source_type_name(length_id) }
+-		})
++		return tc.fixed_array_of_length(tc.parse_type(syntax.last_bracket_prefix()), trimmed_source_type_id(syntax.last_bracket_span_inner()))
+ 	}
+ 	if qtyp_id != source_id {
+ 		return make_struct_type(qtyp_id)

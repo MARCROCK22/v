@@ -1,0 +1,10 @@
+BASE_SHA=8b5595c7eeecc1e94fedbda81ae32bc64e9a4a28
+BASE_RUN_CFG=52624607664
+OSES='ubuntu-24.04'
+NEW_PROD=0
+PROBE_JOBS=6
+FLAGS='default'
+SELF=1
+NEAR=''
+CDIFF='vlib/v/tests/generics vlib/v/tests/structs vlib/v/tests/sumtypes vlib/v/tests/generic_box_of_main_type_named_like_lib_type vlib/v/tests/main_type_named_like_module_type_in_generics vlib/v/tests/module_type_named_like_main_type vlib/datatypes vlib/json2 vlib/orm vlib/math vlib/arrays vlib/sync'
+

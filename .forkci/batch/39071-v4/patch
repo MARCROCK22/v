@@ -1,0 +1,518 @@
+diff --git a/vlib/v/gen/c/cleanc.v b/vlib/v/gen/c/cleanc.v
+index 02c48e4a7c2121367326be3ad7f8f8d8c37526de..b8efa7149dd34e7aee66e0b3cb1f0d4b7d9122c6 100644
+--- a/vlib/v/gen/c/cleanc.v
++++ b/vlib/v/gen/c/cleanc.v
+@@ -14586,6 +14586,20 @@ fn (g &FlatGen) enum_selector_base_name_uncached(name_id u32) ?u32 {
+ 	if !g.type_id_may_reach_enum(name_id) {
+ 		return none
+ 	}
++	if !flat.source_type_shape(name_id).has(.dotted)
++		&& g.tc.cur_module !in ['', 'main', 'builtin'] {
++		// An enum of `main` has a bare name, too. The enum that the file imports with this name,
++		// or that this module declares, comes first.
++		if enum_id := g.selected_enum(name_id) {
++			return enum_id
++		}
++		own_id := g.tc.qualify_type_name(name_id)
++		if own_id != name_id {
++			if enum_id := g.enum_or_alias_target(own_id) {
++				return enum_id
++			}
++		}
++	}
+ 	if name_id in g.tc.enum_names || name_id in g.tc.flag_enums {
+ 		return name_id
+ 	}
+@@ -14611,21 +14625,49 @@ fn (g &FlatGen) enum_selector_base_name_uncached(name_id u32) ?u32 {
+ 	if target := g.enum_selector_alias_target(qualified_qname_id) {
+ 		return target
+ 	}
+-	if flat.source_type_shape(name_id).has(.dotted) || g.tc.cur_file.len == 0 {
++	if flat.source_type_shape(name_id).has(.dotted) {
++		return none
++	}
++	return g.selected_enum(name_id)
++}
++
++// selected_enum returns the enum that the current file imports with `import mod { Name }`.
++fn (g &FlatGen) selected_enum(name_id u32) ?u32 {
++	if g.tc.cur_file.len == 0 {
+ 		return none
+ 	}
+ 	candidates := g.tc.file_selective_import_ids(g.tc.cur_file, name_id) or { return none }
+ 	for candidate in candidates {
+-		if candidate in g.tc.enum_names || candidate in g.tc.flag_enums {
+-			return candidate
+-		}
+-		if target := g.enum_selector_alias_target(candidate) {
+-			return target
++		if enum_id := g.enum_or_alias_target(candidate) {
++			return enum_id
+ 		}
+ 	}
+ 	return none
+ }
+ 
++// selector_enum returns the enum of `Mode.on` as the transformer or the checker found it where the
++// name is written. The expected type can be the one of an outer expression, as in
++// `c = Color.red.conv()`, and the default of a field can be written into another module. A worker
++// of the parallel transform cannot note its type in such a shared default.
++fn (g &FlatGen) selector_enum(id flat.NodeId, typ u32) ?u32 {
++	if enum_id := g.enum_or_alias_target(typ) {
++		return enum_id
++	}
++	typ_ref := g.tc.expr_type_reference(id) or { return none }
++	checked := unalias_type(typ_ref)
++	if checked is types.Enum {
++		return g.enum_or_alias_target(checked.source_type_id())
++	}
++	return none
++}
++
++fn (g &FlatGen) enum_or_alias_target(name_id u32) ?u32 {
++	if name_id in g.tc.enum_names || name_id in g.tc.flag_enums {
++		return name_id
++	}
++	return g.enum_selector_alias_target(name_id)
++}
++
+ fn (g &FlatGen) enum_selector_alias_target(name_id u32) ?u32 {
+ 	mut cur := name_id
+ 	for _ in 0 .. 16 {
+@@ -19900,8 +19942,12 @@ fn (mut g FlatGen) gen_access_expr(id flat.NodeId, node &flat.Node) {
+ 				u32(0)
+ 			}
+ 			if base.kind == .ident && !base_is_local {
++				typed_enum := g.selector_enum(id, node.typ) or { u32(0) }
+ 				expected := unalias_type(g.expected_expr_type)
+-				if expected is types.Enum
++				if typed_enum != 0 && (enum_selector_qbase != 0
++					|| flat.source_type_syntax(typed_enum).unqualified() == base.source_value_id()) {
++					enum_selector_qbase = typed_enum
++				} else if expected is types.Enum
+ 					&& base.source_value_id() in [
+ 						flat.source_type_syntax(expected.source_type_id()).unqualified(),
+ 						flat.source_type_syntax(g.expected_expr_type.source_type_id()).unqualified(),
+diff --git a/vlib/v/gen/c/fn.v b/vlib/v/gen/c/fn.v
+index 8dd34187e40f12e157b486d2630626cc87982c02..d2d41c2dd47a90d5fe09a9b5c6333fe083ad9995 100644
+--- a/vlib/v/gen/c/fn.v
++++ b/vlib/v/gen/c/fn.v
+@@ -18121,6 +18121,10 @@ fn (mut g FlatGen) gen_flag_enum_from_call(id flat.NodeId, fn_node flat.Node, no
+ fn (g &FlatGen) enum_from_selector_base_name(base_id flat.NodeId) ?u32 {
+ 	base := g.a.nodes[int(base_id)]
+ 	if base.kind == .ident {
++		// The transformer notes the enum of `T.from(1)` here, because its name is resolved.
++		if enum_id := g.enum_or_alias_target(base.typ) {
++			return enum_id
++		}
+ 		return g.enum_selector_base_name(base.source_value_id())
+ 	}
+ 	if base.kind != .selector || base.children_count == 0 {
+diff --git a/vlib/v/tests/enums/enum_named_like_module_enum/lib/imported.v b/vlib/v/tests/enums/enum_named_like_module_enum/lib/imported.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..c97949e006b114f6a1aeaa61bf1f97cbd0f5c161
+--- /dev/null
++++ b/vlib/v/tests/enums/enum_named_like_module_enum/lib/imported.v
+@@ -0,0 +1,14 @@
++module lib
++
++// This name hides the `Mode` that the other file of this module declares.
++import value { Mode }
++
++// imported_mode returns the `Mode.on` of the module `value`.
++pub fn imported_mode() Mode {
++	return Mode.on
++}
++
++// imported_mode_number returns the number of the same value.
++pub fn imported_mode_number() int {
++	return int(Mode.on)
++}
+diff --git a/vlib/v/tests/enums/enum_named_like_module_enum/lib/lib.v b/vlib/v/tests/enums/enum_named_like_module_enum/lib/lib.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..f682d88676c8ec622d23d72ece3df04ec58da5c7
+--- /dev/null
++++ b/vlib/v/tests/enums/enum_named_like_module_enum/lib/lib.v
+@@ -0,0 +1,59 @@
++module lib
++
++import value { Level }
++
++pub enum Mode {
++	off
++	on = 4
++	label
++}
++
++pub enum Color {
++	blue
++	red
++}
++
++fn (c Color) conv() value.Level {
++	return if c == .red { value.Level.high } else { value.Level.low }
++}
++
++pub struct Box {
++pub:
++	mode   Mode  = Mode.on
++	number int   = int(Mode.on)
++	level  Level = Level.high
++	height int   = int(Level.high)
++	conv   Level = Color.red.conv()
++}
++
++pub struct Generic[T] {
++pub:
++	mode   Mode = Mode.on
++	number int  = int(Mode.on)
++	value  T
++}
++
++pub const number = int(Mode.on)
++
++// mode_number returns the value of `Mode.on`.
++pub fn mode_number() int {
++	return int(Mode.on)
++}
++
++// is_high is called with the `Level` of `main`. That one needs no `else`, but the imported one does.
++pub fn is_high[T](level T) bool {
++	return match level {
++		.high { true }
++		.low { false }
++	}
++}
++
++// label_of calls the method `label`. The enum of this module has a value with this name.
++pub fn label_of[T](mode T) string {
++	return mode.label()
++}
++
++// level_number returns the value of the imported `Level.high`.
++pub fn level_number() int {
++	return int(Level.high)
++}
+diff --git a/vlib/v/tests/enums/enum_named_like_module_enum/main_test.v b/vlib/v/tests/enums/enum_named_like_module_enum/main_test.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..ca325bdeb169f5832c24c148b595ee06de0bbbd6
+--- /dev/null
++++ b/vlib/v/tests/enums/enum_named_like_module_enum/main_test.v
+@@ -0,0 +1,96 @@
++import lib
++import other
++import value
++
++// These enums have the names of enums of the modules, but other values.
++enum Color {
++	red
++	green
++	blue
++}
++
++enum Mode {
++	x
++	on
++	y
++}
++
++enum Level {
++	high
++	low
++}
++
++fn (m Mode) label() string {
++	return 'main ${m}'
++}
++
++fn (c Color) conv() other.Color {
++	return match c {
++		.red { other.Color.red }
++		.green { other.Color.green }
++		.blue { other.Color.blue }
++	}
++}
++
++struct Hold {
++	c other.Color
++}
++
++fn returned() other.Color {
++	return Color.red.conv()
++}
++
++fn test_receiver_with_the_type_name_of_the_result() {
++	mut c := other.Color.blue
++	c = Color.red.conv()
++	assert c == .red
++	assert other.name(Color.red.conv()) == 'red'
++	hold := Hold{
++		c: Color.red.conv()
++	}
++	assert hold.c == .red
++	assert returned() == .red
++	assert [other.Color.blue, Color.red.conv()] == [other.Color.blue, other.Color.red]
++	assert int(Color.red) == 0
++}
++
++fn test_field_defaults_of_a_module() {
++	box := lib.Box{}
++	assert box.mode == .on
++	assert box.number == 4
++	assert box.level == value.Level.high
++	assert box.height == 9
++	assert box.conv == value.Level.high
++}
++
++fn test_field_defaults_of_the_elements_of_an_array() {
++	boxes := []lib.Box{len: 2}
++	assert boxes[1].mode == .on
++	assert boxes[1].number == 4
++	assert boxes[1].level == value.Level.high
++	assert boxes[1].height == 9
++	assert boxes[1].conv == value.Level.high
++}
++
++fn test_field_defaults_of_a_generic_struct_of_a_module() {
++	generic := lib.Generic[int]{}
++	assert generic.mode == .on
++	assert generic.number == 4
++	assert int(Mode.on) == 1
++}
++
++fn test_enums_of_main_in_generic_functions_of_a_module() {
++	assert lib.is_high(Level.high)
++	assert !lib.is_high(Level.low)
++	assert lib.label_of(Mode.on) == 'main on'
++	assert lib.Mode.label != .on
++}
++
++fn test_functions_and_constants_of_a_module() {
++	assert lib.number == 4
++	assert lib.mode_number() == 4
++	assert lib.level_number() == 9
++	assert lib.imported_mode_number() == 7
++	assert lib.imported_mode() == value.Mode.on
++	assert int(Level.low) == 1
++}
+diff --git a/vlib/v/tests/enums/enum_named_like_module_enum/other/other.v b/vlib/v/tests/enums/enum_named_like_module_enum/other/other.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..befd6273230938a3ae4e02e5685e6fb97335b001
+--- /dev/null
++++ b/vlib/v/tests/enums/enum_named_like_module_enum/other/other.v
+@@ -0,0 +1,12 @@
++module other
++
++pub enum Color {
++	blue
++	green
++	red
++}
++
++// name returns the name of `c`.
++pub fn name(c Color) string {
++	return c.str()
++}
+diff --git a/vlib/v/tests/enums/enum_named_like_module_enum/v.mod b/vlib/v/tests/enums/enum_named_like_module_enum/v.mod
+new file mode 100644
+index 0000000000000000000000000000000000000000..91907d77308d74e1cb35c66684242e8c51528d4c
+--- /dev/null
++++ b/vlib/v/tests/enums/enum_named_like_module_enum/v.mod
+@@ -0,0 +1 @@
++Module { name: 'enum_named_like_module_enum' }
+diff --git a/vlib/v/tests/enums/enum_named_like_module_enum/value/value.v b/vlib/v/tests/enums/enum_named_like_module_enum/value/value.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..5b7e52d5b074303fdd5a95c2d6239d2acf82e57a
+--- /dev/null
++++ b/vlib/v/tests/enums/enum_named_like_module_enum/value/value.v
+@@ -0,0 +1,11 @@
++module value
++
++@[non_exhaustive]
++pub enum Level {
++	low
++	high = 9
++}
++
++pub enum Mode {
++	on = 7
++}
+diff --git a/vlib/v/transform/enum_selector_filter_test.v b/vlib/v/transform/enum_selector_filter_test.v
+index f120f3b71c5e693634d51879154a014cc72aa309..5b847386915f113acc86b58be20db8963a4c48b8 100644
+--- a/vlib/v/transform/enum_selector_filter_test.v
++++ b/vlib/v/transform/enum_selector_filter_test.v
+@@ -49,7 +49,8 @@ fn test_enum_selector_filter_keeps_alias_module_generated_and_regular_value_reso
+ 	nodes << enum_filter_selector(mut a, module_id, 'generated')
+ 	mut before := []u32{}
+ 	for node in nodes { before << t.resolve_selector_type_uncached(node) }
+-	assert before[0] == flat.source_type_id('Kind')
++	// The enum that the module `model` declares, and not one of `main` with this name.
++	assert before[0] == flat.source_type_id('model.Kind')
+ 	assert before[7] == flat.source_type_id('model.Kind')
+ 	assert before[before.len - 2] == flat.source_type_id('model.Kind')
+ 	assert before.last() == flat.source_type_id('model.generated')
+diff --git a/vlib/v/transform/fn.v b/vlib/v/transform/fn.v
+index 7c728e6cccb5b4268a9e8d88ec749cfc7de8adde..8f648585e71f2cff991664c043460f0551a0fccf 100644
+--- a/vlib/v/transform/fn.v
++++ b/vlib/v/transform/fn.v
+@@ -13357,7 +13357,8 @@ fn (mut t Transformer) try_lower_builtin_call(_id NodeId, node Node) ?NodeId {
+ fn (mut t Transformer) lower_specialized_enum_from_call(node Node, enum_type_id u32) NodeId {
+ 	enum_type := source_type_name(enum_type_id)
+ 	arg := t.transform_expr(t.child(node, 1))
+-	callee := t.make_named_selector(enum_type, 'from', 0)
++	// The module of the generic function can know another enum by this name.
++	callee := t.make_selector(t.make_ident_typed(enum_type, enum_type_id), 'from', 0)
+ 	return t.make_call_expr_typed(callee, [arg], result_of(enum_type_id))
+ }
+ 
+diff --git a/vlib/v/transform/transform.v b/vlib/v/transform/transform.v
+index f2536fff8d4d71e8fe44d39617ccbd64452ee718..04b03b7c1e94481496a10324e811c4b69b16aa28 100644
+--- a/vlib/v/transform/transform.v
++++ b/vlib/v/transform/transform.v
+@@ -3209,7 +3209,15 @@ fn (t &Transformer) enum_method_name_shadows_field(name string) bool {
+ 	if !name.contains('.') { return false }
+ 	receiver := name.all_before_last('.')
+ 	field := name.all_after_last('.')
+-	enum_name := t.enum_type_name_from_selector_name(receiver) or { return false }
++	if !t.enum_selector_base_may_match(receiver) { return false }
++	// The name of a function is resolved already. So a receiver without a module is an enum of
++	// `main`, also if the current module knows another enum by this name.
++	receiver_id := source_type_id(receiver)
++	enum_name := if receiver_id in t.enum_types {
++		receiver_id
++	} else {
++		t.enum_type_name_from_selector_name(receiver) or { return false }
++	}
+ 	fields := t.enum_types[enum_name] or { return false }
+ 	return field in fields
+ }
+diff --git a/vlib/v/transform/type_propagation.v b/vlib/v/transform/type_propagation.v
+index 1257f27760d4393d62f33378229f0936c2e1c705..bee0a4c5e63536fd9eba1f153c2c04706e8942eb 100644
+--- a/vlib/v/transform/type_propagation.v
++++ b/vlib/v/transform/type_propagation.v
+@@ -768,6 +768,12 @@ fn (t &Transformer) enum_type_name_from_selector_name(name string) ?u32 {
+ }
+ 
+ fn (t &Transformer) enum_type_name_from_selector_id(name_id u32) ?u32 {
++	if !is_dotted_type(name_id) && qualifies_names(t.cur_module) {
++		// The bare name is also the one of an enum of `main`, and the short name of an enum of
++		// another module. The enum that this module knows by it comes first.
++		known_id := t.normalize_type_in_module(name_id, t.cur_module)
++		if known_id != name_id && known_id in t.enum_types { return known_id }
++	}
+ 	if name_id in t.enum_types { return name_id }
+ 	resolved_id := t.normalize_type_in_module(name_id, t.cur_module)
+ 	if resolved_id in t.enum_types { return resolved_id }
+diff --git a/vlib/v/types/checker_tail.v b/vlib/v/types/checker_tail.v
+index fafbec7a3b4e733df8ceae9f0895e8ab8700207e..f4263e8f0cc64ea68ce3bd0c115afd61f2570cd6 100644
+--- a/vlib/v/types/checker_tail.v
++++ b/vlib/v/types/checker_tail.v
+@@ -5341,7 +5341,7 @@ fn (mut tc TypeChecker) check_call(id flat.NodeId, node flat.Node) {
+ 			if callee.value == 'from_string' && receiver.kind == .ident
+ 				&& !tc.ident_resolves_to_value(receiver.value)
+ 				&& !tc.has_active_import(receiver.value) {
+-				if enum_name_source_id := tc.resolve_enum_name(receiver.source_value_id()) {
++				if enum_name_source_id := tc.resolve_written_enum_name(receiver.source_value_id()) {
+ 					enum_name := flat.source_type_name(enum_name_source_id)
+ 
+ 					if _ := tc.private_type_declaration(enum_name_source_id) {
+@@ -10510,7 +10510,7 @@ fn (tc &TypeChecker) enum_conversion_call_info(type_id u32, method string) ?Call
+ 	if method !in ['from', 'from_string'] {
+ 		return none
+ 	}
+-	enum_name_id := tc.resolve_enum_name(type_id) or { return none }
++	enum_name_id := tc.resolve_written_enum_name(type_id) or { return none }
+ 	if method == 'from_string' {
+ 		return CallInfo{
+ 			params:       tarr1(builtin_string_type)
+diff --git a/vlib/v/types/checker_tail_stmt.v b/vlib/v/types/checker_tail_stmt.v
+index 6dd8416c15be7ae6814c208821d0bb46750b5f99..76ffc0e6701c67324b3d1e2ea616f303344a398e 100644
+--- a/vlib/v/types/checker_tail_stmt.v
++++ b/vlib/v/types/checker_tail_stmt.v
+@@ -7610,7 +7610,7 @@ fn (mut tc TypeChecker) check_selector(id flat.NodeId, node flat.Node) {
+ 	// `Color.nope`: the enum is a namespace below, which accepts any member, so a
+ 	// value the enum does not declare would otherwise pass unnoticed.
+ 	if base.kind == .ident && tc.ident_may_be_type(base.value) {
+-		if enum_name_source_id := tc.resolve_enum_name(base.source_value_id()) {
++		if enum_name_source_id := tc.resolve_written_enum_name(base.source_value_id()) {
+ 			if !tc.enum_has_field(enum_name_source_id, node.value)
+ 				&& !tc.enum_member_is_callable(enum_name_source_id, base.source_value_id(), node.value) {
+ 				enum_name := flat.source_type_name(enum_name_source_id)
+@@ -8100,7 +8100,7 @@ fn (mut tc TypeChecker) reject_nonkeyword_enum_selector_escape(id flat.NodeId, n
+ 	base := tc.a.child_node(&node, 0)
+ 	mut enum_name_id := u32(0)
+ 	if base.kind == .ident {
+-		enum_name_id = tc.resolve_enum_name(base.source_value_id()) or { u32(0) }
++		enum_name_id = tc.resolve_written_enum_name(base.source_value_id()) or { u32(0) }
+ 	} else if base.kind == .selector && base.children_count > 0 {
+ 		module_node := tc.a.child_node(base, 0)
+ 		if module_node.kind == .ident && tc.has_active_import(module_node.value) {
+@@ -11133,15 +11133,8 @@ fn (tc &TypeChecker) resolve_enum_name(name_id u32) ?u32 {
+ 			return tail_id
+ 		}
+ 	}
+-	if !flat.source_type_shape(name_id).has(.dotted) {
+-		if resolved_id := tc.resolve_selective_import_type_symbol_id(name_id) {
+-			if resolved_id in tc.enum_names || resolved_id in tc.flag_enums {
+-				return resolved_id
+-			}
+-			if target_source_id := tc.resolve_enum_alias_target(resolved_id) {
+-				return target_source_id
+-			}
+-		}
++	if selected_id := tc.selected_enum_name(name_id) {
++		return selected_id
+ 	}
+ 	if target_source_id := tc.resolve_enum_alias_target(name_id) {
+ 		return target_source_id
+@@ -11149,6 +11142,31 @@ fn (tc &TypeChecker) resolve_enum_name(name_id u32) ?u32 {
+ 	return tc.resolve_enum_alias_target(qname_id) or { return none }
+ }
+ 
++// resolve_written_enum_name resolves the name of an enum in an expression such as `Mode.on`. In a
++// module, an enum that the file imports with this name comes first, as in the type of a field.
++// resolve_enum_name also gets names of types that are resolved already. There, a name without a
++// module is an enum of `main`, whatever the file imports.
++fn (tc &TypeChecker) resolve_written_enum_name(name_id u32) ?u32 {
++	if tc.cur_module !in ['', 'main', 'builtin'] {
++		if selected_id := tc.selected_enum_name(name_id) {
++			return selected_id
++		}
++	}
++	return tc.resolve_enum_name(name_id)
++}
++
++// selected_enum_name returns the enum that the current file imports with `import mod { Name }`.
++fn (tc &TypeChecker) selected_enum_name(name_id u32) ?u32 {
++	if flat.source_type_shape(name_id).has(.dotted) {
++		return none
++	}
++	resolved_id := tc.resolve_selective_import_type_symbol_id(name_id) or { return none }
++	if resolved_id in tc.enum_names || resolved_id in tc.flag_enums {
++		return resolved_id
++	}
++	return tc.resolve_enum_alias_target(resolved_id)
++}
++
+ fn (tc &TypeChecker) resolve_enum_alias_target(name_id u32) ?u32 {
+ 	mut cur := name_id
+ 	for _ in 0 .. 16 {
+@@ -11175,7 +11193,7 @@ fn (tc &TypeChecker) enum_selector_type_from_base(base_id flat.NodeId, field str
+ 		if !tc.ident_may_be_type(base.value) {
+ 			return none
+ 		}
+-		enum_name = (tc.resolve_enum_name(base.source_value_id()) or { u32(0) })
++		enum_name = (tc.resolve_written_enum_name(base.source_value_id()) or { u32(0) })
+ 	} else if base.kind == .selector && base.children_count > 0 {
+ 		inner := tc.a.child_node(base, 0)
+ 		if inner.kind == .ident && tc.module_member_may_be_type(inner.value, base.value) {
+@@ -12520,7 +12538,8 @@ fn (tc &TypeChecker) const_int_enum_selector_value(text string) ?int {
+ 	if dot <= 0 || dot >= expr.len - 1 {
+ 		return none
+ 	}
+-	enum_name_id := tc.resolve_enum_name(flat.source_type_id(trimmed_space(expr[..dot]))) or { return none }
++	written_id := flat.source_type_id(trimmed_space(expr[..dot]))
++	enum_name_id := tc.resolve_written_enum_name(written_id) or { return none }
+ 	field := tc.enum_field_name(enum_name_id, trimmed_space(expr[dot + 1..])) or { return none }
+ 	for item in tc.comptime_static_enum_decl_value_cases(enum_name_id) {
+ 		if item.name == field && item.has_value {

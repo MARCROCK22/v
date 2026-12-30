@@ -1,0 +1,14 @@
+vlib/v/gen/c/cleanc.v
+vlib/v/gen/c/fn.v
+vlib/v/tests/enums/enum_named_like_module_enum/lib/imported.v
+vlib/v/tests/enums/enum_named_like_module_enum/lib/lib.v
+vlib/v/tests/enums/enum_named_like_module_enum/main_test.v
+vlib/v/tests/enums/enum_named_like_module_enum/other/other.v
+vlib/v/tests/enums/enum_named_like_module_enum/v.mod
+vlib/v/tests/enums/enum_named_like_module_enum/value/value.v
+vlib/v/transform/enum_selector_filter_test.v
+vlib/v/transform/fn.v
+vlib/v/transform/transform.v
+vlib/v/transform/type_propagation.v
+vlib/v/types/checker_tail.v
+vlib/v/types/checker_tail_stmt.v
