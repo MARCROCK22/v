@@ -1,0 +1,14 @@
+vlib/v/gen/c/interface.v
+vlib/v/gen/c/stmt.v
+vlib/v/tests/generic_box_of_main_type_named_like_lib_type/generic_box_of_main_type_named_like_lib_type_test.v
+vlib/v/tests/generic_box_of_main_type_named_like_lib_type/lib/lib.v
+vlib/v/tests/generic_box_of_main_type_named_like_lib_type/other/other.v
+vlib/v/tests/main_type_named_like_module_type_in_generics/main_test.v
+vlib/v/tests/main_type_named_like_module_type_in_generics/namelib/namelib.v
+vlib/v/tests/main_type_named_like_module_type_in_generics/otherlib/otherlib.v
+vlib/v/transform/monomorphize.v
+vlib/v/transform/sum.v
+vlib/v/transform/transform.v
+vlib/v/transform/value_storage_test.v
+vlib/v/types/checker_comptime.v
+vlib/v/types/checker_tail_stmt.v

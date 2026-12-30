@@ -1,0 +1,1 @@
+"$V" $F -nocolor run . 2>&1 | grep -aq 'as cast: cannot cast' && echo panics

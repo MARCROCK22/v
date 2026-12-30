@@ -1,0 +1,142 @@
+diff --git a/vlib/v/tests/main_const_beats_homonymous_global/limits/limits.v b/vlib/v/tests/main_const_beats_homonymous_global/limits/limits.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..360346825813a36fdc0b0f813d7d2b60068fb52d
+--- /dev/null
++++ b/vlib/v/tests/main_const_beats_homonymous_global/limits/limits.v
+@@ -0,0 +1,24 @@
++@[has_globals]
++module limits
++
++__global (
++	count = 7
++	ratio = 7
++	sizes [3]int
++)
++
++fn init() {
++	sizes = [1, 2, 3]!
++}
++
++pub fn current() int {
++	return count + ratio
++}
++
++pub fn total() int {
++	mut sum := 0
++	for size in sizes {
++		sum += size
++	}
++	return sum
++}
+diff --git a/vlib/v/tests/main_const_beats_homonymous_global/main_const_beats_homonymous_global_test.v b/vlib/v/tests/main_const_beats_homonymous_global/main_const_beats_homonymous_global_test.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..58cc0db8646d7f48ebca8be2ce4f643992771b27
+--- /dev/null
++++ b/vlib/v/tests/main_const_beats_homonymous_global/main_const_beats_homonymous_global_test.v
+@@ -0,0 +1,34 @@
++module main
++
++import limits
++
++// `limits` has globals with these names and with other types.
++const count = 'main'
++const ratio = 2.5
++const sizes = make_sizes()
++
++fn make_sizes() []int {
++	return [4, 5]
++}
++
++fn text_of[T](value T) string {
++	return '${value}'
++}
++
++fn test_text_of_constant() {
++	println(count)
++	assert '${count}' == 'main'
++	assert text_of(count) == 'main'
++	assert ratio.str() == '2.5'
++	assert '${ratio}' == '2.5'
++	assert limits.current() == 14
++}
++
++fn test_loop_over_constant() {
++	mut sum := 0
++	for size in sizes {
++		sum += size
++	}
++	assert sum == 9
++	assert limits.total() == 6
++}
+diff --git a/vlib/v/tests/main_const_beats_homonymous_global/v.mod b/vlib/v/tests/main_const_beats_homonymous_global/v.mod
+new file mode 100644
+index 0000000000000000000000000000000000000000..adb06faf546543b40ec8c5ee540213247a40ae72
+--- /dev/null
++++ b/vlib/v/tests/main_const_beats_homonymous_global/v.mod
+@@ -0,0 +1,3 @@
++Module {
++	name: 'main_const_beats_homonymous_global'
++}
+diff --git a/vlib/v/transform/fn.v b/vlib/v/transform/fn.v
+index 7c728e6cccb5b4268a9e8d88ec749cfc7de8adde..4c1a58b020ed4cc700dc364e492c95c0c611383d 100644
+--- a/vlib/v/transform/fn.v
++++ b/vlib/v/transform/fn.v
+@@ -4662,10 +4662,21 @@ fn (t &Transformer) current_module_global_type(name string) ?u32 {
+ 		if id := t.globals.ids[t.qualified_name_view(t.cur_module, name)] { return id }
+ 		return none
+ 	}
+-	if name in t.globals.ids { return t.globals.value_id(name) }
++	if name in t.globals.ids && !t.current_module_owns_const(name) {
++		return t.globals.value_id(name)
++	}
+ 	return none
+ }
+ 
++// current_module_owns_const reports whether the current module itself declares the constant `name`.
++// A global found under that bare name then belongs to another module: no module declares both.
++fn (t &Transformer) current_module_owns_const(name string) bool {
++	if !t.current_module_declares_const(name) { return false }
++	if qualifies_names(t.cur_module) { return true }
++	// `main` and `builtin` keep their constants under the same bare names.
++	return (t.tc.const_owner_module(name) == 'builtin') == (t.cur_module == 'builtin')
++}
++
+ // imported_global_name resolves a bare global through the imports of the active
+ // source file, or through the program-wide global namespace when the name is
+ // unique. Do this before the unique-const fallback: all compiled modules
+diff --git a/vlib/v/transform/for.v b/vlib/v/transform/for.v
+index 34e6d804982408691b5ef7241aced00397043aaa..570e75a0b95a6f6068ab80bcd6d2021977b9bb2f 100644
+--- a/vlib/v/transform/for.v
++++ b/vlib/v/transform/for.v
+@@ -1737,11 +1737,13 @@ fn (mut t Transformer) detect_for_in_global_fixed_array_type(id NodeId) ?u32 {
+ 		}
+ 	}
+ 	candidates << node.value
+-	for candidate in candidates {
+-		if typ_id := t.globals.type_id(candidate) {
+-			normalized_id := t.normalize_type_alias(typ_id)
++	if !t.current_module_owns_const(node.value) {
++		for candidate in candidates {
++			if typ_id := t.globals.type_id(candidate) {
++				normalized_id := t.normalize_type_alias(typ_id)
+ 
+-			if t.is_fixed_array_type(normalized_id) { return normalized_id }
++				if t.is_fixed_array_type(normalized_id) { return normalized_id }
++			}
+ 		}
+ 	}
+ 	if !isnil(t.tc) {
+diff --git a/vlib/v/transform/interface.v b/vlib/v/transform/interface.v
+index 31601e5e7defb6be471845d8cda0ad3133fe3eb0..4533c98df8114381d5d2eac72a14c0e387fea541 100644
+--- a/vlib/v/transform/interface.v
++++ b/vlib/v/transform/interface.v
+@@ -1170,7 +1170,8 @@ fn (t &Transformer) interface_pointer_alias_source_needs_heap_copy(id NodeId) bo
+ }
+ 
+ fn (t &Transformer) ident_is_global_pointer_to_interface(name string, iface_name_id u32) bool {
+-	if name == '' || iface_name_id == u32(0) || isnil(t.tc) || t.var_type(name) != 0 {
++	if name == '' || iface_name_id == u32(0) || isnil(t.tc) || t.var_type(name) != 0
++		|| t.current_module_owns_const(name) {
+ 		return false
+ 	}
+ 	if t.cur_module.len > 0 {

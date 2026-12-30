@@ -1,0 +1,8 @@
+BASE_SHA=8b5595c7eeecc1e94fedbda81ae32bc64e9a4a28
+BASE_RUN_CFG=52624607664
+OSES='ubuntu-24.04'
+FLAGS='default|-cc gcc|-no-parallel'
+PROBE_FLAGS='default|-cc gcc|-no-parallel'
+NEW_PROD=0
+NEAR='vlib/v/tests/sumtypes vlib/v/tests/generics vlib/v/tests/casts vlib/v/tests/interfaces vlib/v/types vlib/v/compiler_tests/check_generic_instances_test.v vlib/v/compiler_tests/generic_alias_cast_import_shadowing_test.v vlib/v/compiler_tests/generic_imports_and_module_resolution_test.v vlib/v/compiler_tests/generic_cross_module_arg_codegen_test.v vlib/v/compiler_tests/generic_main_base_collision_codegen_test.v vlib/v/compiler_tests/review_checker_regressions_test.v'
+

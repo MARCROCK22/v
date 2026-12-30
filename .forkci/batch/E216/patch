@@ -1,0 +1,53 @@
+diff --git a/vlib/v/tests/generics/generic_sum_cast_main_arg_test.v b/vlib/v/tests/generics/generic_sum_cast_main_arg_test.v
+index fb5272086b164a052b7f07fbcc47495bf90f03dc..b134f66a5d956996f61cd5a3fcb3a2a26ec3aae6 100644
+--- a/vlib/v/tests/generics/generic_sum_cast_main_arg_test.v
++++ b/vlib/v/tests/generics/generic_sum_cast_main_arg_test.v
+@@ -43,3 +43,14 @@ fn test_imported_generic_sum_cast_handles_nested_and_module_types() {
+ 		assert foreign.value.x == 5
+ 	}
+ }
++
++type NestedLeaf = ds.Leaf[ds.Leaf[SumCastView]] | ds.Split
++
++fn test_imported_generic_as_cast_with_nested_module_types() {
++	node := NestedLeaf(ds.Leaf[ds.Leaf[SumCastView]]{
++		value: ds.Leaf[SumCastView]{
++			value: SumCastView{ x: 6 }
++		}
++	})
++	assert ds.inner(node, SumCastView{}).x == 6
++}
+diff --git a/vlib/v/tests/generics/sum_cast_main_arg/sum_cast_main_arg.v b/vlib/v/tests/generics/sum_cast_main_arg/sum_cast_main_arg.v
+index 6a26706e49359940a18cd2306d394177683fef82..c747871abcb8507d9b61a2223d49f43ae86d2c19 100644
+--- a/vlib/v/tests/generics/sum_cast_main_arg/sum_cast_main_arg.v
++++ b/vlib/v/tests/generics/sum_cast_main_arg/sum_cast_main_arg.v
+@@ -42,3 +42,9 @@ pub fn replaced[T](value T) []Node[T] {
+ pub fn local_leaf() Node[LocalView] {
+ 	return Node[LocalView](Leaf[LocalView]{ value: LocalView{ x: 42 } })
+ }
++
++// inner casts to a variant that has a type of this module in its type arguments.
++pub fn inner[S, T](node S, _ T) T {
++	leaf := node as Leaf[Leaf[T]]
++	return leaf.value.value
++}
+diff --git a/vlib/v/types/checker_tail.v b/vlib/v/types/checker_tail.v
+index fafbec7a3b4e733df8ceae9f0895e8ab8700207e..d68fc93ddfb7818006628fd467ed220dc71e0d94 100644
+--- a/vlib/v/types/checker_tail.v
++++ b/vlib/v/types/checker_tail.v
+@@ -7088,8 +7088,14 @@ fn (mut tc TypeChecker) check_instantiated_generic_as_casts(info CallInfo, insta
+ 		node_id := stack.pop()
+ 		node := tc.a.node(node_id)
+ 		if node.kind == .as_expr && node.children_count > 0 {
+-			target_text_id := subst_generic_text(node.source_value_id(), instantiation.concrete_args.ids, instantiation.generic_params)
++			mut target_text_id := subst_generic_text(node.source_value_id(), instantiation.concrete_args.ids, instantiation.generic_params)
+ 			if target_text_id != node.source_value_id() {
++				if instantiation.decl_file.len > 0 {
++					// In `Box[Box[T]]`, `Box` is a name of the declaring file, while `T` is
++					// a type of the caller: resolve the pattern there before `T` is replaced.
++					pattern_id := tc.type_parse_view_in_file(instantiation.decl_file).qualify_type_text_impl(node.source_value_id(), true, instantiation.generic_params)
++					target_text_id = subst_generic_text(pattern_id, instantiation.concrete_args.ids, instantiation.generic_params)
++				}
+ 				child_id := tc.a.child(node, 0)
+ 				source := unalias_type(tc.instantiated_generic_decl_expr_type(child_id, fn_node, info, instantiation))
+ 				target := unalias_type(tc.parse_type(target_text_id))
