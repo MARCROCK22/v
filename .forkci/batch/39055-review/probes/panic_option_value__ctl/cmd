@@ -1,0 +1,1 @@
+"$V" $F run . > out.txt 2>&1; grep -m1 -c "C compilation" out.txt; grep -m1 -oE "panic: .*" out.txt; true

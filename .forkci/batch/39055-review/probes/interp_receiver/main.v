@@ -1,0 +1,13 @@
+fn same[T](value T) T {
+	return value
+}
+struct Version {
+	n int
+}
+fn (v Version) str() string {
+	return same('v1')
+}
+fn main() {
+	v := Version{1}
+	println('${v}'.to_upper())
+}
