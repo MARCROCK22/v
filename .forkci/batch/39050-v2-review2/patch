@@ -1,0 +1,201 @@
+diff --git a/vlib/v/tests/generics/generic_call_slice_for_in_test.v b/vlib/v/tests/generics/generic_call_slice_for_in_test.v
+index e2daabc3aecba8bbe93d2da9bb1625a27a057f1d..ad8a1baa922227ef6b297d0deaee93bf7927f924 100644
+--- a/vlib/v/tests/generics/generic_call_slice_for_in_test.v
++++ b/vlib/v/tests/generics/generic_call_slice_for_in_test.v
+@@ -104,3 +104,46 @@ fn test_for_in_slice_of_generic_call_in_generic_function() {
+ 	assert tail_strings(['a', 'b']) == ['b']
+ 	assert tail_strings([1, 2]) == ['2']
+ }
++
++fn identity[B](x B) B {
++	return x
++}
++
++fn test_method_on_a_slice_of_a_generic_call() {
++	names := ['a', 'b', 'c']
++	assert identity(names)[0..2].join('-') == 'a-b'
++	joined := conv(names)[1..].join('-')
++	assert joined == 'b-c'
++	assert identity(names)[1..][1..].join('-') == 'c'
++	assert identity('hello')[1..3].to_upper() == 'EL'
++}
++
++struct Point {
++	x int
++}
++
++struct Named {
++	name string
++}
++
++fn (n Named) str() string {
++	return 'Named ${n.name}'
++}
++
++fn twice[B](x B) []B {
++	return [x, x]
++}
++
++fn test_text_of_a_slice_of_a_generic_call() {
++	text := 'x'
++	named := Named{'n'}
++	assert '${twice(1)[..1]}' == '[1]'
++	assert 'a ${twice(2)[1..]} b' == 'a [2] b'
++	assert '${twice(text)[..1]}' == "['x']"
++	assert '${twice(named)[..1]}' == '[Named n]'
++	point := Point{1}
++	points := twice(point)
++	assert '${twice(point)[..1]}' == '${points[..1]}'
++	assert twice(point)[..1].str() == points[..1].str()
++	assert twice(named)[..1].str() == '[Named n]'
++}
+diff --git a/vlib/v/tests/options/index_or_block_option_context_test.v b/vlib/v/tests/options/index_or_block_option_context_test.v
+index 95948493c2858fc81c27180f13cf69aa438ad114..1084881aa5d4f9446039683229af001a73175fd1 100644
+--- a/vlib/v/tests/options/index_or_block_option_context_test.v
++++ b/vlib/v/tests/options/index_or_block_option_context_test.v
+@@ -76,3 +76,38 @@ fn test_index_or_none_in_option_argument() {
+ 	integrations := []Integration{}
+ 	assert accepts_option(integrations[0] or { none })
+ }
++
++fn same[T](x T) T {
++	return x
++}
++
++fn listed[T](x T) []T {
++	return [x]
++}
++
++fn last_or[T](list []T, other T) T {
++	return same(list)[9] or { other }
++}
++
++fn test_or_block_of_an_index_on_the_result_of_a_generic_call() {
++	names := ['a', 'b']
++	missing := same(names)[7] or { 'none' }
++	assert missing == 'none'
++	present := same(names)[1] or { 'none' }
++	assert present == 'b'
++	assert listed(3)[4] or { -1 } == -1
++	if name := same(names)[7] {
++		assert false, name
++	}
++	if name := same(names)[0] {
++		assert name == 'a'
++	} else {
++		assert false
++	}
++	index := 5
++	fixed := same([1, 2, 3]!)[index] or { 0 }
++	assert fixed == 0
++	letter := same('abc')[index] or { `x` }
++	assert letter == `x`
++	assert last_or([1, 2], 8) == 8
++}
+diff --git a/vlib/v/transform/or.v b/vlib/v/transform/or.v
+index 0d89c428b0d520d7a7fb9ff7741f84db13835962..bb41b315f67c8f6280400604be5b57dc103cb7bb 100644
+--- a/vlib/v/transform/or.v
++++ b/vlib/v/transform/or.v
+@@ -127,6 +127,10 @@ fn (mut t Transformer) array_index_info_from_parts(base_id NodeId, index_expr_id
+ 	mut base_type := t.resolve_expr_type(base_id)
+ 	if base_type == 0 || base_type in [flat.source_type_void, flat.source_type_unknown] {
+ 		base_type = t.array_literal_index_base_type(base_id)
++	} else if t.generic_arg_is_unresolved(base_type) {
++		// `same(a)[7]`: the declared return type of the generic call is open, `T`, until
++		// the call names its specialization. The checker recorded the concrete one.
++		base_type = t.node_type(base_id)
+ 	}
+ 	literal_base_type := t.array_literal_index_base_type(base_id)
+ 	if literal_base_type != 0 && !is_array_type(base_type)
+diff --git a/vlib/v/transform/transform.v b/vlib/v/transform/transform.v
+index f2536fff8d4d71e8fe44d39617ccbd64452ee718..1c8848bfff127a0f435e18241e3e4d2ae5b3bfb8 100644
+--- a/vlib/v/transform/transform.v
++++ b/vlib/v/transform/transform.v
+@@ -25829,8 +25829,13 @@ fn (mut t Transformer) transform_index_storage(id NodeId, node Node) NodeId {
+ 			t.mark_fn_used('Array_u8__bytestr')
+ 		}
+ 	}
+-	if elem_type == flat.source_type_u8 || (node.value_text() == 'range' && elem_type != 0)
+-		|| (index_typ == 0 && elem_type != 0) {
++	is_slice := node.value_text() == 'range'
++	// A slice that was lowered before has its concrete type, and its base is now a call that the
++	// checker does not know. The declared type of that call can be open, `[]T`.
++	keeps_type := is_slice && index_typ != 0 && t.generic_arg_is_unresolved(elem_type)
++		&& !t.generic_arg_is_unresolved(index_typ)
++	if !keeps_type && (elem_type == flat.source_type_u8 || (is_slice && elem_type != 0)
++		|| (index_typ == 0 && elem_type != 0)) {
+ 		index_typ = elem_type
+ 	} else if index_typ == 0 && node.value_text().len > 0 {
+ 		index_typ = node.source_value_id()
+diff --git a/vlib/v/transform/type_propagation.v b/vlib/v/transform/type_propagation.v
+index 1257f27760d4393d62f33378229f0936c2e1c705..24d3dfd1d0910547af193e14352af619455e2996 100644
+--- a/vlib/v/transform/type_propagation.v
++++ b/vlib/v/transform/type_propagation.v
+@@ -1619,6 +1619,11 @@ fn (t &Transformer) resolve_index_elem_type(node Node) u32 {
+ 			base_type = t.resolve_selector_type_uncached(base_node)
+ 		}
+ 	}
++	if t.a.nodes[base_id].kind == .call && t.generic_arg_is_unresolved(base_type) {
++		// `wrap(1)[..1]`: the declared return type of the generic call is open, `[]T`, until
++		// the call names its specialization. The checker recorded the concrete one.
++		base_type = t.node_type(base_id)
++	}
+ 	if base_type == 0 { return 0 }
+ 	base_type = t.normalize_type_alias(base_type)
+ 	if is_pointer_type(base_type) {
+diff --git a/vlib/v/types/checker_tail.v b/vlib/v/types/checker_tail.v
+index fafbec7a3b4e733df8ceae9f0895e8ab8700207e..5c57df734e2e2b6a6a58c9240bc6fffa115328f8 100644
+--- a/vlib/v/types/checker_tail.v
++++ b/vlib/v/types/checker_tail.v
+@@ -9642,6 +9642,22 @@ fn (mut tc TypeChecker) resolve_call_info(id flat.NodeId, node flat.Node) ?CallI
+ 	return tc.resolve_call_info_uncached(id, node)
+ }
+ 
++// index_base_call_is_open reports whether the index or slice `id` reads the result of a generic
++// call that has not been checked yet, so that its type still names the type parameters.
++fn (tc &TypeChecker) index_base_call_is_open(id flat.NodeId) bool {
++	mut base_id := id
++	mut base := tc.a.node(base_id)
++	for base.kind in [.index, .paren] && base.children_count > 0 {
++		base_id = tc.a.child(base, 0)
++		base = tc.a.node(base_id)
++	}
++	if base.kind != .call {
++		return false
++	}
++	typ := tc.resolve_type(base_id)
++	return unresolved_generic_receiver_type(typ) || generic_semantic_type_has_placeholder(typ)
++}
++
+ fn (tc &TypeChecker) call_has_smartcast_receiver(node flat.Node) bool {
+ 	fn_node := tc.nonempty_child_of_kind(&node, 0, .selector) or { return false }
+ 	return tc.smartcast_type(tc.a.child(fn_node, 0)) != none
+@@ -9800,6 +9816,11 @@ fn (mut tc TypeChecker) resolve_call_info_uncached(id flat.NodeId, node flat.Nod
+ 				tc.check_node(base_id)
+ 				tc.receiver_checked_by_resolve[int(base_id)] = true
+ 			}
++		} else if base_node.kind == .index && tc.index_base_call_is_open(base_id) {
++			// `same(a)[0..1].join('-')`: the type of the slice is only known after the
++			// check of the generic call that it slices.
++			tc.check_node(base_id)
++			tc.receiver_checked_by_resolve[int(base_id)] = true
+ 		}
+ 		callee_id := tc.a.child(&node, 0)
+ 		if tc.integer_literal_source(base_id) != none {
+diff --git a/vlib/v/types/checker_tail_stmt.v b/vlib/v/types/checker_tail_stmt.v
+index 6dd8416c15be7ae6814c208821d0bb46750b5f99..bcfa48b3e8ffe27fa125bb9c9feb760499375d58 100644
+--- a/vlib/v/types/checker_tail_stmt.v
++++ b/vlib/v/types/checker_tail_stmt.v
+@@ -21939,6 +21939,12 @@ fn (tc &TypeChecker) resolve_index_type(node flat.Node) Type {
+ 		}
+ 		return tc.option_of(result)
+ 	}
++	if node.value == 'range' && tc.a.node(base_id).kind == .call
++		&& unresolved_generic_receiver_type(base_type) {
++		// A slice of the result of a generic call that has not been checked yet is as
++		// open as that result. It is not a string.
++		return base_type0
++	}
+ 	return tc.resolve_index_base_type(base_type, node)
+ }
+ 

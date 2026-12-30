@@ -1,0 +1,13 @@
+vlib/v/driver/driver.v
+vlib/v/flat/source_type_syntax.c.v
+vlib/v/flat/source_type_syntax_test.v
+vlib/v/flat/source_types.c.v
+vlib/v/gen/c/cleanc.v
+vlib/v/tests/builtin_arrays/fixed_array_const_size_test.v
+vlib/v/tests/generated_module_29413/generated_module_29413_importer_test.v
+vlib/v/tests/generated_module_29413/generated_module_29413_test.v
+vlib/v/tests/generated_module_29413/zbrgen/zbrgen_more.v
+vlib/v/transform/expr.v
+vlib/v/transform/monomorphize.v
+vlib/v/transform/transform.v
+vlib/v/types/checker.v
