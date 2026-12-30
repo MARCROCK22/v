@@ -1,0 +1,20 @@
+fn next(n int) int {
+	return n + 1
+}
+
+fn num(o ?int) int {
+	return o or { -1 }
+}
+
+fn named(o ?int) int {
+	if o == none {
+		return -5
+	}
+	mut y := o
+	y = none
+	return num(y)
+}
+
+fn main() {
+	println(named(3))
+}

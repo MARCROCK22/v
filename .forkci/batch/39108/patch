@@ -1,0 +1,84 @@
+diff --git a/vlib/v/markused/markused.v b/vlib/v/markused/markused.v
+index 02ce19ac082781f74fba6256b43a1047165c4e09..d65b8ebe44158c836818f477187c3ed3c04be7d4 100644
+--- a/vlib/v/markused/markused.v
++++ b/vlib/v/markused/markused.v
+@@ -10376,10 +10376,11 @@ fn (c &CallCollector) operator_lhs_type(lhs_id flat.NodeId, local_types flat.Typ
+ 		}
+ 		if lhs.kind == .index && lhs.children_count > 0 {
+ 			base_type := types.unwrap_pointer(c.operator_lhs_type(c.a.child(lhs, 0), local_types))
+-			return match base_type {
+-				types.Array { *base_type.elem_type }
+-				types.ArrayFixed { *base_type.elem_type }
+-				types.Map { *base_type.value_type }
++			container := markused_indexed_container_type(base_type)
++			return match container {
++				types.Array { *container.elem_type }
++				types.ArrayFixed { *container.elem_type }
++				types.Map { *container.value_type }
+ 				else { base_type }
+ 			}
+ 		}
+@@ -10387,6 +10388,24 @@ fn (c &CallCollector) operator_lhs_type(lhs_id flat.NodeId, local_types flat.Typ
+ 	return c.node_type(lhs_id)
+ }
+ 
++// markused_indexed_container_type returns the array or map that `x[i]` reads for an `x` of
++// type `typ`: also through an alias, and the value of an option that a check unwrapped.
++fn markused_indexed_container_type(typ types.Type) types.Type {
++	mut clean := typ
++	for _ in 0 .. 8 {
++		if clean is types.Alias {
++			clean = clean.base_type
++			continue
++		}
++		if clean is types.OptionType {
++			clean = types.unwrap_pointer(clean.base_type)
++			continue
++		}
++		break
++	}
++	return clean
++}
++
+ fn (c &CallCollector) struct_operator_receivers_for_call(lhs_type types.Type, cur_module string) []u32 {
+ 	clean := types.unwrap_pointer(lhs_type)
+ 	// Primitive scalar types have no struct declarations. String stays on the
+diff --git a/vlib/v/tests/options/option_none_narrowed_values_test.v b/vlib/v/tests/options/option_none_narrowed_values_test.v
+index 289a9fd1c4a9bf5ff8b9e738981b8d969e037e18..04f42e62d5d6c5cde0fd630f1ab9d0a906d60e45 100644
+--- a/vlib/v/tests/options/option_none_narrowed_values_test.v
++++ b/vlib/v/tests/options/option_none_narrowed_values_test.v
+@@ -124,3 +124,34 @@ fn test_nonmutating_else() {
+ 	assert narrowed_with_intermediate(2) == 2
+ 	assert narrowed_with_intermediate(none) == 0
+ }
++
++// Only an element of a narrowed option uses the operators of the next two structs.
++struct NarrowedWeight {
++	grams int
++}
++
++fn (a NarrowedWeight) + (b NarrowedWeight) NarrowedWeight {
++	return NarrowedWeight{a.grams + b.grams}
++}
++
++struct NarrowedLoad {
++	grams int
++}
++
++fn (a NarrowedLoad) * (b NarrowedLoad) NarrowedLoad {
++	return NarrowedLoad{a.grams * b.grams}
++}
++
++fn test_operator_on_element_of_narrowed_option() {
++	mut weights := ?[]NarrowedWeight([NarrowedWeight{1}, NarrowedWeight{2}])
++	if weights != none {
++		weights[1] += NarrowedWeight{10}
++		assert weights[1].grams == 12
++	}
++	mut loads := ?[]NarrowedLoad([NarrowedLoad{3}])
++	if loads == none {
++		return
++	}
++	loads[0] *= NarrowedLoad{5}
++	assert loads[0].grams == 15
++}

@@ -1,0 +1,68 @@
+diff --git a/vlib/v/tests/options/option_mut_param_fn_value_test.v b/vlib/v/tests/options/option_mut_param_fn_value_test.v
+index e2e842bbc0fabb50f22b57157b118ce030d55a3b..050df5b17eb7f6f0cc988e6e91500f4ab914ac55 100644
+--- a/vlib/v/tests/options/option_mut_param_fn_value_test.v
++++ b/vlib/v/tests/options/option_mut_param_fn_value_test.v
+@@ -162,3 +162,45 @@ fn test_fn_typed_fields() {
+ 	ops.f(mut none_pt)
+ 	assert none_pt == none
+ }
++
++fn test_closure_captures_param_of_fn_literal() {
++	bump := fn (mut a ?Point) int {
++		read := fn [a] () int {
++			return point_of(a).x
++		}
++		count := fn [mut a] () int {
++			if mut p := a {
++				p.x += 10
++				return p.x
++			}
++			return -1
++		}
++		if mut p := a {
++			p.x++
++		}
++		return read() * 100 + count()
++	}
++	mut pt := ?Point(Point{1, 2})
++	assert bump(mut pt) == 111
++	assert point_of(pt) == Point{2, 2}
++	mut none_pt := ?Point(none)
++	assert bump(mut none_pt) == -101
++	sum := fn (mut a ?[]int) int {
++		add := fn [a] (n int) int {
++			v := a or { return -1 }
++			return v[0] + n
++		}
++		return add(5)
++	}
++	mut ints := ?[]int([1, 2])
++	assert sum(mut ints) == 6
++	ref_x := fn (mut a ?&Point) int {
++		read := fn [a] () int {
++			p := a or { return -1 }
++			return p.x
++		}
++		return read()
++	}
++	mut ref := ?&Point(&Point{3, 4})
++	assert ref_x(mut ref) == 3
++}
+diff --git a/vlib/v/transform/fn.v b/vlib/v/transform/fn.v
+index 2b2edf65201a059e0086129d70df1882339f5ad2..6540489be6c42ebbfc010bd70ec3706ee5992c73 100644
+--- a/vlib/v/transform/fn.v
++++ b/vlib/v/transform/fn.v
+@@ -12727,6 +12727,13 @@ fn (mut t Transformer) lift_fn_literal(_id NodeId, node Node) NodeId {
+ 					// Mutable parameter captures retain the caller's array header reference.
+ 					capture_type = t.trim_pointer_type(capture_type)
+ 					capture_array_param_snapshots[child.value] = true
++				} else if t.mut_param_values[child.value] && !t.pointer_value_rvalues[child.value]
++					&& has_shape(capture_type, .pointer_option) {
++					// A `mut a ?T` parameter of a function literal has the type of its slot,
++					// `&?T`. As in a named function, the closure captures the option. A view
++					// parameter is read below (mut_optional_view_read), `?&T` from its slot.
++					capture_type = t.trim_pointer_type(capture_type)
++					capture_heap_snapshots[child.value] = t.mut_optional_view_param(child.value) == none
+ 				}
+ 				if child.value in t.heaped_amp_locals && is_pointer_type(capture_type) {
+ 					capture_type = t.trim_pointer_type(capture_type)

@@ -1,0 +1,2 @@
+vlib/v/tests/options/option_mut_param_fn_value_test.v
+vlib/v/transform/fn.v
