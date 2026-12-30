@@ -1,0 +1,8 @@
+struct Box[T] {
+	value T
+}
+struct Item {
+	size int = Box{value: 4}.value
+}
+items := map[string]Item{}
+println(items['a'].size)
