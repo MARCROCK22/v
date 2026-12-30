@@ -1,0 +1,6 @@
+import lib
+
+fn main() {
+	// build 2
+	println(lib.time())
+}

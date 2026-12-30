@@ -1,0 +1,3 @@
+unset CI GITHUB_JOB GITHUB_ACTIONS; export VMODULES=$PWD/modules V3CACHE=$VTMP/v3; cd app; last=
+for n in 1 2 3; do sleep 1.1; cp ../steps/$n.txt main.v; if "$V" $F -o prog . > log 2>&1; then o=$(./prog 2>&1); [ "$o" = "$last" ] && echo "$n: the time of the build before" || echo "$n: a new time"; last=$o
+  else echo "$n: not built"; grep -m4 -aE 'error|panic|unknown' log >&2; fi; done
