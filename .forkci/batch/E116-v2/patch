@@ -1,0 +1,81 @@
+diff --git a/vlib/v/parser/parser.v b/vlib/v/parser/parser.v
+index 5e80618ce75b3006bfdf8b1af1a8a1458fe18f35..a47a1690d0450f5c16e5004a13649b52dd3ca563 100644
+--- a/vlib/v/parser/parser.v
++++ b/vlib/v/parser/parser.v
+@@ -15754,7 +15754,8 @@ fn (mut p Parser) index_expr(lhs flat.NodeId) flat.NodeId {
+ 	first_node := p.a.node(first)
+ 	if p.tok == .comma && lhs_node.kind == .ident && type_name_can_init(lhs_node.value)
+ 		&& first_node.kind == .ident
+-		&& !generic_struct_init_suffix_arg_can_be_type(first_node.value_text()) {
++		&& !generic_struct_init_suffix_arg_can_be_type(first_node.value_text())
++		&& !p.lowercase_type_name_starts_struct_init(first_node.value_text()) {
+ 		p.record_diagnostic('unexpected token `,`, expecting `]`', p.tok_pos)
+ 		for p.tok != .rsbr && p.tok != .eof {
+ 			p.next()
+@@ -18612,7 +18613,8 @@ fn (mut p Parser) current_generic_struct_init_suffix_followed_by_lcbr() bool {
+ 		return false
+ 	}
+ 	for arg in args {
+-		if !generic_struct_init_suffix_arg_can_be_type(arg) {
++		if !generic_struct_init_suffix_arg_can_be_type(arg)
++			&& !p.lowercase_type_name_starts_struct_init(arg) {
+ 			return false
+ 		}
+ 	}
+diff --git a/vlib/v/parser/parser_unit_test.v b/vlib/v/parser/parser_unit_test.v
+index f6d3c23f8d085b6fbf69061daa3ffc6a7a2a4e33..c63cbe66b3dc4a1e99796930cd8c7a9af299397e 100644
+--- a/vlib/v/parser/parser_unit_test.v
++++ b/vlib/v/parser/parser_unit_test.v
+@@ -808,6 +808,18 @@ fn test_unexpected_token_diagnostics() {
+ 	assert bracket[0].message == 'unexpected token `}`, expecting `]`'
+ }
+ 
++fn test_struct_literal_with_a_lowercase_type_argument() {
++	body := 'struct thing {}\n\nstruct Pair[A, B] {}\n\nfn main() {\n\t_ := Pair[thing, int]{}\n}\n'
++	for attr in ['generated', 'translated'] {
++		a := parse_unit_source('@[${attr}]\nmodule main\n\n' + body)
++		assert unit_node(a, .struct_init).value_text() == 'Pair[thing, int]'
++	}
++	generated := parse_unit_source('@[generated]\nmodule main\n\nstruct thing {}\n\nstruct box[T] {}\n\nfn main() {\n\t_ := box[thing]{}\n}\n')
++	assert unit_node(generated, .struct_init).value_text() == 'box[thing]'
++	diags := parse_unit_errors('struct Pair[A, B] {}\n\nfn main() {\n\tsize := 1\n\t_ := Pair[size, int]{}\n}\n')
++	assert diags[0].message == 'unexpected token `,`, expecting `]`'
++}
++
+ fn test_unclosed_construct_diagnostics() {
+ 	cases := {
+ 		'fn f() {':                    'unexpected eof, expecting `}`'
+diff --git a/vlib/v/tests/generated_module_29413/generated_module_29413_test.v b/vlib/v/tests/generated_module_29413/generated_module_29413_test.v
+index b645dab7a11afed3ac1b27113b438b740c722a30..fe9f81096e878d4324d1ac041a9430ce5b015bac 100644
+--- a/vlib/v/tests/generated_module_29413/generated_module_29413_test.v
++++ b/vlib/v/tests/generated_module_29413/generated_module_29413_test.v
+@@ -51,6 +51,11 @@ interface _zbr_ty_Summer {
+ 	sumAll() int
+ }
+ 
++struct Pair[A, B] {
++	first  A
++	second B
++}
++
+ struct _zbr_ty_Holder {
+ 	inner struct {
+ 		xPos int
+@@ -135,6 +140,17 @@ fn test_struct_literals_and_methods() {
+ 	assert sizeof(_zbr_ty_Point) == 2 * sizeof(int)
+ }
+ 
++fn test_struct_literal_with_several_type_arguments() {
++	pair := Pair[_zbr_ty_Point, int]{
++		first:  _zbr_ty_Point.new(3)
++		second: 4
++	}
++	assert pair.first.xPos == 3
++	assert pair.second == 4
++	assert Pair[int, _zbr_ty_Color]{5, .greenLight}.second == .greenLight
++	assert Pair[_zbr_ty_Meters, _zbr_ty_Color]{}.second == .red
++}
++
+ fn test_enums_aliases_sum_types_and_interfaces() {
+ 	c := _zbr_ty_Color.greenLight
+ 	assert c == .greenLight
