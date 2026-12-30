@@ -637,6 +637,8 @@ fn (t &Transformer) concrete_sum_variants_for_candidate(sum_name_id u32) []u32 {
 	args := syntax.generic_app_args()
 	is_generic := syntax.generic_app_valid()
 	if variants := t.sum_types.type_ids(sum_name_id) {
+		// The table has the sum types of every module by their short names too.
+		if !is_generic && t.bare_sum_name_names_local_type(sum_name_id) { return []u32{} }
 		if is_generic {
 			params := t.sum_generic_params_for_base_id(syntax.generic_app_base())
 			if params.len == args.len && params.len > 0 {
@@ -856,6 +858,10 @@ fn (mut t Transformer) transform_is_expr(id NodeId, node Node) NodeId {
 		return t.make_infix(.ne, object, t.a.add(.nil_literal))
 	}
 	resolved_clean_type := t.resolve_sum_name(clean_type)
+	dbg_n := source_type_name(clean_type)
+	if dbg_n.contains('Real') || dbg_n.contains('Choice') || dbg_n.contains('Value') {
+		eprintln('DBG is expr_type=${source_type_name(expr_type)} clean=${dbg_n} resolved=${source_type_name(resolved_clean_type)} concrete=${source_type_name(concrete_expr_type)} fn=${t.cur_fn_name}')
+	}
 	if clean_type == 0 || !t.sum_types.contains(resolved_clean_type) {
 		return t.make_bool_literal(true)
 	}
@@ -1982,7 +1988,10 @@ fn (mut t Transformer) wrap_sum_value_with_storage(expr_id NodeId, target_sum_id
 		return t.wrap_sum_value_with_storage(t.first_child(expr), target_sum_id, storage_boundary)
 	}
 	constructor_type := match expr.kind {
-		.cast_expr, .struct_init { t.normalize_type_alias(expr.source_value_id()) }
+		.cast_expr { t.normalize_type_alias(expr.source_value_id()) }
+		.struct_init {
+			t.normalize_type_alias(t.written_type_name(expr_id, expr.source_value_id()))
+		}
 		else { u32(0) }
 	}
 	if t.resolve_sum_name(constructor_type) == resolved_sum_source_id_6 {

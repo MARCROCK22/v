@@ -25438,6 +25438,47 @@ fn transform_is_anonymous_struct_name(name_id u32) bool {
 	return query.has(.anon_struct_prefix) || query.has(.anon_union_prefix)
 }
 
+// written_type_name resolves the bare names in the type `type_id` of the literal `id` through the
+// selective imports of the file that wrote it. The type tables list the types of every module by
+// their short names too, so a name left bare can be taken for one of another module.
+fn (t &Transformer) written_type_name(id NodeId, type_id u32) u32 {
+	if type_id == 0 || isnil(t.tc) { return type_id }
+	shape := source_type_shape(type_id)
+	syntax := source_type_syntax(type_id)
+	if shape.has(.array_type) {
+		elem := syntax.raw_base()
+		written := t.written_type_name(id, elem)
+		return if written == elem { type_id } else { array_of(written) }
+	}
+	if shape.has(.map_type) && syntax.bracket_closed() {
+		key := syntax.bracket_raw_inner()
+		value := syntax.raw_base()
+		written_key := t.written_type_name(id, key)
+		written_value := t.written_type_name(id, value)
+		if written_key == key && written_value == value { return type_id }
+		return map_of(written_key, written_value)
+	}
+	if shape.has(.leading_bracket) && syntax.bracket_closed() {
+		elem := syntax.raw_base()
+		written := t.written_type_name(id, elem)
+		if written == elem { return type_id }
+		return flat.source_type_composition_two(.concat, syntax.bracket_prefix(), written)
+	}
+	is_generic := syntax.generic_app_valid()
+	base := if is_generic { syntax.generic_app_base() } else { type_id }
+	if is_dotted_type(base) { return type_id }
+	selected := t.selective_import_type_name_for_file(t.cur_file, base) or { return type_id }
+	// A node made after parsing is a copy of a written literal, as in a `$for` body, or a
+	// specialized `T{}`. In the second one, a bare name is a type that the program declares.
+	if int(id) >= t.a.parsed_node_count && (base in t.tc.structs || t.tc.sum_types.contains(base)
+		|| base in t.tc.enum_names || base in t.tc.interface_names
+		|| t.tc.type_aliases.contains(base)) {
+		return type_id
+	}
+	if !is_generic { return selected }
+	return flat.source_type_composition_two(.concat, selected, syntax.generic_app_legacy_suffix())
+}
+
 // transform_struct_init transforms transform struct init data for transform.
 fn (mut t Transformer) transform_struct_init(id NodeId, node Node) NodeId {
 	if node.flags & flat.node_flag_deferred_generic_init != 0 && !isnil(t.tc) {
@@ -25457,7 +25498,7 @@ fn (mut t Transformer) transform_struct_init(id NodeId, node Node) NodeId {
 		}
 	}
 	if node.value_text().len > 0 {
-		clean_value_id := t.normalize_type_alias(node.source_value_id())
+		clean_value_id := t.normalize_type_alias(t.written_type_name(id, node.source_value_id()))
 		// After specialization T{...} can denote scalar or array values.
 		if node.children_count > 0 && (is_numeric_type_name(clean_value_id)
 			|| is_array_type(clean_value_id) || t.is_fixed_array_type(clean_value_id)) {
@@ -26550,7 +26591,7 @@ fn (mut t Transformer) comptime_type_expr_type(id NodeId) ?u32 {
 			return typ_id
 		}
 		if node.value_text().len > 0 {
-			return t.normalize_type_in_module(node.source_value_id(), t.cur_module)
+			return t.normalize_type_in_module(t.written_type_name(id, node.source_value_id()), t.cur_module)
 		}
 		return none
 	}
@@ -30568,6 +30609,19 @@ fn (t &Transformer) infer_decl_type(node &Node) u32 {
 		if rhs.kind == .cast_expr && rhs.value_text().len > 0 {
 			target_id := t.normalize_type_alias(t.checker_type_for_spelling(rhs_id, rhs.source_value_id()))
 			if decl_type_is_usable(target_id) { return target_id }
+		}
+		if rhs.kind in [.map_init, .array_init] {
+			spelled := if rhs.kind == .map_init && rhs.typ == 0 {
+				rhs.source_value_id()
+			} else {
+				rhs.typ
+			}
+			written := t.written_type_name(rhs_id, spelled)
+			dbg_n := source_type_name(spelled)
+			if dbg_n.contains('Real') || dbg_n.contains('Choice') || dbg_n.contains('Value') {
+				eprintln('DBG decl spelled=${dbg_n} written=${source_type_name(written)} fn=${t.cur_fn_name}')
+			}
+			if written != spelled { return t.normalize_type_alias(written) }
 		}
 	}
 	if !isnil(t.tc) && node.children_count > 0 {
