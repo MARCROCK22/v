@@ -1,0 +1,2 @@
+main.v:8:15: error: $for expects a type name or variable name to be used here, but Settings is not a type or variable name
+main.v:11:10: error: undefined ident: `missing`

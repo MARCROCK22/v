@@ -1,0 +1,10 @@
+module unknowns
+
+pub struct Item {
+pub:
+	n int
+}
+
+pub fn make(n int) Item {
+	return Item{n}
+}

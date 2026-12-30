@@ -1,0 +1,200 @@
+diff --git a/vlib/v/tests/generics/generic_call_arg_in_open_generic_body_test.v b/vlib/v/tests/generics/generic_call_arg_in_open_generic_body_test.v
+index f36dc8399d82eb88ea525efefbbec6abae5baf8f..c9c1611f176d4070c991e083f6c81586478fc94d 100644
+--- a/vlib/v/tests/generics/generic_call_arg_in_open_generic_body_test.v
++++ b/vlib/v/tests/generics/generic_call_arg_in_open_generic_body_test.v
+@@ -52,3 +52,61 @@ fn test_implicit_names_in_argument_of_a_generic_call() {
+ 	assert long_tags(item) == "['bc']"
+ 	assert sorted_tags(item) == "['bc', 'a']"
+ }
++
++fn same[T](v T) T {
++	return v
++}
++
++// `v` is declared again, as one of several variables.
++fn several_locals[T](x T) string {
++	mut out := ''
++	if out == '' {
++		v := [x]
++		out += show(same(v))
++	}
++	v, w := x, 1
++	y := same(v)
++	z := same(w)
++	return '${out} ${show(y)} ${show(z)}'
++}
++
++// The values are read before the new variables exist.
++fn exchanged_locals[T](x T) string {
++	a, b := x, [x]
++	mut out := show(same(a))
++	if out != '' {
++		b2, _, mut a2 := a, 0, b.clone()
++		c := same(b2)
++		a2 << x
++		d := same(a2)
++		out += ' ${show(c)} ${show(d)}'
++	}
++	e := same(b)
++	return '${out} ${show(e)}'
++}
++
++fn loop_locals[T](x T) string {
++	mut out := ''
++	if out == '' {
++		v := [x]
++		out += show(same(v))
++	}
++	for i, v := 0, x; i < 2; i++ {
++		y := same(v)
++		out += ' ${show(y)}'
++	}
++	for v in 0 .. 2 {
++		z := same(v)
++		out += ' ${show(z)}'
++	}
++	return out
++}
++
++fn test_locals_of_a_declaration_with_several_variables() {
++	assert several_locals(1) == '[1] 1 1'
++	assert several_locals('s') == "['s'] s 1"
++	assert exchanged_locals(2) == '2 2 [2, 2] [2]'
++	assert exchanged_locals('t') == "t t ['t', 't'] ['t']"
++	assert loop_locals(3) == '[3] 3 3 0 1'
++	assert loop_locals('u') == "['u'] u u 0 1"
++}
+diff --git a/vlib/v/transform/monomorphize.v b/vlib/v/transform/monomorphize.v
+index f745a6e6d8882cf746b99bd4c5fb5e1524fedc34..d3a9e67c32a6671c9ff46e88408146ac73252ec9 100644
+--- a/vlib/v/transform/monomorphize.v
++++ b/vlib/v/transform/monomorphize.v
+@@ -11573,11 +11573,71 @@ fn (mut t Transformer) clone_generic_node_with_return_context(id NodeId, args_id
+ 					}
+ 				}
+ 			}
++		} else if cloned_decl.children_count > 3
++			&& t.multi_assign_rhs_count(cloned_decl) == t.multi_assign_lhs_count(cloned_decl) {
++			t.record_cloned_multi_decl_types(node, cloned_decl)
+ 		}
+ 	}
+ 	return clone_id
+ }
+ 
++// record_cloned_multi_decl_types records the types of the locals of `a, b := x, y`,
++// as clone_generic_node_from does for a declaration of one variable. The values see
++// the bindings from before the declaration, so all types are read first.
++fn (mut t Transformer) record_cloned_multi_decl_types(node Node, cloned Node) {
++	lhs_ids := t.multi_assign_lhs_ids(cloned)
++	mut value_types := []u32{cap: lhs_ids.len}
++	for i in 0 .. lhs_ids.len {
++		mut value_type := u32(0)
++		if t.cloning_comptime_for_depth == 0
++			|| !t.subtree_references_comptime_for_vars(t.multi_assign_rhs_id(node, i)) {
++			value_type = t.cloned_decl_value_type(t.multi_assign_rhs_id(cloned, i))
++		}
++		value_types << value_type
++	}
++	for i, lhs_id in lhs_ids {
++		lhs := t.node_value(lhs_id)
++		if lhs.kind != .ident || lhs.value_text() == '_' || value_types[i] == 0
++			|| t.generic_arg_is_unresolved(value_types[i]) {
++			continue
++		}
++		t.annotate(lhs_id, value_types[i])
++		t.record_cloned_local_type(lhs.value_text(), value_types[i])
++	}
++}
++
++// cloned_decl_value_type returns the type of a local that a generic clone declares
++// with the value `rhs_id`. It keeps an alias of the value.
++fn (mut t Transformer) cloned_decl_value_type(rhs_id NodeId) u32 {
++	rhs_node := t.node_value(rhs_id)
++	call_alias_type := t.generic_clone_decl_alias_type(rhs_id)
++	rhs_raw_typ := if call_alias_type != 0 {
++		call_alias_type
++	} else if t.generic_type_text_contains_alias(rhs_node.typ, t.cur_module) {
++		rhs_node.typ
++	} else {
++		u32(0)
++	}
++	rhs_typ := (if rhs_raw_typ != 0 {
++		rhs_raw_typ
++	} else if decl_type_is_usable(rhs_node.typ) && !t.generic_arg_is_unresolved(rhs_node.typ) {
++		rhs_node.typ
++	} else {
++		t.concrete_node_type_name(rhs_node)
++	})
++	return if rhs_typ != 0 { rhs_typ } else { t.node_type(rhs_id) }
++}
++
++fn (mut t Transformer) record_cloned_local_type(name string, typ u32) {
++	if typ == 0 || t.generic_arg_is_unresolved(typ) { return }
++	normalized_typ := if source_type_syntax(typ).main_fragment() {
++		typ
++	} else {
++		t.normalize_type_alias(typ)
++	}
++	t.set_var_type_with_raw(name, normalized_typ, typ)
++}
++
+ fn (mut t Transformer) clone_specialized_comptime_new_marker(node Node, target_id u32) NodeId {
+ 	type_expr := t.a.add_node(Node{
+ 		kind:         .ident
+@@ -12161,26 +12221,7 @@ fn (mut t Transformer) clone_generic_node_from(node Node, args_ids []u32, is_roo
+ 			// that concrete type is more precise than a helper call's broad checker type.
+ 			has_concrete_substituted_type := substituted_node_type_id != node.typ
+ 				&& decl_type_is_usable(cloned_typ) && !t.generic_arg_is_unresolved(cloned_typ)
+-			rhs_node := t.node_value(children[1])
+-			call_alias_type := t.generic_clone_decl_alias_type(children[1])
+-			rhs_raw_typ := if call_alias_type != 0 {
+-				call_alias_type
+-			} else if t.generic_type_text_contains_alias(rhs_node.typ, t.cur_module) {
+-				rhs_node.typ
+-			} else {
+-				u32(0)
+-			}
+-			mut rhs_typ := (if rhs_raw_typ != 0 {
+-				rhs_raw_typ
+-			} else if decl_type_is_usable(rhs_node.typ)
+-				&& !t.generic_arg_is_unresolved(rhs_node.typ) {
+-				rhs_node.typ
+-			} else {
+-				t.concrete_node_type_name(rhs_node)
+-			})
+-			if rhs_typ == 0 {
+-				rhs_typ = t.node_type(children[1])
+-			}
++			rhs_typ := t.cloned_decl_value_type(children[1])
+ 			if !has_concrete_substituted_type && rhs_typ != 0
+ 				&& !t.generic_arg_is_unresolved(rhs_typ) {
+ 				cloned_typ = rhs_typ
+@@ -12196,14 +12237,7 @@ fn (mut t Transformer) clone_generic_node_from(node Node, args_ids []u32, is_roo
+ 			if has_concrete_substituted_type {
+ 				t.annotate(children[0], cloned_typ)
+ 			}
+-			if lhs_typ != 0 && !t.generic_arg_is_unresolved(lhs_typ) {
+-				normalized_lhs_typ := (if source_type_syntax(lhs_typ).main_fragment() {
+-					lhs_typ
+-				} else {
+-					t.normalize_type_alias(lhs_typ)
+-				})
+-				t.set_var_type_with_raw(lhs_clone.value_text(), normalized_lhs_typ, lhs_typ)
+-			}
++			t.record_cloned_local_type(lhs_clone.value_text(), lhs_typ)
+ 		}
+ 	}
+ 	t.substitute_cloned_generic_call_type_args(node, mut children, args_ids)
+@@ -12556,6 +12590,13 @@ fn comptime_pointer_type_binding(cond string) ?(string, string) {
+ 
+ fn (mut t Transformer) seed_cloned_generic_for_in_bindings(node Node, key_id NodeId, val_id NodeId, container_id NodeId) {
+ 	if !t.valid_node_id(container_id) { return }
++	if node.value == '4' {
++		// `for v in low .. high`: the container is the low bound.
++		if t.valid_node_id(key_id) {
++			t.set_var_type(t.node_value(key_id).value, t.range_loop_var_type_name(container_id))
++		}
++		return
++	}
+ 	raw_iter_type_id := t.generic_clone_decl_alias_type(container_id)
+ 	iter_type := (if t.generic_type_text_contains_alias(raw_iter_type_id, t.cur_module) {
+ 		t.trim_all_pointer_type(raw_iter_type_id)
