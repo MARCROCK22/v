@@ -1,0 +1,12 @@
+vlib/v/compiler_tests/dump_error_and_fixed_array_codegen_test.v
+vlib/v/gen/c/stmt.v
+vlib/v/tests/conditions/ifs/if_smartcast_multi_conds_test.v
+vlib/v/tests/conditions/matches/match_smartcast_test.v
+vlib/v/tests/consts/const_if_guard_test.v
+vlib/v/tests/consts/const_test.v
+vlib/v/transform/if.v
+vlib/v/transform/return.v
+vlib/v/transform/transform.v
+vlib/v/types/checker.v
+vlib/v/types/checker_tail.v
+vlib/v/types/checker_tail_stmt.v

@@ -1,0 +1,43 @@
+struct Item {
+	name string
+	size int
+}
+
+enum Color {
+	red
+	green
+}
+
+type Items = []int
+type Text = int | string
+
+fn yes() bool {
+	return true
+}
+
+fn double(n int) int {
+	return n * 2
+}
+
+fn some(n int) ?int {
+	return n
+}
+
+fn total(list []int) int {
+	mut sum := 0
+	for n in list {
+		sum += n
+	}
+	return sum
+}
+
+const x = if yes() {
+	factor := 2
+	[1, 2].map(it * factor)
+} else {
+	[0]
+}
+
+fn main() {
+	println(x)
+}

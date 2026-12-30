@@ -1,0 +1,7 @@
+u8, 0
+int, 0
+i8 quotient, -128
+i8, -2
+u8 power, 0
+i64 quotient that overflows
+end

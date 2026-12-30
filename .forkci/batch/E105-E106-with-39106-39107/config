@@ -1,0 +1,7 @@
+BASE_SHA=8b5595c7eeecc1e94fedbda81ae32bc64e9a4a28
+BASE_RUN_CFG=52624607664
+OSES='ubuntu-24.04'
+FLAGS='default|-cc gcc'
+NEW_PROD=0
+NEAR='vlib/v/types vlib/v/compiler_errors_test.v vlib/v/tests/consts vlib/v/tests/consts_with_complex_init vlib/v/tests/builtin_arrays vlib/arrays vlib/builtin/wchar vlib/math/arithmetic_and_interpolation_test.v'
+

@@ -1,0 +1,284 @@
+diff --git a/vlib/v/tests/conditions/ifs/if_smartcast_multi_conds_test.v b/vlib/v/tests/conditions/ifs/if_smartcast_multi_conds_test.v
+index a68ce7398c9a0558b214709b3b18a7753b6c34e9..51d988784fba8f18308e2e0b05a50cb2d0921501 100644
+--- a/vlib/v/tests/conditions/ifs/if_smartcast_multi_conds_test.v
++++ b/vlib/v/tests/conditions/ifs/if_smartcast_multi_conds_test.v
+@@ -45,3 +45,18 @@ fn test_if_smartcast_multi_conds() {
+ 	println(ret)
+ 	assert ret
+ }
++
++type ConstCondValue = int | string
++
++const const_cond_text = ConstCondValue('abc')
++
++fn test_smartcast_of_a_constant_in_the_same_condition() {
++	mut size := 0
++	if const_cond_text is string && const_cond_text.len == 3 {
++		size = const_cond_text.len
++	}
++	assert size == 3
++	if const_cond_text !is string || const_cond_text.len != 3 {
++		assert false
++	}
++}
+diff --git a/vlib/v/tests/conditions/matches/match_smartcast_test.v b/vlib/v/tests/conditions/matches/match_smartcast_test.v
+index 2b2e9725224dedf765441f74f0286ef9f4aa3812..32a2c45beb718b915be73d73aa9b10d887fd2ab1 100644
+--- a/vlib/v/tests/conditions/matches/match_smartcast_test.v
++++ b/vlib/v/tests/conditions/matches/match_smartcast_test.v
+@@ -161,3 +161,33 @@ fn test_nested_sumtype_leaf_match_and_argument() {
+ 	assert describe_nested_match(c) == 'C:3'
+ 	assert describe_nested_match(pass_nested_match(a)) == 'A:1'
+ }
++
++type ConstMatchValue = bool | int | string
++
++const const_match_number = ConstMatchValue(41)
++const const_match_text = ConstMatchValue('abc')
++
++fn describe_const_match() string {
++	return match const_match_text {
++		bool { 'bool' }
++		int { 'int ${const_match_text + 1}' }
++		string { 'string ${const_match_text.len}' }
++	}
++}
++
++fn test_match_on_a_constant_narrows_it_in_each_branch() {
++	number := match const_match_number {
++		string { const_match_number.len }
++		bool { 0 }
++		int { const_match_number + 1 }
++	}
++	assert number == 42
++	mut text := ''
++	match const_match_text {
++		int { text = const_match_text.str() }
++		string { text = const_match_text + '!' }
++		else {}
++	}
++	assert text == 'abc!'
++	assert describe_const_match() == 'string 3'
++}
+diff --git a/vlib/v/tests/consts/const_test.v b/vlib/v/tests/consts/const_test.v
+index ab2caa08b59b43c157787c024a9079cc8fd6802c..854125db1ecb60e5975f52fa5282bd1b4d5d105f 100644
+--- a/vlib/v/tests/consts/const_test.v
++++ b/vlib/v/tests/consts/const_test.v
+@@ -47,6 +47,20 @@ fn test_multistmt_const() {
+ 	assert jkl == false
+ }
+ 
++const mapped_rows = [[1, 2].map(it * it), [3].map(it * it)]
++const mapped_names = [['a', 'b'].map(it + '!')]
++const filtered_squares = [1, 2, 3].map(it * it).filter(it > 1)
++const doubled_lengths = ['a', 'bcd'].map(it.len).map(it * 2)
++
++fn test_type_of_a_map_call_inside_the_value_of_a_const() {
++	assert mapped_rows.str() == '[[1, 4], [9]]'
++	assert mapped_rows[1][0] + 1 == 10
++	assert mapped_names[0].join(' ') == 'a! b!'
++	assert mapped_names.str() == "[['a!', 'b!']]"
++	assert filtered_squares.str() == '[4, 9]'
++	assert doubled_lengths.str() == '[2, 6]'
++}
++
+ const aaa = iopt()?
+ const bbb = sopt()!
+ 
+diff --git a/vlib/v/transform/if.v b/vlib/v/transform/if.v
+index 6c3ca371d7f5041240daf3ef9bb5da653ce7c94e..1a98ed15654083da351870cef6dd4180b6100b97 100644
+--- a/vlib/v/transform/if.v
++++ b/vlib/v/transform/if.v
+@@ -2325,13 +2325,15 @@ fn (mut t Transformer) transform_and_chain_smartcasts(cond_id NodeId) NodeId {
+ 	if cond.children_count < 2 { return cond_id }
+ 	lhs_id, rhs_id := t.operands(cond)
+ 	lhs := t.node_value(lhs_id)
+-	new_lhs := t.transform_and_chain_smartcasts(lhs_id)
+-	lhs_pending := t.take_pending()
++	// Before the transform, which gives a constant its full name: the right operand has `value`,
++	// and not `main.value`.
+ 	lhs_smartcasts := if cond.op == .logical_and {
+ 		t.extract_all_is_exprs(lhs_id)
+ 	} else {
+ 		t.or_chain_smartcasts(lhs_id, rhs_id)
+ 	}
++	new_lhs := t.transform_and_chain_smartcasts(lhs_id)
++	lhs_pending := t.take_pending()
+ 	for info in lhs_smartcasts {
+ 		t.push_smartcast(info.expr_name, info.variant_name, info.sum_type_name)
+ 	}
+diff --git a/vlib/v/transform/return.v b/vlib/v/transform/return.v
+index ef3558ae460731ea5b64ff352ed5220a1b5cae54..14fc18fbf5a2a50f158a278f4e17869cf9adab85 100644
+--- a/vlib/v/transform/return.v
++++ b/vlib/v/transform/return.v
+@@ -1280,6 +1280,7 @@ fn (mut t Transformer) try_expand_return_match(source_return_id NodeId, node Nod
+ 	if val.kind != .match_stmt || val.children_count < 2 { return none }
+ 	match_expr_id := t.first_child(val)
+ 	match_expr := t.checked_node(match_expr_id) or { return none }
++	subject_key := t.expr_key(match_expr_id)
+ 	needs_temp := match_expr.kind !in [.ident, .int_literal, .bool_literal, .string_literal,
+ 		.char_literal]
+ 	subject_drop := if needs_temp { t.match_subject_drop_type(match_expr_id) } else { u32(0) }
+@@ -1320,6 +1321,7 @@ fn (mut t Transformer) try_expand_return_match(source_return_id NodeId, node Nod
+ 	})
+ 	result << t.build_match_chain(actual_expr_id, match_expr_id, branches, 0, MatchTarget{
+ 		use_kind:          .return_value
++		subject_key:       subject_key
+ 		typ:               ret_typ
+ 		source_return:     source_return_id
+ 		subject_drop:      subject_drop
+diff --git a/vlib/v/transform/transform.v b/vlib/v/transform/transform.v
+index f2536fff8d4d71e8fe44d39617ccbd64452ee718..079204d3fe6362b921a4fc0b80b36ab653e75f5c 100644
+--- a/vlib/v/transform/transform.v
++++ b/vlib/v/transform/transform.v
+@@ -31928,6 +31928,7 @@ fn (mut t Transformer) lower_remaining_match_subtree(id NodeId, mut visited []u3
+ fn (mut t Transformer) lower_one_match(node Node) NodeId {
+ 	match_expr_id := t.first_child(node)
+ 	match_expr := t.node_value(match_expr_id)
++	subject_key := t.expr_key(match_expr_id)
+ 	result_type := t.match_expr_type(node)
+ 
+ 	needs_temp := match_expr.kind !in [.ident, .int_literal, .bool_literal, .string_literal,
+@@ -31967,6 +31968,7 @@ fn (mut t Transformer) lower_one_match(node Node) NodeId {
+ 		branches << t.child(node, i)
+ 	}
+ 	if_id := t.build_match_chain(actual_expr_id, match_expr_id, branches, 0, MatchTarget{
++		subject_key:  subject_key
+ 		subject_drop: subject_drop
+ 	})
+ 
+@@ -32002,6 +32004,9 @@ enum MatchUse {
+ struct MatchTarget {
+ 	use_kind          MatchUse
+ 	name              string
++	// The key of the subject as the branches write it, read before the subject is transformed.
++	// That gives a constant its full name: the node of `value` becomes `main.value`.
++	subject_key       string
+ 	typ               u32
+ 	source_return     NodeId
+ 	// The type of a subject temporary that each branch frees before its body, or 0.
+@@ -32020,7 +32025,7 @@ fn (mut t Transformer) build_match_chain(subject NodeId, original NodeId, branch
+ 	mut pushed := 0
+ 	if count == 1 {
+ 		if sc := t.match_type_smartcast_context(subject, t.first_child(branch)) {
+-			pushed = t.push_match_smartcasts(t.expr_key(subject), t.expr_key(original), sc, 0)
++			pushed = t.push_match_smartcasts(t.expr_key(subject), target.subject_key, sc, 0)
+ 		}
+ 	}
+ 	mut ids := t.named_variant_binding_decls(subject, branch)
+@@ -32116,7 +32121,7 @@ fn (mut t Transformer) build_variant_chain(subject NodeId, original NodeId, bran
+ 	cond := t.transform_is_expr(test, t.a.nodes[test])
+ 	sc := t.match_type_smartcast_context(subject, pattern) or { SmartcastContext{} }
+ 	key := t.expr_key(subject)
+-	orig_key := t.expr_key(original)
++	orig_key := target.subject_key
+ 	pushed := if sc.sum_type_name != 0 {
+ 		t.push_match_smartcasts(key, orig_key, sc, source_type_id(display))
+ 	} else {
+@@ -32154,6 +32159,7 @@ fn (mut t Transformer) build_variant_chain(subject NodeId, original NodeId, bran
+ fn (mut t Transformer) build_match_value_stmts(node Node, target_name string, target_type_id u32) []NodeId {
+ 	match_expr_id := t.first_child(node)
+ 	match_expr := t.node_value(match_expr_id)
++	subject_key := t.expr_key(match_expr_id)
+ 	needs_temp := match_expr.kind !in [.ident, .int_literal, .bool_literal, .string_literal,
+ 		.char_literal]
+ 	subject_drop := if needs_temp { t.match_subject_drop_type(match_expr_id) } else { u32(0) }
+@@ -32188,6 +32194,7 @@ fn (mut t Transformer) build_match_value_stmts(node Node, target_name string, ta
+ 	result << t.build_match_chain(actual_expr_id, match_expr_id, branches, 0, MatchTarget{
+ 		use_kind:     .value
+ 		name:         target_name
++		subject_key:  subject_key
+ 		typ:          target_type_id
+ 		subject_drop: subject_drop
+ 	})
+diff --git a/vlib/v/types/checker.v b/vlib/v/types/checker.v
+index c2f90368a2aa491c8c6a672b4494d0acbeabe767..290b20be29a017a51b51ce5cc15a18ed58ce60ab 100644
+--- a/vlib/v/types/checker.v
++++ b/vlib/v/types/checker.v
+@@ -1251,6 +1251,7 @@ pub mut:
+ 	vls_typed_bodies                 map[int]bool // the generic functions whose bodies were typed so
+ 	keep_placeholder_types           bool         // a fork keeps the types that are a type parameter itself, which the cache of types leaves out
+ 	placeholder_types                map[int]Type // those types
++	typing_initializers              bool         // the types of constants and globals are collected, before their values are checked
+ 	incremental                      &IncrementalCheck = unsafe { nil } // what an incremental check keeps (see start_incremental_check)
+ 	capture_items                    bool                  // each body checked notes where its diagnostics end (see incremental_capture)
+ 	item_marks                       []IncrementalItemMark // those notes
+@@ -5985,6 +5986,10 @@ pub fn (tc &TypeChecker) keeps_bare_global_of(module_name string, name string) b
+ fn (mut tc TypeChecker) resolve_inferred_global_types_of(a &flat.FlatAst, entries []i32) {
+ 	tc.cur_module = ''
+ 	tc.cur_file = ''
++	tc.typing_initializers = true
++	defer {
++		tc.typing_initializers = false
++	}
+ 	for tl_idx in entries {
+ 		node := a.nodes[tl_idx]
+ 		match node.kind {
+@@ -6748,6 +6753,10 @@ fn (mut tc TypeChecker) resolve_const_types_of(const_exprs map[string]flat.NodeI
+ 	}
+ 	saved_module := tc.cur_module
+ 	saved_file := tc.cur_file
++	tc.typing_initializers = true
++	defer {
++		tc.typing_initializers = false
++	}
+ 	// Fixed-array constants have a complete storage type from their outer
+ 	// literal shape. Publish that type before resolving their element values so
+ 	// addressed references such as `&a[0]` can type-check inside `a` itself.
+diff --git a/vlib/v/types/checker_tail.v b/vlib/v/types/checker_tail.v
+index fafbec7a3b4e733df8ceae9f0895e8ab8700207e..0c188440f4b735eee4650e31bae7b0e865f964da 100644
+--- a/vlib/v/types/checker_tail.v
++++ b/vlib/v/types/checker_tail.v
+@@ -19125,8 +19125,30 @@ fn is_fn_type_id(type_id u32) bool {
+ 	return shape.has(.function_compact) || shape.has(.function_spaced)
+ }
+ 
++// initializer_map_elem_type is the type of the elements that `.map()` returns in the value of a
++// constant or a global: `unsafe { [1, 2].map(it * 2) }`. The type of such a value is needed before
++// the value is checked. In a function, the check of the call gives the type.
++fn (tc &TypeChecker) initializer_map_elem_type(node &flat.Node) ?Type {
++	if !tc.typing_initializers {
++		return none
++	}
++	// Only the scopes change, and they are the same again at the end.
++	mut mtc := unsafe { &TypeChecker(voidptr(tc)) }
++	elem_type := mtc.array_map_elem_type(*node, false)
++	if elem_type is Void || type_contains_unknown(elem_type) {
++		return none
++	}
++	return elem_type
++}
++
+ // array_map_return_elem_type supports array map return elem type handling for TypeChecker.
+ fn (mut tc TypeChecker) array_map_return_elem_type(node flat.Node) Type {
++	return tc.array_map_elem_type(node, true)
++}
++
++// array_map_elem_type is the type of the elements that `.map()` returns. With `check`, the argument
++// is checked first, which reports its errors and records the types in it.
++fn (mut tc TypeChecker) array_map_elem_type(node flat.Node, check bool) Type {
+ 	if node.children_count < 2 {
+ 		return builtin_void_type
+ 	}
+@@ -19154,7 +19176,7 @@ fn (mut tc TypeChecker) array_map_return_elem_type(node flat.Node) Type {
+ 	// Otherwise chained/nested `.map()` expressions retain a provisional
+ 	// `[]unknown` type and poison generic inference at their call site. Lambda
+ 	// bodies are checked separately with their own parameter scope.
+-	if arg.kind !in [.lambda_expr, .fn_literal] {
++	if check && arg.kind !in [.lambda_expr, .fn_literal] {
+ 		// This only finds the element type; the argument is checked again with the call,
+ 		// so its scopes mustn't take ownership drop slots here as well.
+ 		$if ownership ? {
+diff --git a/vlib/v/types/checker_tail_stmt.v b/vlib/v/types/checker_tail_stmt.v
+index 6dd8416c15be7ae6814c208821d0bb46750b5f99..c62fb274299f3cd86ef893f0f9510aabc75dc353 100644
+--- a/vlib/v/types/checker_tail_stmt.v
++++ b/vlib/v/types/checker_tail_stmt.v
+@@ -21167,7 +21167,8 @@ fn (tc &TypeChecker) infer_unannotated_expr_type(id flat.NodeId, node &flat.Node
+ 								'pop' { return array_elem_type(clean_array) }
+ 								'str' { return builtin_string_type }
+ 								'map' {
+-									return tc.array_map_result_type_from_receiver(clean_type, unknown_type('array.map'))
++									elem_type := tc.initializer_map_elem_type(node) or { unknown_type('array.map') }
++									return tc.array_map_result_type_from_receiver(clean_type, elem_type)
+ 								}
+ 								else {}
+ 							}
