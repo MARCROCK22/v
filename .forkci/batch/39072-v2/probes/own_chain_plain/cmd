@@ -1,0 +1,1 @@
+"$V" $F run . 2>&1 | grep -oE "unknown [a-z ]+: .*" | sort | uniq -c | sed "s/^ *//"

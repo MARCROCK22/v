@@ -1,0 +1,8 @@
+BASE_SHA=8b5595c7eeecc1e94fedbda81ae32bc64e9a4a28
+BASE_RUN_CFG=52624607664
+OSES='ubuntu-24.04'
+FLAGS='default|-cc gcc|-no-parallel'
+NEW_PROD=0
+NEAR='vlib/v/tests/aliases vlib/v/types vlib/v/tests/maps vlib/v/compiler_tests/alias_sort_operator_test.v vlib/v/compiler_tests/alias_str_array_method_it_test.v vlib/v/compiler_tests/alias_str_cross_module_call_test.v vlib/v/compiler_tests/array_map_alias_if_expr_test.v vlib/v/compiler_tests/map_aliases_assignment_and_incremental_codegen_test.v vlib/v/compiler_tests/generic_short_struct_alias_method_codegen_test.v vlib/v/compiler_tests/generic_receiver_alias_optional_method_test.v vlib/v/compiler_tests/orm_alias_method_visibility_test.v vlib/v/gen/fastc/array_alias_append_test.v vlib/v/gen/fastc/fixed_array_alias_test.v vlib/v/gen/fastc/underlying_alias_type_test.v'
+
+NEW_PROD=0
