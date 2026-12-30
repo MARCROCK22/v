@@ -1,0 +1,2 @@
+main.v:40:20: error: expression does not return a value
+main.v:40:20: error: undefined ident: `b`

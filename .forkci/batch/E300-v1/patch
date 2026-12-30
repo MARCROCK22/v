@@ -1,0 +1,279 @@
+diff --git a/vlib/v/tests/comptime/comptime_for_narrowed_variable_test.v b/vlib/v/tests/comptime/comptime_for_narrowed_variable_test.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..33f6cd9462ac3c4cc5adca72bd34316764efa9a2
+--- /dev/null
++++ b/vlib/v/tests/comptime/comptime_for_narrowed_variable_test.v
+@@ -0,0 +1,189 @@
++// The source of a `$for` loop can be a variable that `is`, a `match` or a check for `none` narrows.
++// The loop then iterates over the narrowed type, as every other use of the variable does.
++struct Inner {
++	low  int
++	high int
++}
++
++struct Circle {
++	radius int
++	inner  Inner
++}
++
++struct Square {
++	side int
++}
++
++enum Color {
++	red
++	green
++}
++
++type Shape = Circle | Color | Square
++
++interface Figure {
++	inner Inner
++}
++
++struct Holder {
++	shape Shape
++}
++
++fn names_after_is(shape Shape) []string {
++	mut found := []string{}
++	if shape is Circle {
++		$for field in shape.fields {
++			found << field.name
++		}
++		$for field in shape.inner.fields {
++			found << field.name
++		}
++	} else if shape is Square {
++		$for field in shape.fields {
++			found << '${field.name}=${shape.$(field.name)}'
++		}
++	} else if shape is Color {
++		$for value in shape.values {
++			found << value.name
++		}
++	}
++	return found
++}
++
++fn names_after_is_generic[T](_ T, shape Shape) []string {
++	mut found := []string{}
++	if shape is Circle {
++		$for field in shape.fields {
++			found << field.name
++		}
++		$for field in shape.inner.fields {
++			found << field.name
++		}
++	} else if shape is Square {
++		$for field in shape.fields {
++			found << '${field.name}=${shape.$(field.name)}'
++		}
++	} else if shape is Color {
++		$for value in shape.values {
++			found << value.name
++		}
++	}
++	return found
++}
++
++fn names_in_match(shape Shape) []string {
++	mut found := []string{}
++	match shape {
++		Circle {
++			$for field in shape.fields {
++				found << field.name
++			}
++		}
++		Square {
++			$for field in shape.fields {
++				found << field.name
++			}
++		}
++		Color {
++			$for value in shape.values {
++				found << value.name
++			}
++		}
++	}
++	return found
++}
++
++fn names_after_return(shape Shape) []string {
++	mut found := []string{}
++	if shape !is Square {
++		return found
++	}
++	$for field in shape.fields {
++		found << field.name
++	}
++	return found
++}
++
++fn names_of_a_field(holder Holder) []string {
++	mut found := []string{}
++	if holder.shape is Circle {
++		$for field in holder.shape.fields {
++			found << field.name
++		}
++		$for field in holder.shape.inner.fields {
++			found << field.name
++		}
++	}
++	return found
++}
++
++fn names_of_an_option(square ?Square) []string {
++	mut found := []string{}
++	if square != none {
++		$for field in square.fields {
++			found << field.name
++		}
++	}
++	return found
++}
++
++fn names_of_an_interface(figure Figure) []string {
++	mut found := []string{}
++	$for field in figure.fields {
++		found << field.name
++	}
++	if figure is Circle {
++		$for field in figure.fields {
++			found << field.name
++		}
++	}
++	return found
++}
++
++fn test_variable_narrowed_by_is() {
++	assert names_after_is(Circle{}) == ['radius', 'inner', 'low', 'high']
++	assert names_after_is(Square{ side: 3 }) == ['side=3']
++	assert names_after_is(Color.red) == ['red', 'green']
++}
++
++fn test_variable_narrowed_by_is_in_a_generic_function() {
++	assert names_after_is_generic(1, Circle{}) == ['radius', 'inner', 'low', 'high']
++	assert names_after_is_generic(1, Square{ side: 3 }) == ['side=3']
++	assert names_after_is_generic(1, Color.red) == ['red', 'green']
++}
++
++fn test_variable_narrowed_by_match() {
++	assert names_in_match(Circle{}) == ['radius', 'inner']
++	assert names_in_match(Square{}) == ['side']
++	assert names_in_match(Color.red) == ['red', 'green']
++}
++
++fn test_variable_narrowed_by_an_early_return() {
++	assert names_after_return(Square{}) == ['side']
++	assert names_after_return(Circle{}) == []
++}
++
++fn test_narrowed_field() {
++	assert names_of_a_field(Holder{ shape: Circle{} }) == ['radius', 'inner', 'low', 'high']
++	assert names_of_a_field(Holder{ shape: Square{} }) == []
++}
++
++fn test_option_that_is_not_none() {
++	assert names_of_an_option(Square{}) == ['side']
++	assert names_of_an_option(none) == []
++}
++
++fn test_narrowed_interface() {
++	assert names_of_an_interface(Circle{}) == ['inner', 'radius', 'inner']
++}
++
++fn test_loop_over_the_variants_stays() {
++	shape := Shape(Square{})
++	mut found := []string{}
++	if shape is Square {
++		$for variant in shape.variants {
++			found << typeof(variant.typ).name
++		}
++	}
++	assert found == ['Circle', 'Color', 'Square']
++}
+diff --git a/vlib/v/transform/comptime.v b/vlib/v/transform/comptime.v
+index a42fbe0cc8a15daab37275c1f28b98ae2de4febe..b4e746d3fa974e65729471ab9ffb772a972c672e 100644
+--- a/vlib/v/transform/comptime.v
++++ b/vlib/v/transform/comptime.v
+@@ -320,6 +320,33 @@ fn (t &Transformer) comptime_for_value_type_base(raw_id u32) u32 {
+ 	return typ
+ }
+ 
++// comptime_for_narrowed_base_type returns the type of the source of a loop over `kind` where
++// `if shape is Circle {`, a `match` or a check for `none` narrows it: of `shape` itself, or of the
++// field in `shape.center`. It returns none if nothing is narrowed, or if such a loop cannot iterate
++// over the type.
++fn (mut t Transformer) comptime_for_narrowed_base_type(raw_id u32, kind string) ?u32 {
++	if t.smartcast_stack.len == 0 { return none }
++	mut narrowed := u32(0)
++	mut name := ''
++	for part in source_type_name(t.trimmed_type_id(raw_id)).split('.') {
++		name = if name == '' { part } else { '${name}.${part}' }
++		if smartcast := t.find_smartcast(name) {
++			narrowed = t.smartcast_target_type(smartcast)
++		} else if narrowed != 0 {
++			narrowed = t.comptime_for_field_source_type(narrowed, part) or { return none }
++		}
++	}
++	if narrowed == 0 { return none }
++	narrowed = t.comptime_normalize_type_alias_chain(t.comptime_for_value_type_base(narrowed))
++	can_iterate := match kind {
++		'fields' { t.comptime_field_metas(narrowed).len > 0 }
++		'values' { t.comptime_enum_members(narrowed).len > 0 }
++		'variants' { t.is_sum_type_name(narrowed) }
++		else { false }
++	}
++	return if can_iterate { narrowed } else { none }
++}
++
+ fn (t &Transformer) comptime_resolve_selective_import_type(raw_id u32) u32 {
+ 	clean_id := t.trimmed_type_id(raw_id)
+ 	if clean_id == 0 || isnil(t.tc) || t.cur_file.len == 0 { return clean_id }
+@@ -619,7 +646,9 @@ fn (mut t Transformer) expand_comptime_for(id NodeId, node Node) []NodeId {
+ 				t.comptime_resolve_selective_import_type(source_id)
+ 			}
+ 		} else {
+-			t.comptime_for_base_type(node.typ)
++			t.comptime_for_narrowed_base_type(node.typ, kind) or {
++				t.comptime_for_base_type(node.typ)
++			}
+ 		}
+ 	)
+ 	// An open generic template must survive the pre-monomorph transform pass.
+diff --git a/vlib/v/types/checker.v b/vlib/v/types/checker.v
+index c2f90368a2aa491c8c6a672b4494d0acbeabe767..efb0e3232a835599c113e8f92ab15731e144355e 100644
+--- a/vlib/v/types/checker.v
++++ b/vlib/v/types/checker.v
+@@ -23312,6 +23312,10 @@ fn (mut tc TypeChecker) check_comptime_for_source_type(id flat.NodeId, node flat
+ 		}
+ 		parent_id = next_parent
+ 	}
++	if tc.cur_scope.lookup_id(flat.source_type_id(node.typ_text())) != none
++		&& tc.comptime_for_source_is_narrowed(id, node.typ_text(), parts[1]) {
++		return false
++	}
+ 	source_type := if typ := tc.cur_scope.lookup_id(flat.source_type_id(node.typ_text())) {
+ 		*unalias_type(unwrap_pointer(typ))
+ 	} else {
+@@ -23320,6 +23324,19 @@ fn (mut tc TypeChecker) check_comptime_for_source_type(id flat.NodeId, node flat
+ 	return tc.check_comptime_for_resolved_source(id, node, parts[1], source_type)
+ }
+ 
++// comptime_for_source_is_narrowed reports whether `if shape is Circle {`, a `match` or a check for
++// `none` gives the variable `name` a type that a `$for` loop over `kind` can iterate.
++fn (tc &TypeChecker) comptime_for_source_is_narrowed(id flat.NodeId, name string, kind string) bool {
++	typ := tc.smartcasts[name] or { tc.lexical_smartcast_type(id, name) or { return false } }
++	narrowed := unalias_type(unwrap_pointer(typ))
++	return match kind {
++		'fields' { narrowed is Struct || narrowed is Interface }
++		'values' { narrowed is Enum }
++		'variants' { narrowed is SumType }
++		else { false }
++	}
++}
++
+ fn (mut tc TypeChecker) check_comptime_field_variant_source(id flat.NodeId, node flat.Node, owner flat.NodeId, name string) bool {
+ 	fields := tc.comptime_static_field_cases(tc.a.node(owner).typ)
+ 	for field in fields.cases {

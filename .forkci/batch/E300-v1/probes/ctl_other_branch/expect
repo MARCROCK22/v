@@ -1,0 +1,1 @@
+main.v:43:17: error: iterating over .fields is supported only for structs and interfaces, and shape is neither

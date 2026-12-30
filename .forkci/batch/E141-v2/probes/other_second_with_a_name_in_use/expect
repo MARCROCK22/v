@@ -1,0 +1,2 @@
+main.v:33:6: error: redefinition of `b`
+main.v:34:17: error: iterating over .fields is supported only for structs and interfaces, and b is neither
