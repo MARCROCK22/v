@@ -1,0 +1,564 @@
+diff --git a/vlib/v/driver/driver.v b/vlib/v/driver/driver.v
+index 08b23bd83267562fed1271b40b8ac74c5965499f..e03e4b9a32b40a66d31e3446d3e4339f8f5d0240 100644
+--- a/vlib/v/driver/driver.v
++++ b/vlib/v/driver/driver.v
+@@ -17278,6 +17278,7 @@ pub fn run(args []string) {
+ 			for file in user_files {
+ 				pre_tc.translated_files[file] = true
+ 			}
++			pre_tc.note_declared_type_names()
+ 		}
+ 		if verbose {
+ 			eprintln('  [ttime]   ck collect       ${f64(cvsw.elapsed().microseconds()) / 1000.0:7.2f} ms')
+diff --git a/vlib/v/flat/source_type_syntax.c.v b/vlib/v/flat/source_type_syntax.c.v
+index 5e95537716a986307ffe410dcd12ad5cbfffa96b..44734ff34b0024289f352239a1b675450fdcbc3e 100644
+--- a/vlib/v/flat/source_type_syntax.c.v
++++ b/vlib/v/flat/source_type_syntax.c.v
+@@ -244,6 +244,7 @@ pub fn (syntax &SourceTypeSyntax) application_base() u32 {
+ // generic_app_base returns the cached generic app base query.
+ @[inline]
+ pub fn (syntax &SourceTypeSyntax) generic_app_base() u32 {
++	if syntax.declared_application() { return syntax.application_base() }
+ 	return u32(syntax.scalar(12))
+ }
+ 
+@@ -832,7 +833,15 @@ pub fn (syntax &SourceTypeSyntax) application_valid() bool {
+ // generic_app_valid returns the cached generic app valid query.
+ @[inline]
+ pub fn (syntax &SourceTypeSyntax) generic_app_valid() bool {
+-	return syntax.bool_flags[0] & (u64(1) << 3) != 0
++	return syntax.bool_flags[0] & (u64(1) << 3) != 0 || syntax.declared_application()
++}
++
++// declared_application reports whether the brackets hold the lowercase name of a declared type:
++// the spelling does not tell `Box[thing]` from the fixed array `Thing[size]`.
++@[inline]
++fn (syntax &SourceTypeSyntax) declared_application() bool {
++	return syntax.bool_flags[1] & (u64(1) << 45) != 0
++		&& source_type_names_are_declared(syntax.application_base(), syntax.application_args())
+ }
+ 
+ // bracket_closed returns the cached bracket closed query.
+@@ -1552,6 +1561,7 @@ pub fn (syntax &SourceTypeSyntax) application_args() []u32 {
+ // generic_app_args returns a process-owned immutable array view.
+ @[inline]
+ pub fn (syntax &SourceTypeSyntax) generic_app_args() []u32 {
++	if syntax.declared_application() { return syntax.application_args() }
+ 	return syntax.ids(syntax.span(2))
+ }
+ 
+@@ -1997,6 +2007,7 @@ struct SourceTypeSyntaxParsed {
+ 	generic_app_base                   u32
+ 	generic_app_args                   []u32 = source_type_syntax_empty_ids()
+ 	generic_app_valid                  bool
++	name_application                   bool
+ 	postfix_base                       u32
+ 	postfix_dims                       []u32 = source_type_syntax_empty_ids()
+ 	parameter_type                     u32
+@@ -3355,6 +3366,7 @@ fn source_type_syntax_miss(id u32) &SourceTypeSyntax {
+ 	if parsed.contains_question { bool_flags[1] |= u64(1) << 42 }
+ 	if parsed.contains_union { bool_flags[1] |= u64(1) << 43 }
+ 	if parsed.named_variant_dot_valid { bool_flags[1] |= u64(1) << 44 }
++	if parsed.name_application { bool_flags[1] |= u64(1) << 45 }
+ 	span_count := if parsed.name_packing {
+ 		source_type_syntax_packed_span_len(parsed.voidptr_parts, id) +
+ 			source_type_syntax_packed_span_len(parsed.vls_generic_words, id) +
+@@ -4457,6 +4469,8 @@ fn source_type_syntax_parse_scoped(id u32, raw string, scoped bool) (SourceTypeS
+ 	suffix_bracket_valid := raw.ends_with(']') && last_bracket > 0 && last_bracket + 1 < raw.len - 1
+ 	plain_type_name := raw.len > 0 && ((raw[0] >= `a` && raw[0] <= `z`) || (raw[0] >= `A` && raw[0] <= `Z`) || raw[0] == `_`)
+ 		&& source_type_syntax_plain_name(raw)
++	name_application := application_valid && !generic_app_valid
++		&& source_type_syntax_name_application(raw)
+ 	return SourceTypeSyntaxParsed{
+ 		kind:                               kind
+ 		trimmed:                            clean_id
+@@ -4489,6 +4503,7 @@ fn source_type_syntax_parse_scoped(id u32, raw string, scoped bool) (SourceTypeS
+ 		generic_app_base:                   generic_app_base
+ 		generic_app_args:                   generic_app_args
+ 		generic_app_valid:                  generic_app_valid
++		name_application:                   name_application
+ 		postfix_base:                       postfix_base
+ 		postfix_dims:                       postfix_dims
+ 		parameter_type:                     parameter_type
+@@ -4729,6 +4744,8 @@ fn source_type_syntax_parse_scoped(id u32, raw string, scoped bool) (SourceTypeS
+ 		plain_type_name:                    plain_type_name
+ 		generic_app_legacy_suffix:          if generic_app_valid {
+ 			source_type_syntax_child_range_id(id, raw, source_type_name(generic_app_base).len, raw.len)
++		} else if name_application {
++			source_type_syntax_child_range_id(id, raw, bracket, raw.len)
+ 		} else {
+ 			u32(0)
+ 		}
+@@ -5496,6 +5513,20 @@ fn source_type_syntax_application(text string, transform bool) (u32, []u32, bool
+ 	return source_type_id(base), args, true
+ }
+ 
++// source_type_syntax_name_application reports whether `text`, which is no generic application for
++// the transformer, would be one if the name in its brackets were the name of a type. The name of a
++// type that is declared in a function holds a `@`.
++fn source_type_syntax_name_application(text string) bool {
++	bracket := text.index_u8(`[`)
++	end := source_type_syntax_matching_bracket(text, bracket)
++	if end >= text.len { return false }
++	for c in source_type_query_trim(text[bracket + 1..end]) {
++		if !c.is_letter() && !c.is_digit() && c !in [`_`, `.`, `@`] { return false }
++	}
++	_, _, valid := source_type_syntax_application(text[..bracket + 1] + 'T' + text[end..], true)
++	return valid
++}
++
+ fn source_type_syntax_legacy_parts(text string) []u32 {
+ 	mut parts := source_type_syntax_empty_ids()
+ 	mut brackets := 0
+diff --git a/vlib/v/flat/source_type_syntax_test.v b/vlib/v/flat/source_type_syntax_test.v
+index 6dce9cedefbaf0331c99a34c0171d06d3b2eab78..43b69ddd6923c525c663ad6c0abbb33dca680eed 100644
+--- a/vlib/v/flat/source_type_syntax_test.v
++++ b/vlib/v/flat/source_type_syntax_test.v
+@@ -2481,3 +2481,39 @@ fn test_source_type_syntax_dense_publication_outlives_worker_arenas() {
+ 	assert retained.args() == [source_type_id('[]T'), source_type_id('fn (U) V')]
+ 	assert_source_type_syntax_scalar_views(retained, source_type_syntax_parse(id, raw))
+ }
++
++fn test_lowercase_type_argument_is_told_from_an_array_length() {
++	applications := ['LengthBox[length_thing]', 'main.LengthBox[main.length_thing]',
++		'&LengthBox[length_thing]', '?main.LengthBox[length_thing]',
++		'LengthBox[length_local@local@main_umain]',
++		'main.LengthLocal@local@main_umain[length_thing]']
++	for text in applications {
++		assert !source_type_syntax(source_type_id(text)).generic_app_valid(), text
++	}
++	note_declared_type_name(source_type_id('main.LengthBox'), true)
++	note_declared_type_name(source_type_id('main.LengthItem'), false)
++	note_declared_type_name(source_type_id('shapes.LengthBox'), false)
++	note_declared_type_name(source_type_id('main.length_thing'), false)
++	note_declared_type_name(source_type_id('length_local@local@main_umain'), false)
++	note_declared_type_name(source_type_id('LengthLocal@local@main_umain'), true)
++	// The types of `main` are declared without its name: `main.LengthRow` is not generic.
++	note_declared_type_name(source_type_id('LengthRow'), false)
++	note_declared_type_name(source_type_id('shapes.LengthRow'), true)
++	for text in applications {
++		syntax := source_type_syntax(source_type_id(text))
++		assert syntax.generic_app_valid(), text
++		assert syntax.generic_app_base() == source_type_id(text.all_before('[')), text
++		assert syntax.generic_app_args() == [
++			source_type_id(text.all_after('[').all_before(']')),
++		], text
++		assert syntax.generic_app_legacy_suffix() == source_type_id('[' + text.all_after('[')), text
++	}
++	assert source_type_syntax(source_type_id('shapes.LengthRow[length_thing]')).generic_app_valid()
++	// Other names are still lengths, and only a generic type has type arguments.
++	for text in ['LengthBox[length_count]', 'LengthItem[length_thing]', 'u8[length_thing]',
++		'shapes.LengthBox[length_thing]', '&shapes.LengthBox[length_thing]',
++		'main.LengthRow[length_thing]', 'LengthBox[length_other@local@main_umain]',
++		'LengthBox[length_thing + 1]', 'fn (LengthBox[length_thing]) int', 'map[length_thing]int'] {
++		assert !source_type_syntax(source_type_id(text)).generic_app_valid(), text
++	}
++}
+diff --git a/vlib/v/flat/source_types.c.v b/vlib/v/flat/source_types.c.v
+index 9247940197da0afc6da4194ea2a1ab8b5e2de937..17cbd6c7e0e4a79a2f95de3dcdd019829d71ee03 100644
+--- a/vlib/v/flat/source_types.c.v
++++ b/vlib/v/flat/source_types.c.v
+@@ -434,6 +434,76 @@ fn source_type_flags_capacity() u32 {
+ 	}
+ }
+ 
++const declared_lowercase_type = u8(1) // a short name that starts with a lowercase letter
++const declared_generic_type = u8(2) // a declared name, of a generic type
++const declared_plain_type = u8(4) // a declared name, of another type
++const declared_generic_short_name = u8(8) // the short name of a generic type
++
++// g_source_type_declared holds these marks for the names of declared types, one byte per ID. It
++// stays nil in a program without `@[generated]` and translated files: no other file can declare a
++// type whose name starts with a lowercase letter.
++__global g_source_type_declared &u8
++
++// note_declared_type_name records a declared type for source_type_names_are_declared. The checker
++// calls it before the transformer reads type spellings.
++@[direct_array_access]
++pub fn note_declared_type_name(id u32, is_generic bool) {
++	syntax := source_type_syntax(id)
++	short_id := syntax.unqualified()
++	if short_id == 0 || id > source_type_flags_capacity()
++		|| short_id > source_type_flags_capacity() || syntax.c_qualified() {
++		return
++	}
++	if isnil(g_source_type_declared) {
++		g_source_type_declared = unsafe { &u8(source_type_dense_table_alloc(sizeof(u8))) }
++		if isnil(g_source_type_declared) { return }
++	}
++	first := source_type_name(short_id)[0]
++	mark := if is_generic { declared_generic_type } else { declared_plain_type }
++	unsafe {
++		g_source_type_declared[id] |= mark
++		if is_generic { g_source_type_declared[short_id] |= declared_generic_short_name }
++		if first >= `a` && first <= `z` {
++			g_source_type_declared[short_id] |= declared_lowercase_type
++		}
++	}
++}
++
++// source_type_declared_marks returns what note_declared_type_name recorded for a name.
++@[direct_array_access]
++fn source_type_declared_marks(id u32) u8 {
++	if id > source_type_flags_capacity() { return 0 }
++	return unsafe { g_source_type_declared[id] }
++}
++
++// source_type_names_are_declared reports whether `base_id` ends with the name of a declared generic
++// type, and `args` is the name of one declared type that starts with a lowercase letter.
++@[direct_array_access]
++fn source_type_names_are_declared(base_id u32, args []u32) bool {
++	if isnil(g_source_type_declared) || args.len != 1 { return false }
++	arg_marks := source_type_declared_marks(source_type_syntax(args[0]).unqualified())
++	if arg_marks & declared_lowercase_type == 0 { return false }
++	// The base keeps its prefixes: `&main.Box`, `?Box`, `chan Box`.
++	base := source_type_name(base_id)
++	mut start := base.len
++	for start > 0 && (base[start - 1].is_letter() || base[start - 1].is_digit()
++		|| base[start - 1] in [`_`, `.`, `@`]) {
++		start--
++	}
++	name_id := source_type_id(base[start..].trim_left('.'))
++	mut marks := source_type_declared_marks(name_id)
++	if marks == 0 {
++		// The types of `main` are declared without the name of the module.
++		marks = source_type_declared_marks(source_type_syntax(name_id).main_base())
++	}
++	// `shapes.Box` can be a plain type while the program has a generic `Box`.
++	if marks & (declared_generic_type | declared_plain_type) != 0 {
++		return marks & declared_generic_type != 0
++	}
++	short_marks := source_type_declared_marks(source_type_syntax(name_id).unqualified())
++	return short_marks & declared_generic_short_name != 0
++}
++
+ // source_type_dense_table_alloc returns zeroed process memory for one pointer
+ // or word per ID up to source_type_flags_capacity. The slots hold no pointers a
+ // collector must follow, so plain C memory serves every build mode, and only
+diff --git a/vlib/v/gen/c/cleanc.v b/vlib/v/gen/c/cleanc.v
+index 02c48e4a7c2121367326be3ad7f8f8d8c37526de..54503c4d93f3889360c42ab82c8b5b5f4715bc32 100644
+--- a/vlib/v/gen/c/cleanc.v
++++ b/vlib/v/gen/c/cleanc.v
+@@ -21215,7 +21215,8 @@ fn typeof_display_type_name(name string) string {
+ 		outer_open := name.index_u8(`[`)
+ 		if outer_open > 0 && typeof_display_type_name_matching_bracket(name, outer_open) == name.len - 1 {
+ 			args_text := name[outer_open + 1..name.len - 1]
+-			if !typeof_display_fixed_array_len_text(args_text) {
++			if !typeof_display_fixed_array_len_text(args_text)
++				|| flat.source_type_syntax(flat.source_type_id(name)).generic_app_valid() {
+ 				return name[..outer_open] + '[' + typeof_display_type_name_list(args_text) + ']'
+ 			}
+ 		}
+diff --git a/vlib/v/parser/parser.v b/vlib/v/parser/parser.v
+index 5e80618ce75b3006bfdf8b1af1a8a1458fe18f35..a47a1690d0450f5c16e5004a13649b52dd3ca563 100644
+--- a/vlib/v/parser/parser.v
++++ b/vlib/v/parser/parser.v
+@@ -15754,7 +15754,8 @@ fn (mut p Parser) index_expr(lhs flat.NodeId) flat.NodeId {
+ 	first_node := p.a.node(first)
+ 	if p.tok == .comma && lhs_node.kind == .ident && type_name_can_init(lhs_node.value)
+ 		&& first_node.kind == .ident
+-		&& !generic_struct_init_suffix_arg_can_be_type(first_node.value_text()) {
++		&& !generic_struct_init_suffix_arg_can_be_type(first_node.value_text())
++		&& !p.lowercase_type_name_starts_struct_init(first_node.value_text()) {
+ 		p.record_diagnostic('unexpected token `,`, expecting `]`', p.tok_pos)
+ 		for p.tok != .rsbr && p.tok != .eof {
+ 			p.next()
+@@ -18612,7 +18613,8 @@ fn (mut p Parser) current_generic_struct_init_suffix_followed_by_lcbr() bool {
+ 		return false
+ 	}
+ 	for arg in args {
+-		if !generic_struct_init_suffix_arg_can_be_type(arg) {
++		if !generic_struct_init_suffix_arg_can_be_type(arg)
++			&& !p.lowercase_type_name_starts_struct_init(arg) {
+ 			return false
+ 		}
+ 	}
+diff --git a/vlib/v/parser/parser_unit_test.v b/vlib/v/parser/parser_unit_test.v
+index f6d3c23f8d085b6fbf69061daa3ffc6a7a2a4e33..c63cbe66b3dc4a1e99796930cd8c7a9af299397e 100644
+--- a/vlib/v/parser/parser_unit_test.v
++++ b/vlib/v/parser/parser_unit_test.v
+@@ -808,6 +808,18 @@ fn test_unexpected_token_diagnostics() {
+ 	assert bracket[0].message == 'unexpected token `}`, expecting `]`'
+ }
+ 
++fn test_struct_literal_with_a_lowercase_type_argument() {
++	body := 'struct thing {}\n\nstruct Pair[A, B] {}\n\nfn main() {\n\t_ := Pair[thing, int]{}\n}\n'
++	for attr in ['generated', 'translated'] {
++		a := parse_unit_source('@[${attr}]\nmodule main\n\n' + body)
++		assert unit_node(a, .struct_init).value_text() == 'Pair[thing, int]'
++	}
++	generated := parse_unit_source('@[generated]\nmodule main\n\nstruct thing {}\n\nstruct box[T] {}\n\nfn main() {\n\t_ := box[thing]{}\n}\n')
++	assert unit_node(generated, .struct_init).value_text() == 'box[thing]'
++	diags := parse_unit_errors('struct Pair[A, B] {}\n\nfn main() {\n\tsize := 1\n\t_ := Pair[size, int]{}\n}\n')
++	assert diags[0].message == 'unexpected token `,`, expecting `]`'
++}
++
+ fn test_unclosed_construct_diagnostics() {
+ 	cases := {
+ 		'fn f() {':                    'unexpected eof, expecting `}`'
+diff --git a/vlib/v/tests/generated_module_29413/generated_module_29413_importer_test.v b/vlib/v/tests/generated_module_29413/generated_module_29413_importer_test.v
+index b8308b9740aad9ca2eace28de08be529e30c721c..f5d6f78728b155218253530d607202598d2b5db5 100644
+--- a/vlib/v/tests/generated_module_29413/generated_module_29413_importer_test.v
++++ b/vlib/v/tests/generated_module_29413/generated_module_29413_importer_test.v
+@@ -23,4 +23,5 @@ fn test_imported_generated_generic_struct_literal() {
+ 		value: 'generated'
+ 	}
+ 	assert text.value == 'generated'
++	assert zbrgen._zbr_fn_box(5).value.n == 5
+ }
+diff --git a/vlib/v/tests/generated_module_29413/generated_module_29413_test.v b/vlib/v/tests/generated_module_29413/generated_module_29413_test.v
+index b645dab7a11afed3ac1b27113b438b740c722a30..4c2e326a593dcb4d0907c90d08f05ae2ff0c9738 100644
+--- a/vlib/v/tests/generated_module_29413/generated_module_29413_test.v
++++ b/vlib/v/tests/generated_module_29413/generated_module_29413_test.v
+@@ -33,6 +33,25 @@ struct _zbr_ty_Box[T] {
+ 	value T
+ }
+ 
++struct Box[T] {
++	value T
++}
++
++fn (b Box[T]) read() T {
++	return b.value
++}
++
++struct plainThing {
++	n int
++}
++
++enum plainLevel {
++	low
++	high
++}
++
++type plainCount = int
++
+ struct _zbr_ty_Line {
+ 	_zbr_ty_Point
+ 	endPoint _zbr_ty_Point
+@@ -51,6 +70,11 @@ interface _zbr_ty_Summer {
+ 	sumAll() int
+ }
+ 
++struct Pair[A, B] {
++	first  A
++	second B
++}
++
+ struct _zbr_ty_Holder {
+ 	inner struct {
+ 		xPos int
+@@ -135,6 +159,23 @@ fn test_struct_literals_and_methods() {
+ 	assert sizeof(_zbr_ty_Point) == 2 * sizeof(int)
+ }
+ 
++fn test_struct_literal_with_several_type_arguments() {
++	pair := Pair[_zbr_ty_Point, int]{
++		first:  _zbr_ty_Point.new(3)
++		second: 4
++	}
++	assert pair.first.xPos == 3
++	assert pair.second == 4
++	assert Pair[int, _zbr_ty_Color]{5, .greenLight}.second == .greenLight
++	assert Pair[_zbr_ty_Meters, _zbr_ty_Color]{}.second == .red
++	assert Pair[plainThing, int]{plainThing{6}, 7}.first.n == 6
++	assert _zbr_ty_Box[plainThing]{plainThing{8}}.value.n == 8
++	box := &_zbr_ty_Box[plainThing]{
++		value: plainThing{9}
++	}
++	assert box.value.n == 9
++}
++
+ fn test_enums_aliases_sum_types_and_interfaces() {
+ 	c := _zbr_ty_Color.greenLight
+ 	assert c == .greenLight
+@@ -181,3 +222,47 @@ fn test_anonymous_structs() {
+ 	h := _zbr_ty_Holder{}
+ 	assert h.inner.xPos == 0
+ }
++
++// https://github.com/vlang/v/issues/39103
++fn test_type_arguments_that_begin_with_a_lowercase_letter() {
++	box := Box[plainThing]{
++		value: plainThing{5}
++	}
++	assert box.value.n == 5
++	assert box.read().n == 5
++	assert Box[plainThing]{plainThing{6}}.value.n == 6
++	boxes := [Box[plainThing]{
++		value: plainThing{7}
++	}]
++	assert boxes[0].read().n == 7
++	level := Box[plainLevel]{
++		value: plainLevel.high
++	}
++	assert level.read() == .high
++	count := Box[plainCount]{
++		value: plainCount(3)
++	}
++	assert int(count.read()) == 3
++	assert zbrgen._zbr_fn_box(8).value.n == 8
++	assert zbrgen._zbr_fn_sum(2, 3) == 5
++	assert zbrgen._zbr_fn_same(4, 4)
++	assert !zbrgen._zbr_fn_same(4, 5)
++	assert zbrgen._zbr_fn_weight(6) == 3
++	assert zbrgen._zbr_fn_shelf(7) == 7
++	// The name in the brackets of an array type is still its length.
++	points := [zbrLimit]_zbr_ty_Point{}
++	assert points.len == 2
++	assert points[1].xPos == 0
++}
++
++fn test_type_argument_that_is_declared_in_a_function() {
++	struct localThing {
++		n int
++	}
++
++	box := Box[localThing]{
++		value: localThing{4}
++	}
++	assert box.value.n == 4
++	assert box.read().n == 4
++}
+diff --git a/vlib/v/tests/generated_module_29413/zbrgen/zbrgen_more.v b/vlib/v/tests/generated_module_29413/zbrgen/zbrgen_more.v
+index 947f3ac34000a55909df8bc404ab39dc63804dcd..e7cef9d7eb71d48d018fe61e13a83dd60e37059f 100644
+--- a/vlib/v/tests/generated_module_29413/zbrgen/zbrgen_more.v
++++ b/vlib/v/tests/generated_module_29413/zbrgen/zbrgen_more.v
+@@ -6,6 +6,72 @@ pub:
+ 	value T
+ }
+ 
++pub struct plainItem {
++pub:
++	n int
++}
++
++pub struct Crate[T] {
++pub:
++	value T
++}
++
++pub fn _zbr_fn_box(n int) Crate[plainItem] {
++	return Crate[plainItem]{
++		value: plainItem{n}
++	}
++}
++
++fn (a plainItem) + (b plainItem) plainItem {
++	return plainItem{a.n + b.n}
++}
++
++fn (a Crate[T]) + (b Crate[T]) Crate[T] {
++	return Crate[T]{
++		value: a.value + b.value
++	}
++}
++
++fn (c Crate[T]) open() T {
++	return c.value
++}
++
++fn (c Crate[T]) weight() int {
++	return 3
++}
++
++interface Heavy {
++	weight() int
++}
++
++struct Shelf {
++	Crate[plainItem]
++	label string
++}
++
++// Inside its module a type is written without the name of the module.
++pub fn _zbr_fn_sum(a int, b int) int {
++	sum := _zbr_fn_box(a) + _zbr_fn_box(b)
++	return sum.value.n
++}
++
++pub fn _zbr_fn_same(a int, b int) bool {
++	return _zbr_fn_box(a) == _zbr_fn_box(b)
++}
++
++pub fn _zbr_fn_weight(n int) int {
++	heavy := Heavy(_zbr_fn_box(n))
++	return heavy.weight()
++}
++
++pub fn _zbr_fn_shelf(n int) int {
++	shelf := Shelf{
++		Crate: _zbr_fn_box(n)
++		label: 'top'
++	}
++	return shelf.open().n
++}
++
+ // The types are declared in a sibling file of this module.
+ pub fn _zbr_fn_origin() _zbr_ty_Vec {
+ 	return _zbr_ty_Vec{}
+diff --git a/vlib/v/transform/monomorphize.v b/vlib/v/transform/monomorphize.v
+index f745a6e6d8882cf746b99bd4c5fb5e1524fedc34..abf32c64f8ff26f055a121616defc2e34eb4293f 100644
+--- a/vlib/v/transform/monomorphize.v
++++ b/vlib/v/transform/monomorphize.v
+@@ -14119,7 +14119,8 @@ fn generic_app_parts(typ string) (string, []string, bool) {
+ 	}
+ 	inner := trimmed_transform_text(typ[bracket + 1..bracket_end])
+ 	if typeof_display_is_fixed_array_len_text(inner) && !inner.starts_with('C.')
+-		&& !inner.starts_with('JS.') {
++		&& !inner.starts_with('JS.')
++		&& !source_type_syntax(source_type_id(typ)).generic_app_valid() {
+ 		return '', []string{}, false
+ 	}
+ 	return typ[..bracket], split_generic_args(inner), true
+diff --git a/vlib/v/transform/transform.v b/vlib/v/transform/transform.v
+index f2536fff8d4d71e8fe44d39617ccbd64452ee718..456d5777af22fbb07993a2e069bd17e895d1427d 100644
+--- a/vlib/v/transform/transform.v
++++ b/vlib/v/transform/transform.v
+@@ -29180,7 +29180,8 @@ fn typeof_display_type_text(name string) string {
+ 		outer_open := name.index_u8(`[`)
+ 		if outer_open > 0 && typeof_display_matching_bracket(name, outer_open) == name.len - 1 {
+ 			args_text := name[outer_open + 1..name.len - 1]
+-			if !typeof_display_is_fixed_array_len_text(args_text) {
++			if !typeof_display_is_fixed_array_len_text(args_text)
++				|| source_type_syntax(source_type_id(name)).generic_app_valid() {
+ 				return name[..outer_open] + '[' + typeof_display_type_list(args_text) + ']'
+ 			}
+ 		}
+diff --git a/vlib/v/types/checker.v b/vlib/v/types/checker.v
+index c2f90368a2aa491c8c6a672b4494d0acbeabe767..c8c3d428484b4423785184a1cc2d8723476ced6e 100644
+--- a/vlib/v/types/checker.v
++++ b/vlib/v/types/checker.v
+@@ -5195,6 +5195,32 @@ fn (mut tc TypeChecker) collect_pass1(a &flat.FlatAst, entries []i32, parallel_d
+ 			else {}
+ 		}
+ 	}
++	tc.note_declared_type_names()
++}
++
++// note_declared_type_names tells the readers of type spellings which lowercase names are types.
++// V's naming rules allow such a name only in `@[generated]` and translated files. Elsewhere the
++// `size` of `Thing[size]` is always a constant. The driver calls it again for the files that
++// `-translated` marks after the declarations are collected.
++pub fn (tc &TypeChecker) note_declared_type_names() {
++	if tc.generated_files.len == 0 && tc.translated_files.len == 0 {
++		return
++	}
++	for id, _ in tc.structs {
++		flat.note_declared_type_name(id, id in tc.struct_generic_params)
++	}
++	for id, _ in tc.sum_types.ids {
++		flat.note_declared_type_name(id, id in tc.sum_generic_params)
++	}
++	for id, _ in tc.type_aliases.ids {
++		flat.note_declared_type_name(id, id in tc.type_alias_generic_params)
++	}
++	for id, _ in tc.interface_names {
++		flat.note_declared_type_name(id, id in tc.interface_generic_params)
++	}
++	for id, _ in tc.enum_names {
++		flat.note_declared_type_name(id, false)
++	}
+ }
+ 
+ // pass2_fn_name_registered reports whether pass 2 registered a signature

@@ -1,0 +1,625 @@
+diff --git a/vlib/v/gen/c/fn.v b/vlib/v/gen/c/fn.v
+index 8dd34187e4..aacf4c34bd 100644
+--- a/vlib/v/gen/c/fn.v
++++ b/vlib/v/gen/c/fn.v
+@@ -15610,7 +15610,7 @@ fn (mut g FlatGen) precompute_non_generic_fn_index() {
+ 				cur_module = node.value
+ 			}
+ 			.fn_decl {
+-				if node.generic_params().len == 0 && !flat.source_type_query(node.typ).has(.generic_word) {
++				if node.generic_params().len == 0 {
+ 					g.non_generic_fn_names_by_module['${cur_module}\x01${node.value}'] = true
+ 				}
+ 			}
+@@ -15910,8 +15910,7 @@ fn codegen_type_text_is_usable_for_generic_inference(typ u32) bool {
+ 	} else {
+ 		typ
+ 	}
+-	if clean == 0 || clean in [flat.source_type_void, flat.source_type_unknown,
+-		flat.source_type_generic] {
++	if clean == 0 || clean in [flat.source_type_void, flat.source_type_unknown] {
+ 		return false
+ 	}
+ 	return !codegen_generic_arg_is_unresolved(clean)
+@@ -15999,7 +15998,7 @@ fn codegen_push_unique(mut values []string, value string) {
+ fn infer_codegen_generic_type_args(param_type u32, arg_type u32, mut inferred map[u32]u32) {
+ 	param := flat.source_type_syntax(param_type).trimmed()
+ 	arg := flat.source_type_syntax(arg_type).trimmed()
+-	if param == 0 || arg == 0 || arg in [flat.source_type_unknown, flat.source_type_generic] {
++	if param == 0 || arg == 0 || arg == flat.source_type_unknown {
+ 		return
+ 	}
+ 	p_syntax := flat.source_type_syntax(param)
+diff --git a/vlib/v/gen/c/struct.v b/vlib/v/gen/c/struct.v
+index 8fb5e8d193..682b60f839 100644
+--- a/vlib/v/gen/c/struct.v
++++ b/vlib/v/gen/c/struct.v
+@@ -4046,7 +4046,7 @@ fn (mut g FlatGen) collect_shared_type_names() {
+ 	old_module := g.tc.cur_module
+ 	for _, info in g.struct_decl_infos {
+ 		g.tc.cur_module = info.module
+-		if info.node.generic_params().len > 0 || flat.source_type_query(info.node.typ).has(.generic_word) {
++		if info.node.generic_params().len > 0 || struct_decl_is_generic(info.node) {
+ 			g.collect_generic_shared_type_names(info)
+ 			continue
+ 		}
+@@ -8535,15 +8535,21 @@ fn (g &FlatGen) struct_decl_pack_for_name(type_name_id u32) string {
+ fn (g &FlatGen) is_generic_struct(name string) bool {
+ 	name_id := flat.source_type_id(name)
+ 	if info := g.struct_decl_infos[name_id] {
+-		return flat.source_type_id('generic') in flat.source_type_syntax(info.node.typ).plain_comma_parts()
++		return struct_decl_is_generic(info.node)
+ 	}
+ 	short_name_id := flat.source_type_syntax(name_id).unqualified()
+ 	if info := g.struct_decl_short_infos[short_name_id] {
+-		return info.full_name == name_id && flat.source_type_id('generic') in flat.source_type_syntax(info.node.typ).plain_comma_parts()
++		return info.full_name == name_id && struct_decl_is_generic(info.node)
+ 	}
+ 	return false
+ }
+ 
++// struct_decl_is_generic reads the flag that the parser sets. The word can also be a part of
++// another flag, as in `implements=generics.Counter`.
++fn struct_decl_is_generic(node flat.Node) bool {
++	return flat.source_type_generic in flat.source_type_syntax(node.typ).plain_comma_parts()
++}
++
+ fn (mut g FlatGen) soa_companion_decls() {
+ 	mut names := g.tc.soa_structs.keys()
+ 	names.sort_with_compare(compare_reflection_source_type_ids)
+diff --git a/vlib/v/markused/markused.v b/vlib/v/markused/markused.v
+index 02ce19ac08..94455f914d 100644
+--- a/vlib/v/markused/markused.v
++++ b/vlib/v/markused/markused.v
+@@ -469,7 +469,7 @@ fn build_markused_decl_scan(a &flat.FlatAst, tc &types.TypeChecker) MarkusedDecl
+ 				result.body_in_cached_header << fn_decl_file.ends_with('.vh')
+ 			}
+ 			has_dot := node.value.index_u8(`.`) >= 0
+-			can_suffix_match := !markused_fn_decl_is_generic_template(node, a)
++			can_suffix_match := !markused_fn_decl_is_generic_template(node)
+ 			if trace_markused {
+ 				result.fn_count++
+ 				if has_dot {
+@@ -1179,7 +1179,7 @@ fn mark_used_with_test_files(a &flat.FlatAst, tc &types.TypeChecker, test_files
+ 	if all_functions {
+ 		for index, node_idx in body_ids {
+ 			node := a.nodes[node_idx]
+-			if node.kind != .fn_decl || markused_fn_decl_is_generic_template(node, a) {
++			if node.kind != .fn_decl || markused_fn_decl_is_generic_template(node) {
+ 				continue
+ 			}
+ 			enqueue(qualify_fn(body_modules[index], node.value), mut used, mut queue)
+@@ -2286,18 +2286,8 @@ fn add_candidate_suffix(mut suffixes map[string]bool, name string) {
+ 	suffixes[name.all_after_last('.')] = true
+ }
+ 
+-fn markused_fn_decl_is_generic_template(node flat.Node, a &flat.FlatAst) bool {
+-	if node.generic_params().len > 0 || node.value.contains('[')
+-		|| flat.source_type_query(node.typ).has(.generic_word) {
+-		return true
+-	}
+-	for i in 0 .. node.children_count {
+-		child := a.child_node(&node, i)
+-		if child.kind == .param && flat.source_type_query(child.typ).has(.generic_word) {
+-			return true
+-		}
+-	}
+-	return false
++fn markused_fn_decl_is_generic_template(node flat.Node) bool {
++	return node.generic_params().len > 0 || node.value.contains('[')
+ }
+ 
+ // add_fn_decl_info registers `info` under the key `name`. Every key gets a dense
+@@ -2343,7 +2333,7 @@ fn fn_decl_infos_for_generic_specialization_name(name string, fn_decl_lists map[
+ 		mut generic_infos := []FnDeclInfo{}
+ 		for info in infos {
+ 			node := a.node(info.node_id)
+-			if markused_fn_decl_is_generic_template(node, a) {
++			if markused_fn_decl_is_generic_template(node) {
+ 				generic_infos << info
+ 			}
+ 		}
+@@ -3147,7 +3137,7 @@ fn build_prepared_markused_declarations(a &flat.FlatAst, tc &types.TypeChecker)
+ 		result.body_modules << fn_decl_module
+ 		result.body_import_contexts << fn_decl_import_context
+ 		has_dot := node.value.index_u8(`.`) >= 0
+-		can_suffix_match := !markused_fn_decl_is_generic_template(node, a)
++		can_suffix_match := !markused_fn_decl_is_generic_template(node)
+ 		info := FnDeclInfo{
+ 			node_id:           flat.NodeId(node_idx)
+ 			module:            fn_decl_module
+@@ -8818,8 +8808,7 @@ fn (c &CallCollector) infer_alias_generic_argument(fn_name string, pattern_id u3
+ 		if actual := c.alias_aware_expr_type(arg_id, cur_module, imports, local_values, local_types) {
+ 			for generic, concrete in c.tc.infer_generic_reachability_type_args(fn_name,
+ 				pattern_id, actual, generic_params) {
+-				if generic !in inferred && concrete != flat.source_type_unknown
+-					&& concrete != flat.source_type_generic {
++				if generic !in inferred && concrete != flat.source_type_unknown {
+ 					inferred[generic] = concrete
+ 				}
+ 			}
+@@ -9581,24 +9570,22 @@ fn (c &CallCollector) register_top_level_for_in_vars(node &flat.Node, cur_module
+ 		if cached := c.tc.expr_type(cached_value_id) {
+ 			if !markused_type_has_unknown(cached) {
+ 				if name_source_id := markused_type_name(cached, false) {
+-					if name_source_id != flat.source_type_generic {
+-						if second_is_named && key_binding.kind == .ident
+-							&& key_binding.value.len > 0 && key_binding.value != '_' {
+-							key_type_source_id := c.top_level_for_in_key_type_name(container_id, cur_module,
+-								imports, local_values, local_types)
+-							if !local_values[key_binding.value] {
+-								local_values[key_binding.value] = true
+-							}
+-							if key_type_source_id != 0 {
+-								local_types.set_id(key_binding.value, key_type_source_id)
+-							}
++					if second_is_named && key_binding.kind == .ident
++						&& key_binding.value.len > 0 && key_binding.value != '_' {
++						key_type_source_id := c.top_level_for_in_key_type_name(container_id, cur_module,
++							imports, local_values, local_types)
++						if !local_values[key_binding.value] {
++							local_values[key_binding.value] = true
+ 						}
+-						if !local_values[cached_value_name] {
+-							local_values[cached_value_name] = true
++						if key_type_source_id != 0 {
++							local_types.set_id(key_binding.value, key_type_source_id)
+ 						}
+-						local_types.set_id(cached_value_name, name_source_id)
+-						return
+ 					}
++					if !local_values[cached_value_name] {
++						local_values[cached_value_name] = true
++					}
++					local_types.set_id(cached_value_name, name_source_id)
++					return
+ 				}
+ 			}
+ 		}
+@@ -9630,10 +9617,8 @@ fn (c &CallCollector) register_top_level_for_in_vars(node &flat.Node, cur_module
+ 	if cached := c.tc.expr_type(value_id) {
+ 		if !markused_type_has_unknown(cached) {
+ 			if name_source_id := markused_type_name(cached, false) {
+-				if name_source_id != flat.source_type_generic {
+-					local_types.set_id(value_var, name_source_id)
+-					return
+-				}
++				local_types.set_id(value_var, name_source_id)
++				return
+ 			}
+ 		}
+ 	}
+diff --git a/vlib/v/tests/c_structs/c_struct_named_like_marker.h b/vlib/v/tests/c_structs/c_struct_named_like_marker.h
+new file mode 100644
+index 0000000000..13ea420b72
+--- /dev/null
++++ b/vlib/v/tests/c_structs/c_struct_named_like_marker.h
+@@ -0,0 +1,7 @@
++struct generic {
++	int n;
++};
++
++struct unknown {
++	int n;
++};
+diff --git a/vlib/v/tests/c_structs/c_struct_named_like_marker_test.c.v b/vlib/v/tests/c_structs/c_struct_named_like_marker_test.c.v
+new file mode 100644
+index 0000000000..5fb76b04fb
+--- /dev/null
++++ b/vlib/v/tests/c_structs/c_struct_named_like_marker_test.c.v
+@@ -0,0 +1,64 @@
++#include "@VMODROOT/c_struct_named_like_marker.h"
++
++// The compiler uses the words `generic` and `unknown` for types that are still open.
++struct C.generic {
++	n int
++}
++
++struct C.unknown {
++	n int
++}
++
++struct Box[T] {
++	v T
++}
++
++fn id[T](x T) T {
++	return x
++}
++
++fn last[T](xs []T) T {
++	return xs[xs.len - 1]
++}
++
++fn test_c_struct_as_type_argument() {
++	a := C.generic{
++		n: 3
++	}
++	assert id(a).n == 3
++	assert Box[C.generic]{a}.v.n == 3
++	assert last([a, C.generic{
++		n: 4
++	}]).n == 4
++	b := C.unknown{
++		n: 5
++	}
++	assert id(b).n == 5
++}
++
++fn call[T](f fn () T) T {
++	return f()
++}
++
++fn make_struct() C.generic {
++	return C.generic{
++		n: 6
++	}
++}
++
++fn test_c_struct_inside_a_type_argument() {
++	a := C.generic{
++		n: 3
++	}
++	b := C.unknown{
++		n: 5
++	}
++	assert Box[[]C.generic]{[a]}.v.len == 1
++	assert id([a]).len == 1
++	assert id([b])[0].n == 5
++	assert id({
++		'k': a
++	})['k'].n == 3
++	assert id(&a).n == 3
++	assert call(make_struct).n == 6
++}
+diff --git a/vlib/v/tests/module_named_generics/autofree_test.v b/vlib/v/tests/module_named_generics/autofree_test.v
+new file mode 100644
+index 0000000000..3de5af2870
+--- /dev/null
++++ b/vlib/v/tests/module_named_generics/autofree_test.v
+@@ -0,0 +1,14 @@
++// vtest vflags: -autofree
++module main
++
++import generics
++import user
++
++fn id[T](x T) T {
++	return x
++}
++
++fn test_module_fn_named_like_a_generic_fn_of_main() {
++	assert id(generics.Item{1}).n == 1
++	assert user.run(5) == 205
++}
+diff --git a/vlib/v/tests/module_named_generics/generics/generics.v b/vlib/v/tests/module_named_generics/generics/generics.v
+new file mode 100644
+index 0000000000..19ca73ec55
+--- /dev/null
++++ b/vlib/v/tests/module_named_generics/generics/generics.v
+@@ -0,0 +1,10 @@
++module generics
++
++pub struct Item {
++pub:
++	n int
++}
++
++pub interface Counter {
++	count() int
++}
+diff --git a/vlib/v/tests/module_named_generics/main_test.v b/vlib/v/tests/module_named_generics/main_test.v
+new file mode 100644
+index 0000000000..d5b38814f9
+--- /dev/null
++++ b/vlib/v/tests/module_named_generics/main_test.v
+@@ -0,0 +1,27 @@
++module main
++
++import generics
++
++struct Inner {
++mut:
++	n int
++}
++
++// The name of the interface is a part of the flags of the struct, next to the one for generic structs.
++struct Holder implements generics.Counter {
++	inner shared Inner
++}
++
++fn (h Holder) count() int {
++	return rlock h.inner {
++		h.inner.n
++	}
++}
++
++fn test_shared_field_of_a_struct_that_implements_an_interface_of_the_module() {
++	h := Holder{}
++	lock h.inner {
++		h.inner.n = 4
++	}
++	assert generics.Counter(h).count() == 4
++}
+diff --git a/vlib/v/tests/module_named_generics/user/user.v b/vlib/v/tests/module_named_generics/user/user.v
+new file mode 100644
+index 0000000000..5fe67eca8e
+--- /dev/null
++++ b/vlib/v/tests/module_named_generics/user/user.v
+@@ -0,0 +1,12 @@
++module user
++
++import generics
++
++// The main module of the test has a generic function with the same name.
++fn id(x generics.Item) generics.Item {
++	return generics.Item{x.n + 100}
++}
++
++pub fn run(n int) int {
++	return id(id(generics.Item{n})).n
++}
+diff --git a/vlib/v/tests/module_named_generics/v.mod b/vlib/v/tests/module_named_generics/v.mod
+new file mode 100644
+index 0000000000..2205805afc
+--- /dev/null
++++ b/vlib/v/tests/module_named_generics/v.mod
+@@ -0,0 +1,3 @@
++Module {
++	name: 'module_named_generics'
++}
+diff --git a/vlib/v/tests/structs/struct_named_like_marker_test.v b/vlib/v/tests/structs/struct_named_like_marker_test.v
+new file mode 100644
+index 0000000000..81bd438cc7
+--- /dev/null
++++ b/vlib/v/tests/structs/struct_named_like_marker_test.v
+@@ -0,0 +1,76 @@
++@[generated]
++module main
++
++// `generic` is also the word that the compiler uses for a type that is still open. Generated code
++// can declare a type with a lowercase name.
++struct generic {
++	n int
++}
++
++fn make(n int) generic {
++	return generic{
++		n: n
++	}
++}
++
++fn id[T](x T) T {
++	return x
++}
++
++fn test_struct_named_like_the_marker_of_an_open_type() {
++	assert make(1).n == 1
++	assert id(2) == 2
++	assert '${make(3)}' == 'generic{\n    n: 3\n}'
++}
++
++fn last[T](xs []T) T {
++	return xs[xs.len - 1]
++}
++
++fn value_of[T](values map[string]T, key string) ?T {
++	return values[key] or { return none }
++}
++
++fn total[T](xs ...T) int {
++	mut sum := 0
++	for x in xs {
++		sum += x.n
++	}
++	return sum
++}
++
++struct Holder {
++	item  generic
++	count int
++}
++
++fn fields_text[T](holder T) string {
++	mut parts := []string{}
++	$for field in T.fields {
++		value := holder.$(field.name)
++		parts << '${id(value)}'.replace('\n', '')
++	}
++	return parts.join('|')
++}
++
++fn test_type_named_like_the_marker_is_an_inferred_type_argument() {
++	assert id(make(4)).n == 4
++	assert typeof(id(make(4))).name == 'generic'
++	assert last([make(5), make(6)]).n == 6
++	values := {
++		'a': make(7)
++	}
++	item := value_of(values, 'a') or { make(0) }
++	assert item.n == 7
++	assert total(make(1), make(2)) == 3
++	chosen := match item.n {
++		7 { id(make(9)) }
++		else { last([make(0)]) }
++	}
++	assert chosen.n == 9
++	holder := Holder{
++		item:  make(8)
++		count: 9
++	}
++	assert fields_text(holder) == 'generic{    n: 8}|9'
++}
+diff --git a/vlib/v/transform/comptime.v b/vlib/v/transform/comptime.v
+index a42fbe0cc8..6bb1cb5617 100644
+--- a/vlib/v/transform/comptime.v
++++ b/vlib/v/transform/comptime.v
+@@ -4074,7 +4074,7 @@ fn (mut t Transformer) comptime_field_call_generic_args(node Node, mut children
+ 				arg_type = payload_id
+ 			}
+ 		}
+-		if arg_type in [u32(0), flat.source_type_unknown, flat.source_type_generic]
++		if arg_type in [u32(0), flat.source_type_unknown]
+ 			|| arg_type in [expr_array_type_id, expr_map_type_id]
+ 			|| flat.source_type_query(arg_type).has(.generic_fn_name) {
+ 			arg_type = fm.comptime_typ
+@@ -4503,7 +4503,7 @@ fn (mut t Transformer) clone_variant_subst_with_smartcast(id NodeId, var_name st
+ 		} else {
+ 			t.node_type(children[1])
+ 		})
+-		if rhs_typ != 0 && rhs_typ !in [flat.source_type_unknown, flat.source_type_generic] {
++		if rhs_typ != 0 && rhs_typ != flat.source_type_unknown {
+ 			typ = rhs_typ
+ 			t.annotate(children[0], rhs_typ)
+ 			lhs := t.node_value(children[0])
+@@ -5823,8 +5823,7 @@ fn (mut t Transformer) close_comptime_field_scope(mark VarTypeScopeMark) {
+ // declare_comptime_field_local declares the local of a `name := value` that the
+ // clone of a `$for` body copied, with the type that the clone gave it.
+ fn (mut t Transformer) declare_comptime_field_local(lhs_id NodeId, typ u32) {
+-	if !t.declaring_comptime_field_locals || typ == 0
+-		|| typ in [flat.source_type_unknown, flat.source_type_generic] {
++	if !t.declaring_comptime_field_locals || typ == 0 || typ == flat.source_type_unknown {
+ 		return
+ 	}
+ 	if t.generic_arg_is_unresolved(typ) { return }
+@@ -5866,7 +5865,7 @@ fn (mut t Transformer) clone_field_subst_children_with_value(node Node, var_name
+ 	mut typ := t.clone_field_subst_type(node, var_name, fm)
+ 	if node.kind == .prefix && children.len == 1 {
+ 		child_type := t.node_type(children[0])
+-		if child_type != 0 && child_type !in [flat.source_type_unknown, flat.source_type_generic] {
++		if child_type != 0 && child_type != flat.source_type_unknown {
+ 			if node.op == .amp {
+ 				typ = pointer_to(child_type)
+ 			} else if node.op == .mul && is_pointer_type(child_type) {
+@@ -5912,13 +5911,13 @@ fn (mut t Transformer) clone_field_subst_children_with_value(node Node, var_name
+ 		// unresolved generic placeholder during a later call in this branch.
+ 		rhs_typ := if reflected_rhs_typ != 0 {
+ 			reflected_rhs_typ
+-		} else if rhs.typ != 0 && (rhs.typ) !in [flat.source_type_unknown, flat.source_type_generic]
++		} else if rhs.typ != 0 && rhs.typ != flat.source_type_unknown
+ 			&& !t.generic_arg_is_unresolved(rhs.typ) {
+ 			rhs.typ
+ 		} else {
+ 			t.node_type(children[1])
+ 		}
+-		if rhs_typ != 0 && rhs_typ !in [flat.source_type_unknown, flat.source_type_generic] {
++		if rhs_typ != 0 && rhs_typ != flat.source_type_unknown {
+ 			typ = rhs_typ
+ 			t.annotate(children[0], typ)
+ 			if children.len == 2 {
+diff --git a/vlib/v/transform/fn.v b/vlib/v/transform/fn.v
+index 7c728e6ccc..a5b0421329 100644
+--- a/vlib/v/transform/fn.v
++++ b/vlib/v/transform/fn.v
+@@ -18091,8 +18091,7 @@ fn (t &Transformer) generic_call_declared_return_type(id NodeId, node Node) ?u32
+ 			arg_id = value_id
+ 		}
+ 		arg_type := t.expr_value_type(arg_id)
+-		if arg_type in [u32(0), flat.source_type_unknown, flat.source_type_generic,
+-			flat.source_type_void] {
++		if arg_type in [u32(0), flat.source_type_unknown, flat.source_type_void] {
+ 			continue
+ 		}
+ 		t.infer_generic_type_args(inference_param_type, arg_type, mut inferred)
+@@ -18100,16 +18099,14 @@ fn (t &Transformer) generic_call_declared_return_type(id NodeId, node Node) ?u32
+ 	mut args := []u32{cap: params.len}
+ 	for param in params {
+ 		inferred_arg_id := inferred[param] or { return none }
+-		if inferred_arg_id in [u32(0), flat.source_type_unknown, flat.source_type_generic,
+-			flat.source_type_void] {
++		if inferred_arg_id in [u32(0), flat.source_type_unknown, flat.source_type_void] {
+ 			return none
+ 		}
+ 		caller_arg := t.normalize_type_in_module(inferred_arg_id, t.cur_module)
+ 		args << t.lock_colliding_main_generic_type_text(caller_arg, decl_module)
+ 	}
+ 	resolved := substitute_generic_type_text_with_params(ret_text_id, args, params)
+-	if resolved == 0 || resolved in [source_type_id('unknown'), source_type_id('generic'),
+-		flat.source_type_void]
++	if resolved == 0 || resolved in [flat.source_type_unknown, flat.source_type_void]
+ 		|| has_shape(resolved, .bare_generic) {
+ 		return none
+ 	}
+diff --git a/vlib/v/transform/monomorphize.v b/vlib/v/transform/monomorphize.v
+index f745a6e6d8..dfcf2694dc 100644
+--- a/vlib/v/transform/monomorphize.v
++++ b/vlib/v/transform/monomorphize.v
+@@ -11165,7 +11165,7 @@ fn (t &Transformer) generic_call_receiver_id(node Node) ?NodeId {
+ fn (t &Transformer) infer_generic_type_args(param_type_id u32, arg_type_id u32, mut inferred map[string]u32) {
+ 	param := source_type_syntax(param_type_id).trimmed()
+ 	arg := source_type_syntax(arg_type_id).trimmed()
+-	if param == 0 || arg == 0 || arg in [flat.source_type_unknown, flat.source_type_generic] {
++	if param == 0 || arg == 0 || arg == flat.source_type_unknown {
+ 		return
+ 	}
+ 	p_shape := source_type_shape(param)
+@@ -13868,7 +13868,9 @@ fn (mut t Transformer) type_text_has_generic_placeholder(typ_id u32, module_name
+ 		typ_id
+ 	}
+ 	if clean_id == 0 { return false }
+-	if clean_id == flat.source_type_generic { return true }
++	if clean_id == flat.source_type_generic {
++		return !t.concrete_type_name_known_id(clean_id, module_name)
++	}
+ 	shape := if clean_id == typ_id { input_shape } else { source_type_shape(clean_id) }
+ 	syntax := source_type_syntax(clean_id)
+ 	// A wrapper's genericity comes from the types it wraps: `[]main.T` is concrete
+@@ -16308,10 +16310,6 @@ fn (t &Transformer) generic_arg_is_unresolved_uncached(arg_id u32) bool {
+ 	clean_id := t.trimmed_type_id(arg_id)
+ 	if clean_id == 0 { return true }
+ 	syntax := source_type_syntax(clean_id)
+-	if syntax.unqualified() in [flat.source_type_unknown, flat.source_type_void,
+-		flat.source_type_generic, generic_anonymous_struct_type_id, transform_source_type_union] {
+-		return true
+-	}
+ 	if syntax.tuple_like() {
+ 		// Tuple checks use the function-parameter splitter, which skips empty parts.
+ 		if syntax.tuple_function_components().len == 0 { return true }
+@@ -16352,6 +16350,12 @@ fn (t &Transformer) generic_arg_is_unresolved_uncached(arg_id u32) bool {
+ 			transform_identity_bare_option]
+ 			&& t.generic_arg_is_unresolved(result)
+ 	}
++	// After the checks above, which look at the inner type of `[]C.generic` or `fn () C.generic`.
++	if syntax.unqualified() in [flat.source_type_unknown, flat.source_type_void,
++		flat.source_type_generic, generic_anonymous_struct_type_id, transform_source_type_union] {
++		// A declared type can have one of these names, like `C.generic`.
++		return !t.is_known_concrete_type_name_id(clean_id)
++	}
+ 	if syntax.generic_app_valid() {
+ 		for nested_id in syntax.generic_app_args() {
+ 			if t.generic_arg_is_unresolved(nested_id) { return true }
+diff --git a/vlib/v/transform/transform.v b/vlib/v/transform/transform.v
+index f2536fff8d..e70c00b755 100644
+--- a/vlib/v/transform/transform.v
++++ b/vlib/v/transform/transform.v
+@@ -26357,7 +26357,7 @@ fn (t &Transformer) generic_struct_params_for_stringify(base_id u32) []string {
+ fn (t &Transformer) stringify_type_has_generic_placeholder(typ_id u32) bool {
+ 	clean_id := transform_trimmed_type_id(typ_id)
+ 	if clean_id == 0 { return false }
+-	if clean_id == source_type_id('generic') { return true }
++	if clean_id == source_type_id('generic') { return !t.is_known_concrete_type_name_id(clean_id) }
+ 	if flat.source_type_query(clean_id).has(.generic_fn_name) {
+ 		return !t.is_known_concrete_type_name_id(clean_id)
+ 	}
+diff --git a/vlib/v/types/checker_tail.v b/vlib/v/types/checker_tail.v
+index fafbec7a3b..1d4672528b 100644
+--- a/vlib/v/types/checker_tail.v
++++ b/vlib/v/types/checker_tail.v
+@@ -18909,7 +18909,7 @@ fn (mut tc TypeChecker) infer_generic_bindings(param_id u32, actual Type, generi
+ 	}
+ 	if mode != .values_only && clean_id !in inferred {
+ 		actual_id := tc.generic_infer_type_text(actual)
+-		inferred[clean_id] = if actual_id in [flat.source_type_unknown, flat.source_type_generic] {
++		inferred[clean_id] = if actual_id == flat.source_type_unknown {
+ 			clean_id
+ 		} else {
+ 			actual_id
+@@ -19038,7 +19038,7 @@ fn (tc &TypeChecker) infer_generic_type_text_from_text(param_id u32, actual_id u
+ 	}
+ 	for param in generic_params {
+ 		if param == clean && param !in inferred {
+-			inferred[param] = if actual == flat.source_type_unknown || actual == flat.source_type_generic {
++			inferred[param] = if actual == flat.source_type_unknown {
+ 				clean
+ 			} else {
+ 				actual
