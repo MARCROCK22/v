@@ -1,0 +1,3 @@
+main.v:8:16: error: `$for` string source must use `split`, `split_any` or `fields` on a compile-time-known string
+main.v:11:16: error: `$for` string source must use `split`, `split_any` or `fields` on a compile-time-known string
+main.v:14:16: error: `$for` string source must use `split`, `split_any` or `fields` on a compile-time-known string

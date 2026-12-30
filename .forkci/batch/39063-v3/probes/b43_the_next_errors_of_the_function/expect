@@ -1,0 +1,3 @@
+main.v:2:15: error: $for expects a type name or variable name to be used here, but settings is not a type or variable name
+main.v:5:15: error: $for expects a type name or variable name to be used here, but options is not a type or variable name
+main.v:8:10: error: undefined ident: `missing`

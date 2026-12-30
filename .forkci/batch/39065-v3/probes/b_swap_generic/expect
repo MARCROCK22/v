@@ -1,0 +1,2 @@
+main.v:25:12: error: cannot modify constant `sides`
+main.v:25:2: error: cannot modify constant `sides`

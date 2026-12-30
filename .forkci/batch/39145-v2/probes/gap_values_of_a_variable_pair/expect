@@ -1,0 +1,5 @@
+different
+generic:
+accepted
+normal:
+main.v:40:15: error: iterating over .values is supported only for enums, and value is not an enum

@@ -1,0 +1,2 @@
+main.v:25:11: error: `limits` is immutable, cannot have a mutable reference to it
+main.v:25:11: error: cannot have mutable reference to const `limits`

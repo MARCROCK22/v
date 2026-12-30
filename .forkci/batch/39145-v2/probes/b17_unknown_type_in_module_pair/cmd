@@ -1,0 +1,2 @@
+for d in generic normal; do ("$V" $F -nocolor -o p_$d $d 2>&1 | grep -oE '[a-z_]+\.v:[0-9]+:[0-9]+: error: .*' || echo accepted) | LC_ALL=C sort > $d.txt; done
+cmp -s generic.txt normal.txt && echo equal || { echo different; echo "generic:"; cat generic.txt; echo "normal:"; cat normal.txt; }

@@ -1,0 +1,1 @@
+main.v:52:15: error: iterating over .values is supported only for enums, and outer is not an enum
