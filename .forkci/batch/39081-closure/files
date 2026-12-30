@@ -1,0 +1,2 @@
+vlib/v/tests/autofree_printed_generic_call_with_alias_test.v
+vlib/v/transform/monomorphize.v
