@@ -1,0 +1,121 @@
+diff --git a/vlib/v/transform/anonymous_struct.v b/vlib/v/transform/anonymous_struct.v
+index 06526435b2d10a45fb1d370d37faeaf4745dc326..30ed2ca64207755d343b0a05cf946344fce633d2 100644
+--- a/vlib/v/transform/anonymous_struct.v
++++ b/vlib/v/transform/anonymous_struct.v
+@@ -90,9 +90,12 @@ fn (mut t Transformer) materialize_inferred_anonymous_structs() bool {
+ 						valid = false
+ 						break
+ 					}
++					// A literal has no `mut:` section, so its fields can be changed, as those
++					// that the parser gives to a literal with known types.
+ 					semantic_fields << types.StructField{
+-						name: field.value
+-						typ:  field_type
++						name:   field.value
++						typ:    field_type
++						is_mut: true
+ 					}
+ 				}
+ 				if !valid { continue }
+diff --git a/vlib/v/transform/anonymous_struct_test.v b/vlib/v/transform/anonymous_struct_test.v
+index d0a47dc844344ad477bccaa292e07080cb653312..d0aa97c0b6c9c409113ce48dbd68faae1496ad51 100644
+--- a/vlib/v/transform/anonymous_struct_test.v
++++ b/vlib/v/transform/anonymous_struct_test.v
+@@ -82,6 +82,8 @@ fn test_inferred_anonymous_struct_uses_position_source_file() {
+ 	assert tc.struct_modules[flat.source_type_id(main_name)] == 'main'
+ 	assert a.nodes[int(dep_struct_id)].typ_text() == dep_name
+ 	assert a.nodes[int(main_struct_id)].typ_text() == main_name
++	// A literal has no section that would make its fields immutable.
++	assert tc.structs[flat.source_type_id(main_name)].all(it.is_mut)
+ }
+ 
+ fn test_inferred_anonymous_structs_reuse_their_semantic_shape() {
+diff --git a/vlib/v/transform/monomorphize.v b/vlib/v/transform/monomorphize.v
+index f745a6e6d8882cf746b99bd4c5fb5e1524fedc34..98279122ed4395d99bbef4cd34f911d242e1090a 100644
+--- a/vlib/v/transform/monomorphize.v
++++ b/vlib/v/transform/monomorphize.v
+@@ -4518,7 +4518,7 @@ fn (mut t Transformer) materialize_generic_struct_spec(spec_id u32, decl Generic
+ 			typ:         t.tc.parse_resolution_type(normalized_field_type)
+ 			has_default: field.children_count > 0
+ 			is_embed:    field.typ == 0 || field.source_value_id() == 0 || field.source_value_id() == field.typ
+-			is_mut:      field.is_mut
++			is_mut:      types.source_field_decl_is_mut(field)
+ 			is_volatile: types.source_field_decl_is_volatile(field)
+ 		}
+ 	}
+diff --git a/vlib/v/transform/monomorphize_test.v b/vlib/v/transform/monomorphize_test.v
+index d24930adb7bf7baed07cd76af12760128b55365d..0a5643f8f1b2174b10dc87478811ad5033935e43 100644
+--- a/vlib/v/transform/monomorphize_test.v
++++ b/vlib/v/transform/monomorphize_test.v
+@@ -345,6 +345,56 @@ fn test_materialized_generic_struct_fields_preserve_plain_alias_arguments() {
+ 	assert fields[1].typ.name() == '[]int'
+ }
+ 
++fn test_materialized_generic_struct_fields_keep_their_mutability() {
++	mut a := flat.FlatAst.new()
++	mut field_ids := []flat.NodeId{}
++	// The parser packs the section of a field into its payload: `mut:`, `pub mut:`, `pub:`, none.
++	for name, section in {
++		'changes':      'm'
++		'also_changes': 'mp'
++		'public':       'p'
++		'private':      ''
++	} {
++		mut field := flat.Node{
++			kind:  .field_decl
++			value: name
++			typ:   flat.source_type_id('T')
++		}
++		if section.len > 0 {
++			field.set_generic_params([section])
++		}
++		field_ids << a.add_node(field)
++	}
++	children_start := a.children.len
++	a.children << field_ids
++	mut box_decl := flat.Node{
++		kind:           .struct_decl
++		value:          'Box'
++		children_start: children_start
++		children_count: 4
++	}
++	box_decl.set_generic_params(['T'])
++	box_id := a.add_node(box_decl)
++
++	mut tc := types.TypeChecker.new(&a)
++	tc.cur_module = 'main'
++	mut t := new_transformer(mut a, &tc, map[string]bool{})
++	t.cur_module = 'main'
++	t.materialize_generic_struct_spec(flat.source_type_id('Box[int]'), GenericStructDecl{
++		id:     box_id
++		node:   box_decl
++		module: 'main'
++		key:    'Box'
++	})
++
++	fields := tc.structs[flat.source_type_id('Box[int]')] or {
++		assert false, 'missing materialized Box[int] fields'
++		return
++	}
++	assert fields.filter(it.is_mut).map(it.name) == ['changes', 'also_changes']
++	assert fields.filter(!it.is_mut).map(it.name) == ['public', 'private']
++}
++
+ fn test_materialized_imported_generic_struct_preserves_locked_main_generic_argument() {
+ 	mut a := flat.FlatAst.new()
+ 	value_field := a.add_node(flat.Node{
+diff --git a/vlib/v/types/checker.v b/vlib/v/types/checker.v
+index c2f90368a2aa491c8c6a672b4494d0acbeabe767..e668cb324bcda9d117f922a63b988f996d4a337c 100644
+--- a/vlib/v/types/checker.v
++++ b/vlib/v/types/checker.v
+@@ -5761,7 +5761,9 @@ fn (tc &TypeChecker) cache_direct_struct_field_types() {
+ 	cache.struct_field_recent_states = [256]i8{}
+ }
+ 
+-fn source_field_decl_is_mut(field flat.Node) bool {
++// source_field_decl_is_mut reports whether a `field_decl` node was declared `mut` (the `m` flag
++// the parser packs into its payload). `field.is_mut` is never set for a field.
++pub fn source_field_decl_is_mut(field flat.Node) bool {
+ 	meta := field.generic_params()
+ 	return meta.len > 0 && meta[0].contains('m')
+ }

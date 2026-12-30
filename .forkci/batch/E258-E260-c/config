@@ -1,0 +1,7 @@
+BASE_SHA=8b5595c7eeecc1e94fedbda81ae32bc64e9a4a28
+BASE_RUN_CFG=52624607664
+OSES='ubuntu-24.04'
+NEW_PROD=0
+FLAGS='default'
+CDIRS='vlib/v/tests/consts vlib/v/tests/consts_with_complex_init vlib/v/tests/consts_with_or_blocks_in_different_files vlib/v/tests/fns vlib/v/tests/options vlib/os vlib/time vlib/crypto vlib/encoding/base58 vlib/net/quic vlib/json2 vlib/term'
+

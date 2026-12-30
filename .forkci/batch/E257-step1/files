@@ -1,0 +1,5 @@
+vlib/v/transform/anonymous_struct.v
+vlib/v/transform/anonymous_struct_test.v
+vlib/v/transform/monomorphize.v
+vlib/v/transform/monomorphize_test.v
+vlib/v/types/checker.v

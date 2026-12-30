@@ -1,0 +1,1 @@
+store.v:10:4: error: field `total` of struct `store.State` is immutable

@@ -1,0 +1,24 @@
+fn opt(n int) ?int {
+	if n > 0 {
+		return n
+	}
+	return none
+}
+
+fn yes() bool {
+	return true
+}
+
+const x = if yes() {
+	mut n := 1
+	for i in 0 .. 4 {
+		n |= opt(i) or { 8 }
+	}
+	n
+} else {
+	0
+}
+
+fn main() {
+	println(x)
+}

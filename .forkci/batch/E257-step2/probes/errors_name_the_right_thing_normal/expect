@@ -1,0 +1,3 @@
+main.v:12:2: error: `limits` is immutable, declare it with `mut` to make it mutable
+main.v:17:3: error: cannot modify constant `limits`
+main.v:29:2: error: cannot modify constant `limits`

@@ -1,0 +1,1 @@
+"$V" $F main_test.v > log 2>&1 && echo ok || cat log

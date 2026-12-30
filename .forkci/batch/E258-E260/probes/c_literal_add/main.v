@@ -1,0 +1,18 @@
+fn opt(n int) ?int {
+	if n > 0 {
+		return n
+	}
+	return none
+}
+
+const x = fn (count int) int {
+	mut n := 0
+	for i in 0 .. count {
+		n += opt(i) or { 10 }
+	}
+	return n
+}
+
+fn main() {
+	println(x(4))
+}

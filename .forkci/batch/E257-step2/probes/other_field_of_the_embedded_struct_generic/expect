@@ -1,0 +1,1 @@
+main.v:27:4: error: field `value` of struct `Outer[int]` is immutable

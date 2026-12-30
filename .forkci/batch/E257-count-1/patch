@@ -1,0 +1,688 @@
+diff --git a/vlib/quick/shrink_test.v b/vlib/quick/shrink_test.v
+index 428b266251..a0889865f4 100644
+--- a/vlib/quick/shrink_test.v
++++ b/vlib/quick/shrink_test.v
+@@ -32,6 +32,36 @@ fn test_shrink_finds_the_boundary() {
+ 	assert f.value == 500
+ }
+ 
++fn test_accept_keeps_what_the_first_failure_showed() {
++	start := Failure[int]{
++		original_draws: 3
++		value:          9
++		rendered:       '9'
++		original:       '9'
++		tape:           [u64(1), 2, 3]
++		state:          5
++		cases:          7
++		shrinks:        1
++	}
++	found := Failure[int]{
++		draws:    [Draw{ value: 4 }]
++		value:    8
++		rendered: '8'
++		tape:     [u64(4)]
++		state:    5
++	}
++	f := accept(start, found, 2)
++	assert f.original == '9'
++	assert f.original_draws == 3
++	assert f.cases == 7
++	assert f.shrinks == 3
++	assert f.value == 8
++	assert f.rendered == '8'
++	assert f.draws == found.draws
++	assert f.tape == found.tape
++	assert f.state == 5
++}
++
+ fn test_shrink_budget_is_bounded() {
+ 	mut g := IntGenerator{ lo: 0, hi: 1000 }
+ 	report := check_report(mut g, fn (x int) bool {
+diff --git a/vlib/v/compiler_tests/check_generic_instances_test.v b/vlib/v/compiler_tests/check_generic_instances_test.v
+index 8a0fe5dd68..90c9b65f95 100644
+--- a/vlib/v/compiler_tests/check_generic_instances_test.v
++++ b/vlib/v/compiler_tests/check_generic_instances_test.v
+@@ -408,6 +408,390 @@ fn test_a_generic_struct_method_assigning_through_an_immutable_receiver_is_repor
+ 	assert_generic_method_error('method_immutable_receiver.v', '16:2: `b` is immutable, declare it with `mut` to make it mutable')
+ }
+ 
++// Whether a name is a constant does not depend on the type parameters: an
++// instance cannot change one, or make a reference to it, either.
++fn test_a_constant_changed_in_a_generic_function_is_reported() {
++	res := check_program('constant_change', 'struct Limits {
++mut:
++	size  int
++	sides []int
++}
++
++fn (mut l Limits) grow() {
++	l.size++
++}
++
++const limits = Limits{
++	sides: [1, 2]
++}
++const sides = [1, 2]
++
++fn change[T](x T) {
++	limits.size = 3
++	sides << 3
++	limits.grow()
++	mut l := &limits
++	l.size = 3
++	println(x)
++}
++
++struct Box[T] {
++	v T
++}
++
++fn (b Box[T]) change() {
++	limits.sides[0]++
++	println(b.v)
++}
++
++fn main() {
++	change(1)
++	Box[int]{}.change()
++}
++')
++	assert res.exit_code == 1, res.output
++	assert error_lines(res.output).map('${it.all_before(':')}: ${it.all_after(': ')}') == [
++		'26: cannot modify constant `limits`',
++		'27: cannot modify constant `sides`',
++		'28: cannot modify constant `limits`',
++		'29: cannot have mutable reference to const `limits`',
++		'39: cannot modify constant `limits`',
++	], res.output
++}
++
++// A parameter or a local with the name of a constant can be changed, also through
++// a reference in `unsafe`, and so can a copy of the constant.
++fn test_other_values_changed_in_a_generic_function_stay_valid() {
++	res := check_program('constant_names', 'struct Limits {
++mut:
++	size  int
++	sides []int
++}
++
++const limits = Limits{
++	sides: [1, 2]
++}
++const sides = [1, 2]
++
++fn change[T](mut limits T) {
++	limits.size = 3
++	mut sides := []int{}
++	sides << 3
++	for mut side in sides {
++		side++
++	}
++	println(sides)
++}
++
++fn change_copy[T](x T) {
++	mut l := limits
++	l.size = 3
++	mut s := sides.clone()
++	s << 3
++	r := unsafe { &limits }
++	println(r.size + s.len + l.size)
++	println(x)
++}
++
++fn change_parameter[T](limits &T) {
++	unsafe {
++		limits.size = 4
++	}
++}
++
++@[unsafe]
++fn change_in_an_unsafe_function[T](limits &T) {
++	limits.size = 6
++}
++
++fn change_element[T](sides &T, value T) {
++	unsafe {
++		sides[0] = value
++	}
++}
++
++fn change_local[T](value &T) {
++	limits := unsafe { value }
++	unsafe {
++		limits.size++
++	}
++}
++
++fn change_parameter_of_a_normal_function(limits &Limits) {
++	unsafe {
++		limits.size = 5
++	}
++}
++
++fn main() {
++	mut l := Limits{}
++	change(mut l)
++	change_copy(1)
++	change_parameter(&l)
++	change_local(&l)
++	change_parameter_of_a_normal_function(&l)
++	mut numbers := [1, 2]
++	unsafe {
++		change_in_an_unsafe_function(&l)
++		change_element(&numbers[0], 7)
++	}
++	println(numbers)
++	println(l)
++}
++')
++	assert res.exit_code == 0, res.output
++	assert error_lines(res.output) == [], res.output
++}
++
++// Outside `unsafe`, a parameter with the name of a constant is reported as a
++// parameter, in a normal function and in a generic one.
++fn test_an_immutable_parameter_with_the_name_of_a_constant_is_reported() {
++	for name, declaration in {
++		'normal':  'fn change(limits &Limits) {'
++		'generic': 'fn change[T](limits &T) {'
++	} {
++		res := check_program('constant_name_parameter_${name}', 'struct Limits {
++mut:
++	size int
++}
++
++const limits = Limits{}
++
++${declaration}
++	limits.size = 3
++}
++
++fn main() {
++	l := Limits{}
++	change(&l)
++	println(limits)
++}
++')
++		assert res.exit_code == 1, res.output
++		assert error_lines(res.output) == [
++			'18:2: `limits` is immutable, declare it with `mut` to make it mutable',
++		], res.output
++	}
++}
++
++// The body of an `@[unsafe]` function counts as `unsafe`, also in an instance of
++// a generic one.
++fn test_an_unsafe_generic_function_can_change_an_immutable_parameter() {
++	res := check_program('unsafe_function', 'struct Limits {
++mut:
++	size int
++}
++
++struct Box[T] {
++mut:
++	v T
++}
++
++@[unsafe]
++fn change(value &Limits) {
++	value.size = 3
++}
++
++@[unsafe]
++fn change_generic[T](value &T) {
++	value.size = 4
++}
++
++@[unsafe]
++fn (b &Box[T]) set(value T) {
++	b.v = value
++}
++
++fn main() {
++	l := Limits{}
++	b := Box[int]{}
++	unsafe {
++		change(&l)
++		change_generic(&l)
++		b.set(5)
++	}
++	println(l)
++	println(b)
++}
++')
++	assert res.exit_code == 0, res.output
++	assert error_lines(res.output) == [], res.output
++}
++
++// Only the attribute of the function itself counts.
++fn test_a_generic_function_that_calls_an_unsafe_one_is_not_unsafe() {
++	res := check_program('calls_an_unsafe_function', 'struct Limits {
++mut:
++	size int
++}
++
++@[unsafe]
++fn change[T](value &T) {
++	value.size = 3
++}
++
++fn change_after[T](value &T) {
++	unsafe { change(value) }
++	value.size = 4
++}
++
++fn main() {
++	l := Limits{}
++	change_after(&l)
++	println(l)
++}
++')
++	assert res.exit_code == 1, res.output
++	assert error_lines(res.output) == [
++		'22:2: `value` is immutable, declare it with `mut` to make it mutable',
++	], res.output
++}
++
++// A field that is not declared `mut` cannot be changed in an instance either.
++fn test_a_field_that_is_not_mut_changed_in_a_generic_function_is_reported() {
++	res := check_program('field_not_mut', 'struct Point {
++	x    int
++	list []int
++mut:
++	y int
++}
++
++struct Box[T] {
++	value T
++mut:
++	size int
++}
++
++fn change[T](x T) {
++	mut p := Point{}
++	p.x = 3
++	p.x++
++	p.list << 4
++	p.list[0] = 5
++	p.y = 6
++	println(p)
++	println(x)
++}
++
++fn (mut b Box[T]) set(value T) {
++	b.value = value
++	b.size = 1
++}
++
++fn change_target[T](mut target T) {
++	target.x = 7
++	target.y = 8
++}
++
++fn main() {
++	change(1)
++	mut b := Box[int]{}
++	b.set(2)
++	println(b)
++	mut p := Point{}
++	change_target(mut p)
++	println(p)
++}
++')
++	assert res.exit_code == 1, res.output
++	assert error_lines(res.output).map('${it.all_before(':')}: ${it.all_after(': ').all_before(' of struct')}') == [
++		'25: field `x`',
++		'26: field `x`',
++		'27: field `list`',
++		'28: field `list`',
++		'35: field `value`',
++		'40: field `x`',
++	], res.output
++}
++
++// The fields of an instance are `mut` as its generic struct declares them, and
++// `unsafe` code can change the others.
++fn test_other_fields_changed_in_a_generic_function_stay_valid() {
++	res := check_program('field_mut', 'struct Point {
++	x int
++mut:
++	y int
++}
++
++struct Base[T] {
++pub mut:
++	total T
++}
++
++struct Box[T] {
++	Base[T]
++	fixed int
++mut:
++	value T
++	list  []T
++	next  &Box[T] = unsafe { nil }
++	point Point
++}
++
++fn (mut b Box[T]) set(value T) {
++	b.value = value
++	b.list << value
++	b.list[0] = value
++	b.total = value
++	b.point.y++
++	b.next = &Box[T]{
++		value: value
++	}
++	b.next.value = value
++}
++
++fn change[T](value T) Box[T] {
++	mut b := Box[T]{}
++	b.value = value
++	b.set(value)
++	unsafe {
++		b.fixed = 3
++	}
++	return b
++}
++
++@[unsafe]
++fn change_fixed[T](mut b Box[T]) {
++	b.fixed = 4
++}
++
++fn double(n int) int {
++	return n * 2
++}
++
++fn change_literal[T](n int, value T) int {
++	mut point := struct {
++		x: double(n)
++		y: n
++	}
++	point.x = 5
++	println(value)
++	return point.x + point.y
++}
++
++fn fill[T](value int) T {
++	mut result := T{}
++	\$for field in T.fields {
++		\$if field.typ is int {
++			result.\$(field.name) = value
++		}
++	}
++	return result
++}
++
++fn main() {
++	mut b := change(1)
++	println(change(2.5).value)
++	unsafe { change_fixed(mut b) }
++	println(b.value)
++	println(change_literal(1, 2.5))
++	println(fill[Point](2))
++}
++')
++	assert res.exit_code == 0, res.output
++	assert error_lines(res.output) == [], res.output
++}
++
+ // Calling a method of a generic struct with fewer arguments than it takes is
+ // reported where the generic caller does so: the missing arguments are not
+ // zeroes.
+diff --git a/vlib/v/transform/anonymous_struct.v b/vlib/v/transform/anonymous_struct.v
+index 06526435b2..30ed2ca642 100644
+--- a/vlib/v/transform/anonymous_struct.v
++++ b/vlib/v/transform/anonymous_struct.v
+@@ -90,9 +90,12 @@ fn (mut t Transformer) materialize_inferred_anonymous_structs() bool {
+ 						valid = false
+ 						break
+ 					}
++					// A literal has no `mut:` section, so its fields can be changed, as those
++					// that the parser gives to a literal with known types.
+ 					semantic_fields << types.StructField{
+-						name: field.value
+-						typ:  field_type
++						name:   field.value
++						typ:    field_type
++						is_mut: true
+ 					}
+ 				}
+ 				if !valid { continue }
+diff --git a/vlib/v/transform/anonymous_struct_test.v b/vlib/v/transform/anonymous_struct_test.v
+index d0a47dc844..d0aa97c0b6 100644
+--- a/vlib/v/transform/anonymous_struct_test.v
++++ b/vlib/v/transform/anonymous_struct_test.v
+@@ -82,6 +82,8 @@ fn test_inferred_anonymous_struct_uses_position_source_file() {
+ 	assert tc.struct_modules[flat.source_type_id(main_name)] == 'main'
+ 	assert a.nodes[int(dep_struct_id)].typ_text() == dep_name
+ 	assert a.nodes[int(main_struct_id)].typ_text() == main_name
++	// A literal has no section that would make its fields immutable.
++	assert tc.structs[flat.source_type_id(main_name)].all(it.is_mut)
+ }
+ 
+ fn test_inferred_anonymous_structs_reuse_their_semantic_shape() {
+diff --git a/vlib/v/transform/monomorphize.v b/vlib/v/transform/monomorphize.v
+index f745a6e6d8..6268c84193 100644
+--- a/vlib/v/transform/monomorphize.v
++++ b/vlib/v/transform/monomorphize.v
+@@ -4518,7 +4518,7 @@ fn (mut t Transformer) materialize_generic_struct_spec(spec_id u32, decl Generic
+ 			typ:         t.tc.parse_resolution_type(normalized_field_type)
+ 			has_default: field.children_count > 0
+ 			is_embed:    field.typ == 0 || field.source_value_id() == 0 || field.source_value_id() == field.typ
+-			is_mut:      field.is_mut
++			is_mut:      types.source_field_decl_is_mut(field)
+ 			is_volatile: types.source_field_decl_is_volatile(field)
+ 		}
+ 	}
+@@ -5222,12 +5222,12 @@ fn (mut t Transformer) emit_generic_fn_specialization(decl GenericFnDecl, args_i
+ 	if check_fixture_semantics {
+ 		concrete_error_count = t.tc.errors.len
+ 		started := t.specialization_profile.start()
+-		t.tc.check_concrete_fn_semantics(int(clone_id), decl.file, decl.module)
++		t.tc.check_concrete_fn_semantics(int(clone_id), decl.id, decl.file, decl.module)
+ 		t.specialization_profile.record(.body_recheck, started)
+ 	} else if !isnil(t.tc) && t.tc.check_concrete_generic_bodies && instance_satisfies
+ 		&& (decl.file in t.tc.diagnostic_files || program_library_instance) {
+ 		started := t.specialization_profile.start()
+-		t.tc.check_concrete_instance_members(int(clone_id), decl.file, decl.module, concrete_args_source_ids)
++		t.tc.check_concrete_instance_members(int(clone_id), decl.id, decl.file, decl.module, concrete_args_source_ids)
+ 		t.specialization_profile.record(.body_recheck, started)
+ 	}
+ 	// A check only looks at the program's own instances. A library clone stays as
+@@ -5255,7 +5255,7 @@ fn (mut t Transformer) emit_generic_fn_specialization(decl GenericFnDecl, args_i
+ 	t.mut_param_values = old_clone_mut_param_values.clone()
+ 	if check_fixture_semantics && t.tc.errors.len == concrete_error_count {
+ 		started := t.specialization_profile.start()
+-		t.tc.check_concrete_fn_semantics(int(clone_id), decl.file, decl.module)
++		t.tc.check_concrete_fn_semantics(int(clone_id), decl.id, decl.file, decl.module)
+ 		t.specialization_profile.record(.body_recheck, started)
+ 	}
+ 	t.ensure_node_context_map_capacity()
+diff --git a/vlib/v/transform/monomorphize_test.v b/vlib/v/transform/monomorphize_test.v
+index d24930adb7..0a5643f8f1 100644
+--- a/vlib/v/transform/monomorphize_test.v
++++ b/vlib/v/transform/monomorphize_test.v
+@@ -345,6 +345,56 @@ fn test_materialized_generic_struct_fields_preserve_plain_alias_arguments() {
+ 	assert fields[1].typ.name() == '[]int'
+ }
+ 
++fn test_materialized_generic_struct_fields_keep_their_mutability() {
++	mut a := flat.FlatAst.new()
++	mut field_ids := []flat.NodeId{}
++	// The parser packs the section of a field into its payload: `mut:`, `pub mut:`, `pub:`, none.
++	for name, section in {
++		'changes':      'm'
++		'also_changes': 'mp'
++		'public':       'p'
++		'private':      ''
++	} {
++		mut field := flat.Node{
++			kind:  .field_decl
++			value: name
++			typ:   flat.source_type_id('T')
++		}
++		if section.len > 0 {
++			field.set_generic_params([section])
++		}
++		field_ids << a.add_node(field)
++	}
++	children_start := a.children.len
++	a.children << field_ids
++	mut box_decl := flat.Node{
++		kind:           .struct_decl
++		value:          'Box'
++		children_start: children_start
++		children_count: 4
++	}
++	box_decl.set_generic_params(['T'])
++	box_id := a.add_node(box_decl)
++
++	mut tc := types.TypeChecker.new(&a)
++	tc.cur_module = 'main'
++	mut t := new_transformer(mut a, &tc, map[string]bool{})
++	t.cur_module = 'main'
++	t.materialize_generic_struct_spec(flat.source_type_id('Box[int]'), GenericStructDecl{
++		id:     box_id
++		node:   box_decl
++		module: 'main'
++		key:    'Box'
++	})
++
++	fields := tc.structs[flat.source_type_id('Box[int]')] or {
++		assert false, 'missing materialized Box[int] fields'
++		return
++	}
++	assert fields.filter(it.is_mut).map(it.name) == ['changes', 'also_changes']
++	assert fields.filter(!it.is_mut).map(it.name) == ['public', 'private']
++}
++
+ fn test_materialized_imported_generic_struct_preserves_locked_main_generic_argument() {
+ 	mut a := flat.FlatAst.new()
+ 	value_field := a.add_node(flat.Node{
+diff --git a/vlib/v/types/checker.v b/vlib/v/types/checker.v
+index c2f90368a2..f9dc02c534 100644
+--- a/vlib/v/types/checker.v
++++ b/vlib/v/types/checker.v
+@@ -1551,6 +1551,7 @@ pub mut:
+ 	type_params_expanding         map[u32]bool         // the type parameters of type_param_texts whose own text is being parsed: `T` of `[T Comparable[T]]` stays open inside it
+ 	concrete_guard_options        map[flat.NodeId]bool // in check_concrete_instance_members, the `if x := a` operands declared as an option or result, smartcast to their payload
+ 	checking_concrete_members     bool                 // check_concrete_instance_members is checking a clone
++	unsafe_clone_id               int = -1             // in check_concrete_fn_semantics, the clone of a function that is declared `@[unsafe]`
+ 	module_diagnostic_root        string
+ 	autofree_mode                 bool
+ 	ownership_mode                bool
+@@ -5761,7 +5762,9 @@ fn (tc &TypeChecker) cache_direct_struct_field_types() {
+ 	cache.struct_field_recent_states = [256]i8{}
+ }
+ 
+-fn source_field_decl_is_mut(field flat.Node) bool {
++// source_field_decl_is_mut reports whether a `field_decl` node was declared `mut` (the `m` flag
++// the parser packs into its payload). `field.is_mut` is never set for a field.
++pub fn source_field_decl_is_mut(field flat.Node) bool {
+ 	meta := field.generic_params()
+ 	return meta.len > 0 && meta[0].contains('m')
+ }
+diff --git a/vlib/v/types/checker_comptime.v b/vlib/v/types/checker_comptime.v
+index f8c084071b..d61891da88 100644
+--- a/vlib/v/types/checker_comptime.v
++++ b/vlib/v/types/checker_comptime.v
+@@ -16980,7 +16980,8 @@ fn (mut tc TypeChecker) track_shared_declaration(lhs &flat.Node, rhs_id flat.Nod
+ 
+ fn (tc &TypeChecker) current_fn_declared_unsafe() bool {
+ 	fn_id := flat.NodeId(tc.fn_context.node_id)
+-	return tc.valid_node_id(fn_id) && tc.declaration_has_attribute(fn_id, 'unsafe')
++	return tc.valid_node_id(fn_id)
++		&& (int(fn_id) == tc.unsafe_clone_id || tc.declaration_has_attribute(fn_id, 'unsafe'))
+ }
+ 
+ fn (tc &TypeChecker) expr_is_unsafe_reference_alias(id flat.NodeId) bool {
+diff --git a/vlib/v/types/checker_parallel.v b/vlib/v/types/checker_parallel.v
+index d9a69527dc..a0b96363bb 100644
+--- a/vlib/v/types/checker_parallel.v
++++ b/vlib/v/types/checker_parallel.v
+@@ -3746,8 +3746,9 @@ fn (mut tc TypeChecker) check_fn_items_serial(items []CheckWorkItem) {
+ 
+ // check_concrete_fn_semantics validates a concrete generic function clone before
+ // the transformer lowers its body. The clone retains source positions, so errors use
+-// the normal checker renderer instead of positionless transform diagnostics.
+-pub fn (mut tc TypeChecker) check_concrete_fn_semantics(fn_idx int, file string, module_name string) {
++// the normal checker renderer instead of positionless transform diagnostics. `decl_id`
++// is the declaration that the clone was made from: only that one has the attributes.
++pub fn (mut tc TypeChecker) check_concrete_fn_semantics(fn_idx int, decl_id flat.NodeId, file string, module_name string) {
+ 	tc.extend_node_caches(tc.a.nodes.len)
+ 	if fn_idx < 0 || fn_idx >= tc.a.nodes.len {
+ 		return
+@@ -3757,7 +3758,9 @@ pub fn (mut tc TypeChecker) check_concrete_fn_semantics(fn_idx int, file string,
+ 		return
+ 	}
+ 	tc.selected_file_called_fns[checker_qualified_fn_name(module_name, node.value)] = true
++	tc.unsafe_clone_id = if tc.declaration_has_attribute(decl_id, 'unsafe') { fn_idx } else { -1 }
+ 	tc.check_fn_decl_semantics(fn_idx, node, file, module_name)
++	tc.unsafe_clone_id = -1
+ }
+ 
+ // check_concrete_instance_members checks a concrete clone of one of the
+@@ -3783,13 +3786,13 @@ pub fn (mut tc TypeChecker) check_concrete_fn_semantics(fn_idx int, file string,
+ // are source-spelling IDs of the types of the instance: the clone spells an
+ // alias among them by its base type, and a member of the alias is none of its base (see
+ // member_of_an_alias_argument).
+-pub fn (mut tc TypeChecker) check_concrete_instance_members(fn_idx int, file string, module_name string, args []u32) {
++pub fn (mut tc TypeChecker) check_concrete_instance_members(fn_idx int, decl_id flat.NodeId, file string, module_name string, args []u32) {
+ 	errors_start := tc.errors.len
+ 	notices_start := tc.notices.len
+ 	tc.invalidate_lexical_parent_memo()
+ 	tc.concrete_guard_options = map[flat.NodeId]bool{}
+ 	tc.checking_concrete_members = true
+-	tc.check_concrete_fn_semantics(fn_idx, file, module_name)
++	tc.check_concrete_fn_semantics(fn_idx, decl_id, file, module_name)
+ 	tc.checking_concrete_members = false
+ 	mut kept := []TypeError{}
+ 	for err in tc.errors[errors_start..] {
+@@ -4152,10 +4155,15 @@ fn (tc &TypeChecker) capturing_closure_value(node flat.Node) bool {
+ }
+ 
+ // is_concrete_immutability_error reports whether `msg` says that a value is
+-// immutable. The `mut` markers that decide it are declared, not inferred, so
+-// a clone judges them as its open body does.
++// immutable. The `mut` markers and the constants that decide it are declared,
++// not inferred, so a clone judges them as its open body does.
+ fn is_concrete_immutability_error(msg string) bool {
++	if msg.starts_with('field `') && msg.contains('` of struct `') {
++		return msg.ends_with('` is immutable')
++	}
+ 	return msg.contains('is immutable, declare it with `mut`')
++		|| msg.starts_with('cannot modify constant `')
++		|| msg.starts_with('cannot have mutable reference to const `')
+ }
+ 
+ // is_concrete_call_count_error reports whether `msg` says that a call passes
+diff --git a/vlib/v/types/checker_tail.v b/vlib/v/types/checker_tail.v
+index fafbec7a3b..25e7bbf5e4 100644
+--- a/vlib/v/types/checker_tail.v
++++ b/vlib/v/types/checker_tail.v
+@@ -1446,15 +1446,18 @@ fn (mut tc TypeChecker) check_lvalue_mutability(id flat.NodeId) {
+ 	// A local shadows a function of the same name (C translated by c2v declares a
+ 	// local `exp` next to `fn C.exp(f64) f64`).
+ 	names_fn := !tc.ident_resolves_to_value(root.value) && tc.fn_value_type(root.value) != none
++	// A local or a parameter shadows a constant of the same name, too.
++	names_const := tc.const_key_for_name(root.value) != none
++		&& tc.non_file_scope_type(root.value) == none
+ 	if (tc.unsafe_depth > 0 || tc.current_fn_declared_unsafe()
+ 		|| tc.translated_files[tc.cur_file] || tc.node_is_in_translated_file(id))
+-		&& tc.const_key_for_name(root.value) == none && !names_fn {
++		&& !names_const && !names_fn {
+ 		return
+ 	}
+ 	if _ := tc.malformed_const_keyword_pos(root_id) {
+ 		return
+ 	}
+-	if _ := tc.const_key_for_name(root.value) {
++	if names_const {
+ 		tc.record_value_error(.assignment_mismatch, 'cannot modify constant `${root.value}`', root_id)
+ 		return
+ 	}

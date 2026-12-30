@@ -1,0 +1,1 @@
+main.v:29:10: error: field `x` of struct `Point` is immutable
