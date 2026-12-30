@@ -1,0 +1,39 @@
+# Runs again, alone, the tests that failed in a joined run, with the base and the patched compiler. Never part of a pull request.
+name: forkci-refail
+run-name: "refail ${{ github.ref_name }}"
+on:
+  push:
+    branches: ['q/**']
+permissions:
+  contents: read
+  actions: read
+defaults:
+  run:
+    shell: bash
+jobs:
+  refail:
+    strategy: { fail-fast: false, matrix: { os: [ubuntu-24.04, windows-2025], which: [base, new] } }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 150
+    env: { GH_TOKEN: '${{ github.token }}' }
+    steps:
+      - run: git config --global core.autocrlf false && git config --global core.eol lf
+      - uses: actions/checkout@v7
+        with: { persist-credentials: false, path: l, sparse-checkout: .forkci }
+      - uses: actions/checkout@v7
+        with: { persist-credentials: false, path: t, ref: "${{ matrix.which == 'base' && '88713913b792c36f97f259cb64f6c16904bfb022' || github.sha }}" }
+      - run: |
+          gh run download 52660006906 -R "$GITHUB_REPOSITORY" -n "base-${{ matrix.os }}" -D dl && tar -xf dl/base.tar -C t
+          if [ "${{ matrix.which }}" = new ]; then gh run download 52660006906 -R "$GITHUB_REPOSITORY" -n "new-${{ matrix.os }}" -D up && cp up/v* t/ && chmod +x t/v; fi
+          cd t && ./v version
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: cd t; .\.github\workflows\setup_windows_tool_cache.ps1
+      - if: runner.os == 'Linux'
+        run: |
+          bash t/.github/workflows/disable_azure_mirror.sh >/dev/null 2>&1
+          sudo apt-get update -qq && sudo apt-get install -qq -y gobjc libobjc-14-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libgl-dev libegl-dev libgl1-mesa-dri libsqlite3-dev >/dev/null
+      - run: bash l/.forkci/refail.sh
+      - uses: actions/upload-artifact@v7
+        if: '!cancelled()'
+        with: { name: 'refail-${{ matrix.os }}-${{ matrix.which }}', path: result, retention-days: 14 }
