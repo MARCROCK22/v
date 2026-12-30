@@ -1,0 +1,8 @@
+"$V" $F run . > out.log 2> err.log
+rc=$?
+grep -aE -A4 'error:|panic|signal|Address' err.log | head -40 >&2
+rm -f own.log twin.log; touch own.log twin.log
+awk '/^---$/ { n++; next } n == 0 { print > "own.log" } n == 1 { gsub(/Twin/, ""); print > "twin.log" } n == 2 { print > "main.log" }' out.log
+if [ -s own.log ] && cmp -s own.log twin.log; then echo same; else diff own.log twin.log | head -20; fi
+[ -f main.log ] && cat main.log
+exit $rc

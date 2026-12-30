@@ -1,0 +1,1063 @@
+diff --git a/vlib/v/fmt/tests/generic_fn_value_type_args_keep.vv b/vlib/v/fmt/tests/generic_fn_value_type_args_keep.vv
+new file mode 100644
+index 0000000000000000000000000000000000000000..8c768f85cd470cfe2904d87a11f39f6511c46a44
+--- /dev/null
++++ b/vlib/v/fmt/tests/generic_fn_value_type_args_keep.vv
+@@ -0,0 +1,20 @@
++struct Row {}
++
++fn (r Row) kind[A]() string {
++	return A.name
++}
++
++fn kind[A, B]() string {
++	return A.name
++}
++
++fn main() {
++	f := kind[[]int, string]
++	g := kind[string, map[string][]int]
++	h := kind[[][]int, [2]int]
++	k := Row{}.kind[[]int]
++	mut counts := map[[2]int]int{}
++	counts[[2]int{}] = 1
++	println(f() + g() + h() + k())
++	println(kind[[]string, bool]())
++}
+diff --git a/vlib/v/parser/array_init_positional_test.v b/vlib/v/parser/array_init_positional_test.v
+index c50ab47d91d74d4f3eb8b0faaf705b223ac51aab..9c9a99ba4b8209b9b8e85613661d3ee704bf1098 100644
+--- a/vlib/v/parser/array_init_positional_test.v
++++ b/vlib/v/parser/array_init_positional_test.v
+@@ -57,3 +57,23 @@ fn test_array_initializer_named_fields_and_square_bracket_elements_remain_valid(
+ 	assert p.diagnostics.len == 0, p.diagnostics.str()
+ 	assert a.nodes.filter(it.kind in [.array_init, .array_literal]).len == expressions.len
+ }
++
++fn test_array_type_in_the_brackets_of_a_generic_value_is_a_type() {
++	declarations := 'struct Row {}\nfn (r Row) kind[A]() string { return A.name }\nfn kind[A, B]() string { return A.name }\n'
++	warnings := {
++		'kind[[]int, string]':          0
++		'kind[string, [][]int]':        0
++		'kind[[2]int, map[string]int]': 0
++		'row.kind[[]int]':              0
++		'counts[[2]int]':               1
++		'[]int':                        1
++	}
++	for expression, count in warnings {
++		source := declarations +
++			'fn main() {\n\trow := Row{}\n\tcounts := map[[2]int]int{}\n\tx := ${expression}\n}\n'
++		mut p := Parser.new(pref.new_preferences())
++		p.parse_text('generic_value.v', source)
++		assert p.diagnostics.len == count, '${expression}\n${p.diagnostics}'
++		assert p.diagnostics.all(it.severity == 'warning:' && it.message.starts_with('use '))
++	}
++}
+diff --git a/vlib/v/parser/parser.v b/vlib/v/parser/parser.v
+index 5e80618ce75b3006bfdf8b1af1a8a1458fe18f35..6c6584021bfdea11f3302bfb71af033d95059073 100644
+--- a/vlib/v/parser/parser.v
++++ b/vlib/v/parser/parser.v
+@@ -15773,7 +15773,11 @@ fn (mut p Parser) index_expr(lhs flat.NodeId) flat.NodeId {
+ 		if p.a.nodes[int(first)].kind == .range {
+ 			return p.index_range_expr(lhs, first, gated_op)
+ 		}
+-		type_arg := if p.tok == .lpar { p.generic_call_type_arg_id(first) } else { first }
++		type_arg := if p.tok == .lpar {
++			p.generic_call_type_arg_id(first)
++		} else {
++			p.generic_value_type_arg_id(lhs, first)
++		}
+ 		istart := p.add_children2(lhs, type_arg)
+ 		return p.add_node_from(flat.Node{
+ 			kind:           .index
+@@ -15799,6 +15803,10 @@ fn (mut p Parser) index_expr(lhs flat.NodeId) flat.NodeId {
+ 				ids[i] = p.generic_call_type_arg_id(ids[i])
+ 			}
+ 		}
++	} else {
++		for i in 1 .. ids.len {
++			ids[i] = p.generic_value_type_arg_id(lhs, ids[i])
++		}
+ 	}
+ 	istart := p.add_children(ids)
+ 	return p.add_node_from(flat.Node{
+@@ -15945,6 +15953,28 @@ fn (mut p Parser) generic_call_type_arg_id(id flat.NodeId) flat.NodeId {
+ 	})
+ }
+ 
++// generic_value_type_arg_id returns the part `id` of the brackets after `lhs` when no call
++// follows. An array or a map type without `{}`, as in `f[[]int]`, is a type argument of the
++// function or method that `lhs` names, and not a value that lacks its `{}`. A local variable
++// names neither.
++fn (mut p Parser) generic_value_type_arg_id(lhs flat.NodeId, id flat.NodeId) flat.NodeId {
++	node := p.a.node(id)
++	if node.kind !in [.array_init, .map_init] || !node.pos.is_valid()
++		|| node.pos.end > p.s.src.len || p.s.src[node.pos.end - 1] == `}` {
++		return id
++	}
++	lhs_node := p.a.node(lhs)
++	if lhs_node.kind !in [.ident, .selector]
++		|| (lhs_node.kind == .ident && p.is_local_binding(lhs_node.value)) {
++		return id
++	}
++	if p.prefs.is_fmt {
++		return p.generic_call_type_arg_id(id)
++	}
++	p.discard_generic_type_array_init_warnings(node.pos)
++	return id
++}
++
+ fn (mut p Parser) discard_generic_type_array_init_warnings(pos token.Pos) {
+ 	if !pos.is_valid() {
+ 		return
+diff --git a/vlib/v/tests/generics/explicit_generic_call_args_inside_generic_fn_test.v b/vlib/v/tests/generics/explicit_generic_call_args_inside_generic_fn_test.v
+index 0b8e6adf787cdd5ff3633f3fa3550f545ae1a930..aa4f8d2506304d4efde7c9b422befd654b269967 100644
+--- a/vlib/v/tests/generics/explicit_generic_call_args_inside_generic_fn_test.v
++++ b/vlib/v/tests/generics/explicit_generic_call_args_inside_generic_fn_test.v
+@@ -166,6 +166,41 @@ fn test_partial_explicit_method_generics_survive_inside_generic_fn() {
+ 	assert method_caller(7) == 'string/int string/int'
+ }
+ 
++fn (_h &Holder[T]) tagged_ref[U](_u U) string {
++	return '${typeof[T]().name}/${typeof[U]().name}'
++}
++
++fn (_h Holder[T]) own_first[U, T](_u U) string {
++	return '${typeof[T]().name}/${typeof[U]().name}'
++}
++
++// The full list has the parameters of the receiver before those of the method, `[T, U]`. A method
++// that declares the receiver's parameters itself takes them in the order of its declaration.
++fn full_method_list_caller[U, T](u U, value T) []string {
++	h := Holder[string]{}
++	of_t := Holder[T]{
++		value: value
++	}
++	return [
++		h.tagged[string, int](1),
++		h.tagged[string, U](u),
++		of_t.tagged[T, U](u),
++		of_t.tagged[U](u),
++		of_t.tagged_ref[T, U](u),
++		of_t.own_first[U, T](u),
++	]
++}
++
++fn test_full_explicit_method_generics_inside_generic_fn() {
++	h := Holder[string]{}
++	assert h.tagged[string, int](1) == 'string/int'
++	assert h.own_first[int, string](1) == 'string/int'
++	assert full_method_list_caller(1.5, true) == ['string/int', 'string/f64', 'bool/f64', 'bool/f64',
++		'bool/f64', 'bool/f64']
++	assert full_method_list_caller('s', 1) == ['string/int', 'string/string', 'int/string', 'int/string',
++		'int/string', 'int/string']
++}
++
+ // Regression coverage for implicit nested generic calls in a generic body that is instantiated with
+ // several outer types.
+ //
+diff --git a/vlib/v/tests/generics/generic_fn_value_scan_gate_test.v b/vlib/v/tests/generics/generic_fn_value_scan_gate_test.v
+index 16605bb031649c9a3a541a8bc7ce87c6fc97c927..7bd7cf5ea89dbfec2dee9f26a1a7b4a7127661ac 100644
+--- a/vlib/v/tests/generics/generic_fn_value_scan_gate_test.v
++++ b/vlib/v/tests/generics/generic_fn_value_scan_gate_test.v
+@@ -19,3 +19,46 @@ fn test_array_indices_and_generic_values_can_share_the_scan() {
+ 	assert callback(values[1]) == 22
+ 	assert values[0] == 11
+ }
++
++fn names_of[A, B]() string {
++	return '${A.name} ${B.name}'
++}
++
++fn name_of[A]() string {
++	return A.name
++}
++
++fn call_it(f fn () string) string {
++	return f()
++}
++
++fn test_generic_values_of_array_and_map_types() {
++	single := name_of[[]int]
++	assert single() == '[]int'
++	first := names_of[[]int, string]
++	assert first() == '[]int string'
++	second := names_of[string, [][]f64]
++	assert second() == 'string [][]f64'
++	table := names_of[map[string]int, map[string][]int]
++	assert table() == 'map[string]int map[string][]int'
++	fixed := names_of[[2]int, []string]
++	assert fixed() == '[2]int []string'
++	assert call_it(name_of[[]string]) == '[]string'
++	assert call_it(name_of[map[int]bool]) == 'map[int]bool'
++}
++
++fn test_generic_values_of_array_and_map_types_from_a_module() {
++	list := renamed.original[[]int]
++	assert list([3, 4]) == [3, 4]
++	table := original[map[string]int]
++	assert table({
++		'a': 5
++	})['a'] == 5
++}
++
++fn test_a_map_with_array_keys_is_still_indexed_by_a_value() {
++	mut counts := map[[2]int]int{}
++	counts[[2]int{}] = 7
++	assert counts[[2]int{}] == 7
++	assert counts[[0, 0]!] == 7
++}
+diff --git a/vlib/v/tests/generics/generic_method_value_type_args_test.v b/vlib/v/tests/generics/generic_method_value_type_args_test.v
+index 719d8607ad25360678880458a251a076402bfa5c..473ef3ecadd50ff74d46535139bf9b9e7cb2904e 100644
+--- a/vlib/v/tests/generics/generic_method_value_type_args_test.v
++++ b/vlib/v/tests/generics/generic_method_value_type_args_test.v
+@@ -88,3 +88,34 @@ fn test_a_generic_method_value_binds_a_pointer_receiver() {
+ 	tagged := h.tagged[int]
+ 	assert tagged(5) == '3:5'
+ }
++
++fn (b Box[T]) both[T, U](u U) string {
++	return '${T.name}/${U.name}/${b.item}/${u}'
++}
++
++struct Pair[A, B] {
++	a A
++	b B
++}
++
++fn (p Pair[A, B]) third[C](c C) string {
++	return '${A.name}/${B.name}/${C.name}/${p.a}/${p.b}/${c}'
++}
++
++fn test_a_generic_method_value_takes_the_types_of_the_receiver_before_its_own() {
++	b := Box[string]{
++		item: 'q'
++	}
++	paired := b.paired[string, int]
++	assert paired(1) == 'q/1'
++	both := b.both[string, int]
++	assert both(2) == 'string/int/q/2'
++	p := Pair[int, string]{
++		a: 1
++		b: 'x'
++	}
++	third := p.third[int, string, bool]
++	assert third(true) == 'int/string/bool/1/x/true'
++	own := p.third[f64]
++	assert own(1.5) == 'int/string/f64/1/x/1.5'
++}
+diff --git a/vlib/v/tests/generics/generics_from_modules/genericmodule/equality.v b/vlib/v/tests/generics/generics_from_modules/genericmodule/equality.v
+index 313148a2a6ac6138326124048380391a111e75f1..551cd0afd4d2d923b8d404b3beedf746ed95b262 100644
+--- a/vlib/v/tests/generics/generics_from_modules/genericmodule/equality.v
++++ b/vlib/v/tests/generics/generics_from_modules/genericmodule/equality.v
+@@ -76,3 +76,32 @@ pub fn own_records() []Record {
+ 		name: 'own'
+ 	}]
+ }
++
++// Holder keeps a value.
++pub struct Holder[T] {
++pub:
++	value T
++}
++
++// pass returns `u`.
++pub fn (h Holder[T]) pass[U](u U) U {
++	return u
++}
++
++// own_label passes a Detail of this module through a method named without a call.
++pub fn own_label[A](a A) string {
++	h := Holder[A]{
++		value: a
++	}
++	pass := h.pass[Detail]
++	return pass(Detail{ label: 'own' }).label
++}
++
++// passed passes `a` through a method named without a call.
++pub fn passed[A](a A) A {
++	h := Holder[A]{
++		value: a
++	}
++	pass := h.pass[A]
++	return pass(a)
++}
+diff --git a/vlib/v/tests/generics/generics_from_modules/method_value_in_generic_body_test.v b/vlib/v/tests/generics/generics_from_modules/method_value_in_generic_body_test.v
+index f9700c4691aab9b700ec0fdd85e6577ab4dbb5fa..70c3f57e4a6acf52b97f1d61ee8f954cb2323d3a 100644
+--- a/vlib/v/tests/generics/generics_from_modules/method_value_in_generic_body_test.v
++++ b/vlib/v/tests/generics/generics_from_modules/method_value_in_generic_body_test.v
+@@ -11,3 +11,15 @@ fn test_a_method_of_a_generic_struct_of_another_module_named_without_a_call_in_a
+ 	assert peek(genericmodule.box(6)) == 6
+ 	assert peek(genericmodule.box('six')) == 'six'
+ }
++
++// Detail has the name of a type of genericmodule.
++struct Detail {
++	n int
++}
++
++fn test_a_type_argument_that_has_the_name_of_a_type_of_the_other_module() {
++	assert genericmodule.own_label(5) == 'own'
++	assert genericmodule.own_label(Detail{6}) == 'own'
++	assert genericmodule.passed(Detail{7}).n == 7
++	assert genericmodule.passed([Detail{8}])[0].n == 8
++}
+diff --git a/vlib/v/tests/generics/method_value_in_generic_body_test.v b/vlib/v/tests/generics/method_value_in_generic_body_test.v
+index 5b81354027ca01a793d224daedd9a3a82acb274c..37647052f5bfd106f4db8b9fcedb0cd9750f1219 100644
+--- a/vlib/v/tests/generics/method_value_in_generic_body_test.v
++++ b/vlib/v/tests/generics/method_value_in_generic_body_test.v
+@@ -103,3 +103,135 @@ fn test_a_promoted_method_named_without_a_call_in_a_generic_body() {
+ 		item: 9
+ 	}) == 'base 2'
+ }
++
++struct Host {
++	offset int
++}
++
++fn (h Host) tagged[T](x T) string {
++	return '${h.offset}:${x}'
++}
++
++fn (h Host) first[T](xs []T) T {
++	return xs[0]
++}
++
++fn (b Box[T]) paired[U](u U) string {
++	return '${b.item}/${T.name}/${u}/${U.name}'
++}
++
++struct HostUser {
++	Host
++	names []string
++}
++
++fn written_type[A](a A) string {
++	b := Box[string]{
++		item: 'q'
++	}
++	f := b.paired[int]
++	return '${f(1)} ${a}'
++}
++
++fn own_type[A](a A) string {
++	b := Box[A]{
++		item: a
++	}
++	f := b.paired[A]
++	g := b.paired[string]
++	return '${f(a)} ${g('w')}'
++}
++
++fn on_a_parameter[A](b &Box[A], h Host, a A) string {
++	f := b.paired[bool]
++	g := h.tagged[A]
++	return '${f(true)} ${g(a)}'
++}
++
++fn on_a_mut_parameter[A](mut b Box[A], mut h Host, a A) string {
++	f := b.paired[A]
++	g := h.tagged[A]
++	return '${f(a)} ${g(a)}'
++}
++
++fn as_argument[A](h Host, xs []A) A {
++	return call_with(h.first[A], xs)
++}
++
++fn stored_result[A](h Host, xs []A) string {
++	first := h.first[A]
++	x := first(xs)
++	return '${x} ${first(xs)}'
++}
++
++fn (h Host) steps[T](x T, n int) int {
++	if n == 0 {
++		return 0
++	}
++	next := h.steps[T]
++	return 1 + next(x, n - 1)
++}
++
++struct Fields {
++	n int
++	s string
++}
++
++fn steps_of[A](a A) int {
++	h := Host{}
++	f := h.steps[A]
++	return f(a, 3)
++}
++
++fn steps_of_fields[T](v T) int {
++	mut sum := 0
++	$for field in T.fields {
++		sum += steps_of(v.$(field.name))
++	}
++	return sum
++}
++
++fn call_with[A](f fn ([]A) A, xs []A) A {
++	return f(xs)
++}
++
++fn promoted[A](a A) string {
++	u := HostUser{
++		Host:  Host{4}
++		names: ['x', 'y']
++	}
++	f := u.tagged[A]
++	i := 1
++	return '${f(a)} ${u.names[i]}'
++}
++
++fn test_a_method_with_type_arguments_named_without_a_call_in_a_generic_body() {
++	assert written_type(1.5) == 'q/string/1/int 1.5'
++	assert written_type('s') == 'q/string/1/int s'
++	assert own_type(2) == '2/int/2/int 2/int/w/string'
++	assert own_type('t') == 't/string/t/string t/string/w/string'
++}
++
++fn test_the_receiver_is_a_parameter_or_embeds_the_method() {
++	assert on_a_parameter(&Box[int]{ item: 3 }, Host{7}, 5) == '3/int/true/bool 7:5'
++	assert on_a_parameter(&Box[string]{ item: 'b' }, Host{8}, 'c') == 'b/string/true/bool 8:c'
++	mut host := Host{9}
++	mut numbers := Box[int]{
++		item: 3
++	}
++	assert on_a_mut_parameter(mut numbers, mut host, 5) == '3/int/5/int 9:5'
++	mut words := Box[string]{
++		item: 'b'
++	}
++	assert on_a_mut_parameter(mut words, mut host, 'c') == 'b/string/c/string 9:c'
++	assert as_argument(Host{}, [6, 7]) == 6
++	assert as_argument(Host{}, ['d', 'e']) == 'd'
++	assert stored_result(Host{}, [6, 7]) == '6 6'
++	assert stored_result(Host{}, ['d', 'e']) == 'd d'
++	assert promoted(9) == '4:9 y'
++	assert promoted('z') == '4:z y'
++}
++
++fn test_a_recursive_method_whose_instance_is_asked_for_in_a_comptime_for() {
++	assert steps_of_fields(Fields{1, 'x'}) == 6
++}
+diff --git a/vlib/v/tests/generics/structured_generic_receiver_declaration_test.v b/vlib/v/tests/generics/structured_generic_receiver_declaration_test.v
+index 4d0267a6c708a9c8df4716450e08996d20ad6e95..16ff5b7ae9576221a4252eac4c3d8f0daad11b98 100644
+--- a/vlib/v/tests/generics/structured_generic_receiver_declaration_test.v
++++ b/vlib/v/tests/generics/structured_generic_receiver_declaration_test.v
+@@ -303,3 +303,49 @@ fn test_map_receiver_pattern_binds_nested_value_type() {
+ 		'default': 0
+ 	})['inner'] == 7
+ }
++
++fn (_e ReceiverPatternExpect[[]T]) array_names[U](_u U) string {
++	return '${typeof[T]().name}/${typeof[U]().name}'
++}
++
++fn (_e ReceiverPatternExpect[map[K]V]) map_names[U](_u U) string {
++	return '${typeof[K]().name}/${typeof[V]().name}/${typeof[U]().name}'
++}
++
++fn (_b MixedReceiverPatternBox[T, []U]) mixed_names[V](_v V) string {
++	return '${typeof[T]().name}/${typeof[U]().name}/${typeof[V]().name}'
++}
++
++// A full list repeats the arguments of the receiver, not its parameters.
++fn full_lists_in_generic_fn[T](value T) []string {
++	array := ReceiverPatternExpect[[]T]{
++		value: [value]
++	}
++	table := ReceiverPatternExpect[map[string]T]{}
++	mixed := MixedReceiverPatternBox[T, []string]{
++		direct: value
++	}
++	return [
++		array.array_names[[]T, bool](true),
++		array.array_names[bool](true),
++		table.map_names[map[string]T, bool](true),
++		table.map_names[bool](true),
++		mixed.mixed_names[T, []string, bool](true),
++		mixed.mixed_names[bool](true),
++	]
++}
++
++fn test_full_list_of_type_arguments_of_structured_receiver() {
++	array := ReceiverPatternExpect[[]int]{
++		value: [1]
++	}
++	assert array.array_names[[]int, bool](true) == 'int/bool'
++	names := full_lists_in_generic_fn(1)
++	assert names[0..2] == ['int/bool', 'int/bool']
++	assert names[2..4] == ['string/int/bool', 'string/int/bool']
++	assert names[4..] == ['int/string/bool', 'int/string/bool']
++	other_names := full_lists_in_generic_fn('s')
++	assert other_names[0..2] == ['string/bool', 'string/bool']
++	assert other_names[2..4] == ['string/string/bool', 'string/string/bool']
++	assert other_names[4..] == ['string/string/bool', 'string/string/bool']
++}
+diff --git a/vlib/v/transform/monomorphize.v b/vlib/v/transform/monomorphize.v
+index f745a6e6d8882cf746b99bd4c5fb5e1524fedc34..410746dd791ece02e435abe5c1dba739e421a4d1 100644
+--- a/vlib/v/transform/monomorphize.v
++++ b/vlib/v/transform/monomorphize.v
+@@ -598,9 +598,7 @@ fn (mut t Transformer) explicit_generic_method_value_specialization(id NodeId, n
+ 	if isnil(t.tc) || node.children_count < 2 || node.value_text() == 'range' { return none }
+ 	selector := t.first_child_node(node)
+ 	if !is_selector(selector) { return none }
+-	// The generic method the check resolved it to.
+-	method_key := t.tc.resolved_call_name(id) or { return none }
+-	if (t.tc.fn_generic_params[method_key] or { []u32{} }).len == 0 {
++	decl := t.explicit_generic_method_value_decl(id, node, *selector, module_name, decls) or {
+ 		return none
+ 	}
+ 	// The checker resolved the index as a method value. The selector alone can
+@@ -612,19 +610,6 @@ fn (mut t Transformer) explicit_generic_method_value_specialization(id NodeId, n
+ 		|| t.type_arg_id_has_enclosing_generic_param(id, receiver_type) {
+ 		return none
+ 	}
+-	mut decl_key := ''
+-	for candidate in generic_call_name_spellings(method_key) {
+-		key := generic_fn_decl_base_value(candidate)
+-		if key in decls {
+-			decl_key = key
+-			break
+-		}
+-	}
+-	if decl_key == '' {
+-		decl_key = t.generic_resolved_call_decl_key(method_key, *selector, node, module_name,
+-			decls) or { return none }
+-	}
+-	decl := decls[decl_key] or { return none }
+ 	param_names := t.generic_fn_param_names(decl.node, decl.module)
+ 	receiver_params := t.generic_receiver_param_names(decl)
+ 	declaring_receiver := t.generic_method_value_declaring_receiver(receiver_type, decl,
+@@ -634,10 +619,25 @@ fn (mut t Transformer) explicit_generic_method_value_specialization(id NodeId, n
+ 		receiver_param := t.a.child_node(&decl.node, 0)
+ 		t.infer_generic_receiver_suffix_args(receiver_param.typ, declaring_receiver.typ, mut fixed)
+ 	}
+-	explicit := normalize_generic_args(type_args, module_name)
++	mut explicit := normalize_generic_args(type_args, module_name)
++	if t.cloning_generic_fn_depth > 0 {
++		for i, arg in explicit {
++			// The clone spells a type of the caller `main.Shape` where this module has a
++			// `Shape` too: the bare name was written here, and names the one of this module.
++			if t.lock_colliding_main_generic_type_text(arg, module_name) != arg {
++				explicit[i] = t.qualify_generic_arg_for_decl_module(arg, module_name)
++			}
++		}
++	}
+ 	own := param_names.filter(it !in receiver_params)
++	// A full list has the arguments of the receiver before those of the method.
++	written := t.explicit_method_type_args(decl, explicit)
+ 	mut args := []u32{cap: param_names.len}
+-	if explicit.len == param_names.len {
++	if written.len > 0 {
++		for name in param_names {
++			args << fixed[name] or { written[name] or { return none } }
++		}
++	} else if explicit.len == param_names.len {
+ 		for i, name in param_names {
+ 			args << fixed[name] or { explicit[i] }
+ 		}
+@@ -660,6 +660,84 @@ fn (mut t Transformer) explicit_generic_method_value_specialization(id NodeId, n
+ 	return decl, scoped_source_ids.clone()
+ }
+ 
++// explicit_generic_method_value_decl returns the declaration of the generic
++// method that `selector`, the base of the index `node`, names on a value: the
++// one the check resolved the index to, or in the clone of a generic body, which
++// is not checked with its concrete types, the one of the cloned receiver.
++fn (mut t Transformer) explicit_generic_method_value_decl(id NodeId, node Node, selector Node, module_name string, decls map[string]GenericFnDecl) ?GenericFnDecl {
++	method_key := t.tc.resolved_call_name(id) or {
++		if t.cloning_generic_fn_depth == 0 { return none }
++		return t.cloned_generic_method_value_decl(node, selector, module_name, decls)
++	}
++	if (t.tc.fn_generic_params[method_key] or { []u32{} }).len == 0 {
++		return none
++	}
++	for candidate in generic_call_name_spellings(method_key) {
++		if decl := decls[generic_fn_decl_base_value(candidate)] { return decl }
++	}
++	decl_key := t.generic_resolved_call_decl_key(method_key, selector, node, module_name, decls) or {
++		return none
++	}
++	return decls[decl_key] or { return none }
++}
++
++// cloned_generic_method_value_decl finds the generic method of the cloned index
++// `node`, `h.names[int]`, from the type of its receiver. An index with a value,
++// or on a field, is none.
++fn (mut t Transformer) cloned_generic_method_value_decl(node Node, selector Node, module_name string, decls map[string]GenericFnDecl) ?GenericFnDecl {
++	method := selector.value_text()
++	method_keys := t.generic_receiver_methods_by_name[method] or { return none }
++	for type_arg in t.generic_index_type_args(node) {
++		if !t.explicit_generic_arg_is_known_type_id(type_arg, module_name) { return none }
++	}
++	receiver := t.first_child(selector)
++	if t.call_selector_base_is_namespace(receiver, method, '') { return none }
++	// A function of an imported module, also after a loop variable with the name of the module.
++	base_id := t.first_child(node)
++	for name in t.explicit_generic_fn_value_decl_candidates(base_id, base_id, selector, module_name) {
++		if generic_fn_decl_base_value(name) in decls { return none }
++	}
++	receiver_type := t.generic_call_arg_type_for_inference(receiver)
++	if receiver_type == 0 || t.generic_arg_is_unresolved(receiver_type) { return none }
++	struct_type := t.trim_all_pointer_type(t.normalize_type_alias(receiver_type))
++	if _ := t.lookup_struct_field_type(struct_type, method) { return none }
++	mut promoted_key := ''
++	mut path := []FieldInfo{}
++	for key in method_keys {
++		decl := decls[key] or { continue }
++		declaring := t.generic_method_value_declaring_receiver(receiver_type, decl, module_name) or {
++			continue
++		}
++		if declaring.path.len == 0 { return decl }
++		if promoted_key == '' || declaring.path.len < path.len {
++			promoted_key = key
++			path = declaring.path.clone()
++		}
++	}
++	if promoted_key == '' || t.promoted_method_is_hidden(receiver_type, path, method) {
++		return none
++	}
++	return decls[promoted_key] or { return none }
++}
++
++// promoted_method_is_hidden reports whether the receiver, or a struct embedded between it and
++// the last one of `path`, declares a method `method` without type parameters.
++fn (t &Transformer) promoted_method_is_hidden(receiver_type u32, path []FieldInfo, method string) bool {
++	mut owners := [t.trim_all_pointer_type(receiver_type),
++		t.trim_all_pointer_type(t.normalize_type_alias(receiver_type))]
++	for field in path[..path.len - 1] {
++		info := t.lookup_struct_info(owners.last()) or { break }
++		field_type := if field.raw_typ != 0 { field.raw_typ } else { field.typ }
++		owners << t.trim_all_pointer_type(t.normalize_type_in_module(field_type, info.module))
++	}
++	for owner in owners {
++		owner_name := flat.source_type_name(t.local_receiver_type_name(owner))
++		key := '${owner_name.trim_string_left('main.')}.${method}'
++		if key in t.tc.fn_param_types { return true }
++	}
++	return false
++}
++
+ struct GenericMethodValueReceiver {
+ 	typ  u32
+ 	path []FieldInfo
+@@ -739,12 +817,21 @@ fn (mut t Transformer) bind_explicit_generic_method_value(id NodeId, node Node,
+ 
+ 	mut asked := false
+ 	if !t.generic_specialization_registered(decl, concrete_args_source_ids) {
+-		t.request_generic_fn_specialization(decl, concrete_args_source_ids)
++		if t.cloning_generic_fn_depth == 0 || t.defer_nested_generic_emissions {
++			t.request_generic_fn_specialization(decl, concrete_args_source_ids)
++		} else if !t.generic_specialization_in_progress(decl, concrete_args_source_ids) {
++			t.generated_fn_used_names(decl, t.emit_generic_fn_specialization(decl, concrete_args_source_ids), concrete_args_source_ids)
++		}
+ 		asked = true
+ 	}
+ 	spec_value := specialized_generic_fn_value(decl.node.value_text(), concrete_args_source_ids)
+ 	spec_name := transform_qualified_fn_name(decl.module, spec_value)
+ 	t.record_generic_specialization_args_for_names([spec_name, c_name(spec_name)], concrete_args_source_ids)
++	if spec_name !in t.tc.fn_param_types {
++		// An instance that is still being cloned, as that of a recursive method, has no
++		// signature yet.
++		t.register_specialized_fn_signature_value(decl, spec_value, concrete_args_source_ids)
++	}
+ 	// The type of the value: the instance without its receiver, which it binds.
+ 	params := t.tc.fn_param_types[spec_name] or {
+ 		t.tc.fn_param_types[spec_value] or { []types.Type{} }
+@@ -767,9 +854,13 @@ fn (mut t Transformer) bind_explicit_generic_method_value(id NodeId, node Node,
+ 		pos:            node.pos
+ 		source_value:   selector.source_value
+ 		value:          selector.value
+-		typ:            t.semantic_type_name(method_type)
++		typ:            t.lock_colliding_main_generic_type_text(t.semantic_type_name(method_type), module_name)
+ 	})
+-	t.tc.remember_method_value_call(id, spec_name)
++	if isnil(t.tc.fork_overlay) {
++		t.tc.remember_method_value_call(id, spec_name)
++	} else {
++		t.set_generated_resolved_call(id, spec_name)
++	}
+ 	return asked
+ }
+ 
+@@ -9274,9 +9365,24 @@ fn (mut t Transformer) infer_generic_call_args_with_explicit(decl GenericFnDecl,
+ 		}
+ 		// V accepts the full legacy spelling `value.method[T, U]()` as well as
+ 		// `value.method[U]()`. The receiver's `T` is already inferred from value;
+-		// only the trailing method-level arguments seed this specialization.
+-		if method_param_count > 0 && explicit_ids.len == receiver_params.len + method_param_count {
+-			method_explicit = explicit[receiver_params.len..].clone()
++		// only the method-level arguments seed this specialization.
++		if method_param_count > 0 {
++			declared := generic_declared_param_names(decl.node)
++			receiver_arg_count := t.generic_receiver_type_args(decl).len
++			start := if explicit.len in [declared.len, receiver_arg_count + declared.len] {
++				explicit.len - declared.len
++			} else if explicit.len == param_names.len {
++				// An inferred list, which an earlier pass recorded in the order of `param_names`.
++				0
++			} else {
++				-1
++			}
++			if start >= 0 {
++				method_explicit = []u32{cap: declared.len}
++				for i, name in declared {
++					if name !in receiver_params { method_explicit << explicit[start + i] }
++				}
++			}
+ 		}
+ 	}
+ 	if param_names.len == 0 || method_explicit.len > param_names.len { return none }
+@@ -9308,6 +9414,48 @@ fn (mut t Transformer) infer_generic_call_args_with_explicit(decl GenericFnDecl,
+ 	return (t.infer_generic_call_args_seeded(decl, id, node, call_module, mut inferred)?).clone()
+ }
+ 
++// generic_declared_param_names returns the type parameters that a function declares after its name.
++fn generic_declared_param_names(node Node) []string {
++	mut names := []string{}
++	for raw_param in node.generic_params() {
++		param := generic_param_name_from_decl_param(raw_param)
++		if param.len > 0 { names << param }
++	}
++	return names
++}
++
++// generic_receiver_type_args returns the type arguments that the declaration of a method gives to
++// the type of its receiver: `[]T` for `fn (h Holder[[]T]) names[U]()`.
++fn (t &Transformer) generic_receiver_type_args(decl GenericFnDecl) []u32 {
++	for i in 0 .. decl.node.children_count {
++		child := t.a.child_node(&decl.node, i)
++		if child.kind != .param { continue }
++		syntax := source_type_syntax(pointer_base(generic_inference_param_type(child)))
++		if syntax.generic_app_valid() { return syntax.generic_app_args().clone() }
++		break
++	}
++	return []u32{}
++}
++
++// explicit_method_type_args returns the type parameters of the method `decl` that `args`, the list
++// in the source of a call, fixes. The list has the parameters that the method declares, `[string]`
++// for `names[U]`, or the arguments of the receiver before them: `[[]int, string]` for a
++// `Holder[[]T]`, which makes `T` an `int`.
++fn (t &Transformer) explicit_method_type_args(decl GenericFnDecl, args []u32) map[string]u32 {
++	mut fixed := map[string]u32{}
++	declared := generic_declared_param_names(decl.node)
++	receiver_args := t.generic_receiver_type_args(decl)
++	if args.len !in [declared.len, receiver_args.len + declared.len] { return fixed }
++	receiver_count := args.len - declared.len
++	for i, name in declared {
++		fixed[name] = args[receiver_count + i]
++	}
++	for i in 0 .. receiver_count {
++		t.infer_generic_type_args(receiver_args[i], args[i], mut fixed)
++	}
++	return fixed
++}
++
+ fn (mut t Transformer) infer_generic_call_args_seeded(decl GenericFnDecl, _id NodeId, node Node, call_module string, mut inferred map[string]u32) ?[]u32 {
+ 	param_names := t.generic_fn_param_names(decl.node, decl.module)
+ 	if param_names.len == 0 { return none }
+@@ -11702,14 +11850,24 @@ fn (mut t Transformer) generic_clone_call_type_args(node Node, decl GenericFnDec
+ 		param_idx++
+ 	}
+ 	if explicit_source_ids := t.explicit_generic_call_args(node, t.cur_module) {
+-		names := if explicit_source_ids.len == param_names.len {
+-			param_names
++		if is_receiver && t.call_has_source_generic_args(node) {
++			mut explicit_args := []u32{cap: explicit_source_ids.len}
++			for source_id in explicit_source_ids {
++				explicit_args << t.subst_type(source_id, args_ids)
++			}
++			for name, arg_id in t.explicit_method_type_args(decl, explicit_args) {
++				inferred[name] = arg_id
++			}
+ 		} else {
+-			param_names.filter(it !in receiver_params)
+-		}
+-		for i, name in names {
+-			if i < explicit_source_ids.len {
+-				inferred[name] = t.subst_type(explicit_source_ids[i], args_ids)
++			names := if explicit_source_ids.len == param_names.len {
++				param_names
++			} else {
++				param_names.filter(it !in receiver_params)
++			}
++			for i, name in names {
++				if i < explicit_source_ids.len {
++					inferred[name] = t.subst_type(explicit_source_ids[i], args_ids)
++				}
+ 			}
+ 		}
+ 	} else if node.children_count > 0 {
+@@ -11959,6 +12117,12 @@ fn (mut t Transformer) clone_generic_node_from(node Node, args_ids []u32, is_roo
+ 			t.pop_smartcast()
+ 		}
+ 		t.generic_typeof_smartcasts.trim(typeof_smartcasts_len)
++		if t.cloning_comptime_for_depth == 0 && !t.skip_generics && t.valid_node_id(child)
++			&& t.a.nodes[child].kind == .index && (node.kind != .call || i > 0) {
++			// `h.names[int]` that is not the callee of a call is a method value. The
++			// declaration of a local takes its type from it.
++			t.bind_explicit_generic_method_value(child, t.a.nodes[child], t.cur_module, t.cached_generic_fn_decls()) or {}
++		}
+ 		t.generic_clone_children[scratch_start + i] = child
+ 		if node.kind == .if_expr && i == 0 {
+ 			t.unwrap_cloned_if_guard_binding(child)
+@@ -13096,15 +13260,17 @@ fn is_lowered_map_key_temp_name(name string) bool {
+ // `param_names`, in their order) that give a type parameter the method repeats
+ // from its receiver another type than the cloned receiver fixes, and sets them
+ // to that type: `b.own[int]()` in the instance of a generic function where `b`
+-// is a `Box[string]` (see types.TypeChecker.explicit_receiver_type_args).
++// is a `Box[string]` (see types.TypeChecker.explicit_receiver_type_args). The
++// same goes for `receiver_list`, the arguments of the receiver in a full list.
+ // `callee_id` is the cloned callee. A build leaves them as they are.
+-fn (mut t Transformer) hold_receiver_type_args(decl GenericFnDecl, callee_id NodeId, node Node, param_names []string, mut call_args []u32) {
+-	if isnil(t.tc) || !t.tc.check_concrete_generic_bodies || call_args.len != param_names.len
++fn (mut t Transformer) hold_receiver_type_args(decl GenericFnDecl, callee_id NodeId, node Node, param_names []string, receiver_list []u32, mut call_args []u32) {
++	if isnil(t.tc) || !t.tc.check_concrete_generic_bodies
++		|| (call_args.len != param_names.len && receiver_list.len == 0)
+ 		|| !t.valid_node_id(callee_id) {
+ 		return
+ 	}
+ 	receiver_params := t.generic_receiver_param_names(decl)
+-	if !param_names.any(it in receiver_params) { return }
++	if receiver_list.len == 0 && !param_names.any(it in receiver_params) { return }
+ 	mut callee := t.node_value(callee_id)
+ 	if is_index(callee) && callee.value != 'range' {
+ 		callee = t.a.nodes[int(t.first_child(callee))]
+@@ -13113,19 +13279,47 @@ fn (mut t Transformer) hold_receiver_type_args(decl GenericFnDecl, callee_id Nod
+ 	receiver_type_id := t.generic_call_arg_type_for_inference(t.first_child(callee))
+ 	if receiver_type_id == 0 || t.generic_arg_is_unresolved(receiver_type_id) { return }
+ 	fixed := t.receiver_fixed_type_args(decl, receiver_type_id)
+-	for i, param in param_names {
+-		if param !in receiver_params { continue }
+-		receiver_arg_id := fixed[param] or { continue }
+-		if receiver_arg_id == call_args[i] { continue }
+-		expected_id := t.tc.parse_type(receiver_arg_id).source_type_id()
+-		given_id := t.tc.parse_type(call_args[i]).source_type_id()
+-		if expected_id == given_id { continue }
+-		expected := source_type_name(expected_id)
+-		given := source_type_name(given_id)
+-		t.tc.report_receiver_type_arg_mismatch(t.cur_file, node.pos, decl.node.value_text().all_after_last('.'),
+-			param, t.tc.parse_type(receiver_type_id).name().trim_left('&'), expected, given)
+-		call_args[i] = receiver_arg_id
+-	}
++	mut held := false
++	if call_args.len == param_names.len {
++		for i, param in param_names {
++			if param !in receiver_params { continue }
++			receiver_arg_id := fixed[param] or { continue }
++			if t.report_wrong_receiver_type_arg(decl, node, receiver_type_id, param, receiver_arg_id,
++				call_args[i])
++			{
++				call_args[i] = receiver_arg_id
++				held = true
++			}
++		}
++	}
++	if held { return }
++	mut fixed_params := []u32{cap: fixed.len}
++	mut fixed_args := []u32{cap: fixed.len}
++	for name, arg_id in fixed {
++		fixed_params << source_type_id(name)
++		fixed_args << arg_id
++	}
++	for i, declared_arg in t.generic_receiver_type_args(decl) {
++		if i >= receiver_list.len { break }
++		expected := types.subst_generic_text(declared_arg, fixed_args, fixed_params)
++		if t.generic_arg_is_unresolved(expected) { continue }
++		t.report_wrong_receiver_type_arg(decl, node, receiver_type_id, source_type_name(declared_arg),
++			expected, receiver_list[i])
++	}
++}
++
++// report_wrong_receiver_type_arg reports whether `given_type` is another type than `expected_type`,
++// which the receiver of the type `receiver_type` fixes for `param`, and has the check record it.
++fn (mut t Transformer) report_wrong_receiver_type_arg(decl GenericFnDecl, node Node, receiver_type u32, param string, expected_type u32, given_type u32) bool {
++	if expected_type == given_type { return false }
++	expected_id := t.tc.parse_type(expected_type).source_type_id()
++	given_id := t.tc.parse_type(given_type).source_type_id()
++	if expected_id == given_id { return false }
++	expected := source_type_name(expected_id)
++	given := source_type_name(given_id)
++	t.tc.report_receiver_type_arg_mismatch(t.cur_file, node.pos, decl.node.value_text().all_after_last('.'),
++		param, t.tc.parse_type(receiver_type).name().trim_left('&'), expected, given)
++	return true
+ }
+ 
+ // receiver_fixed_type_args returns the types that a receiver of the type
+@@ -13158,18 +13352,30 @@ fn (mut t Transformer) retarget_cloned_generic_call(node Node, mut children []No
+ 	if param_names.len == 0 { return 0 }
+ 	mut call_args := []u32{}
+ 	if explicit_source_ids := t.explicit_generic_call_args(node, t.cur_module) {
+-		if is_receiver && explicit_source_ids.len < param_names.len {
+-			// A partial method list pins only method-level parameters; the receiver's
+-			// generic arguments must be inferred from the fully cloned receiver below.
+-			return 0
+-		}
+ 		for arg_source_id in explicit_source_ids {
+ 			call_args << t.resolve_substituted_type_text(t.subst_type(arg_source_id, args_ids))
+ 		}
+-		// A full list spells the receiver's parameters too: the cloned receiver
+-		// fixes them.
+ 		if is_receiver {
+-			t.hold_receiver_type_args(decl, children[0], node, param_names, mut call_args)
++			mut receiver_list := []u32{}
++			if t.call_has_source_generic_args(node) {
++				fixed := t.explicit_method_type_args(decl, call_args)
++				declared_count := generic_declared_param_names(decl.node).len
++				if call_args.len > declared_count {
++					receiver_list = call_args[..call_args.len - declared_count].clone()
++				}
++				call_args = []u32{cap: param_names.len}
++				for name in param_names {
++					if name in fixed { call_args << fixed[name] }
++				}
++			}
++			// A full list spells the receiver's parameters too: the cloned receiver
++			// fixes them.
++			t.hold_receiver_type_args(decl, children[0], node, param_names, receiver_list, mut call_args)
++			if call_args.len < param_names.len {
++				// A partial method list pins only method-level parameters; the receiver's
++				// generic arguments must be inferred from the fully cloned receiver below.
++				return 0
++			}
+ 		}
+ 	} else {
+ 		callee_id := children[0]
+diff --git a/vlib/v/transform/transform.v b/vlib/v/transform/transform.v
+index f2536fff8d4d71e8fe44d39617ccbd64452ee718..45120944245041fddd6ee81b51f1e582bbc95361 100644
+--- a/vlib/v/transform/transform.v
++++ b/vlib/v/transform/transform.v
+@@ -25706,6 +25706,7 @@ fn (mut t Transformer) transform_index_expr(id NodeId, node Node) NodeId {
+ 			}
+ 		}
+ 	}
++	if t.index_is_generic_fn_value_of_container_type(id, node) { return id }
+ 	if !isnil(t.tc) && t.tc.autofree_mode {
+ 		if value := t.lower_autofree_temporary_projection(id) { return value }
+ 	}
+@@ -25732,6 +25733,35 @@ fn (mut t Transformer) transform_index_expr(id NodeId, node Node) NodeId {
+ 	return value
+ }
+ 
++// index_is_generic_fn_value_of_container_type reports whether the index `node` names a
++// generic function with an array or a map type among its type arguments, `f[[]int]`. These
++// types have the nodes of empty values: monomorphization, which replaces the index, would
++// not find them after they are lowered.
++fn (t &Transformer) index_is_generic_fn_value_of_container_type(id NodeId, node Node) bool {
++	if isnil(t.tc) || !t.index_has_container_type(node) { return false }
++	base_id := t.first_child(node)
++	base := t.node_value(base_id)
++	if typ := t.tc.expr_type(id) {
++		if typ !is types.FnType { return false }
++	} else if base.kind == .ident && t.raw_var_type(base.value_text()) != 0 {
++		return false
++	}
++	return t.generic_call_type_args(node).len > 0
++		&& t.explicit_generic_fn_value_decl_candidates(id, base_id, base, t.cur_module).any(it in t.tc.fn_generic_params)
++}
++
++// index_has_container_type reports whether the brackets of the index `node` contain an array
++// or a map type, also as a type argument: `f[Box[[]int]]`.
++fn (t &Transformer) index_has_container_type(node Node) bool {
++	if node.value == 'range' { return false }
++	for i in 1 .. node.children_count {
++		part := t.child_value(node, i)
++		if part.kind in [.array_init, .map_init] && part.children_count == 0 { return true }
++		if part.kind == .index && t.index_has_container_type(part) { return true }
++	}
++	return false
++}
++
+ fn (mut t Transformer) transform_index_storage(id NodeId, node Node) NodeId {
+ 	if lowered := t.try_lower_map_index_expr(id, node) { return lowered }
+ 	if lowered := t.lower_gated_scalar_index(node) {
+@@ -27027,6 +27057,15 @@ fn (mut t Transformer) transform_selector_expr(id NodeId, node Node) NodeId {
+ 		payload:        selector_metadata.payload
+ 	})
+ 	t.copy_cloned_resolution(id, result)
++	if is_method_value {
++		// That leaves out generic names. A method value with type arguments, `h.first[int]`,
++		// is recorded with the name of its instance, which only this name finds.
++		if name := t.tc.resolved_call_name(id) {
++			if name in t.tc.fn_param_types && t.generic_callee_is_specialization(name) {
++				t.set_generated_resolved_call(result, name)
++			}
++		}
++	}
+ 	return result
+ }
+ 
+diff --git a/vlib/v/types/checker_tail.v b/vlib/v/types/checker_tail.v
+index fafbec7a3b4e733df8ceae9f0895e8ab8700207e..6ddf6f32d1f7df33b1b67d91545f555cfe168975 100644
+--- a/vlib/v/types/checker_tail.v
++++ b/vlib/v/types/checker_tail.v
+@@ -10889,10 +10889,14 @@ fn (mut tc TypeChecker) resolve_generic_call_info(id flat.NodeId, fn_node flat.N
+ 			call_name := '${flat.source_type_name(type_name)}.${base_node.value}'
+ 			if call_name in tc.fn_ret_types
+ 				&& tc.method_can_be_called_on_receiver(base_type, base_node.value, call_name) {
+-				if tc.explicit_generic_arg_count_mismatch(call_name, type_args_source_ids, id) {
++				// A receiver spelled like the one of the declaration, `Holder[T]` in a generic
++				// function with its own `T`, is found here too.
++				method_type_args_source_ids := tc.explicit_generic_receiver_method_args(type_name, call_name, type_args_source_ids).clone()
++
++				if tc.explicit_generic_arg_count_mismatch(call_name, method_type_args_source_ids, id) {
+ 					return tc.call_info(call_name, true)
+ 				}
+-				return tc.explicit_generic_call_info(call_name, true, type_args_source_ids) or { return tc.call_info(call_name, true) }
++				return tc.explicit_generic_call_info(call_name, true, method_type_args_source_ids) or { return tc.call_info(call_name, true) }
+ 			}
+ 			if receiver_info := tc.resolve_generic_struct_method(type_name, base_node.value) {
+ 				method_type_args_source_ids := tc.explicit_generic_receiver_method_args(type_name, receiver_info.name, type_args_source_ids).clone()
+diff --git a/vlib/v/types/checker_tail_stmt.v b/vlib/v/types/checker_tail_stmt.v
+index 6dd8416c15be7ae6814c208821d0bb46750b5f99..41543c2951a6c3982cb9075a02f4ad7266e3d5d2 100644
+--- a/vlib/v/types/checker_tail_stmt.v
++++ b/vlib/v/types/checker_tail_stmt.v
+@@ -7874,6 +7874,10 @@ fn (mut tc TypeChecker) check_selector(id flat.NodeId, node flat.Node) {
+ 			&& (tc.fn_generic_params[generic_method_key] or { []u32{} }).len > 0 {
+ 			if receiver !is Struct
+ 				|| tc.resolve_generic_struct_method(receiver.source_type_id(), node.value) == none {
++				if typ := tc.bound_generic_method_value_type(id, node) {
++					tc.register_synth_type(id, typ)
++					return
++				}
+ 				tc.record_value_error(.unsupported_generic, 'cannot use `${tc.source_text_for_node(id)}` as a generic function value', id)
+ 				tc.register_synth_type(id, tc.fn_type_from_key(generic_method_key) or {
+ 					builtin_void_type
+@@ -8049,6 +8053,10 @@ fn (mut tc TypeChecker) check_selector(id flat.NodeId, node flat.Node) {
+ 			}
+ 		}
+ 	}
++	if typ := tc.bound_generic_method_value_type(id, node) {
++		tc.register_synth_type(id, typ)
++		return
++	}
+ 	if typ := tc.selector_type(id, node) {
+ 		tc.register_synth_type(id, typ)
+ 		return
+@@ -21977,6 +21985,22 @@ fn (mut tc TypeChecker) check_generic_method_value(id flat.NodeId, node flat.Nod
+ 	}, info.is_variadic))
+ }
+ 
++// bound_generic_method_value_type returns the type of a generic method named with
++// its type arguments, `h.first[int]`, that the transform has bound to its receiver
++// in the instance of a generic body: that of the method of those types without the
++// receiver, which the transform left on the selector.
++fn (tc &TypeChecker) bound_generic_method_value_type(id flat.NodeId, node flat.Node) ?Type {
++	name := tc.resolved_call_name(id) or { return none }
++	if node.typ == 0 || !tc.specialized_generic_fns[name] {
++		return none
++	}
++	typ := *tc.parse_type(node.typ)
++	if typ is FnType {
++		return Type(typ)
++	}
++	return none
++}
++
+ // check_generic_method_value_constraints checks the type arguments of the
+ // generic method value `node` (see check_generic_method_value) against the
+ // constraints of the type parameters of the method `name`, as

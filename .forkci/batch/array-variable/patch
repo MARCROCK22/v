@@ -1,0 +1,38 @@
+diff --git a/vlib/v/parser/parser.v b/vlib/v/parser/parser.v
+index 5e80618ce75b3006bfdf8b1af1a8a1458fe18f35..aa241287327dc79282969a8f4a5873580c8baee9 100644
+--- a/vlib/v/parser/parser.v
++++ b/vlib/v/parser/parser.v
+@@ -14504,7 +14504,8 @@ fn (mut p Parser) prefix_expr(stop_at_struct_field bool) flat.NodeId {
+ 			// type cast: TypeName(expr) or builtin_type(expr)
+ 			if p.tok == .lpar && local_type_name.len > 0
+ 				&& ((local_type_name[0] >= `A` && local_type_name[0] <= `Z`)
+-					|| (is_builtin_type(name) && !(flat.is_custom_integer_name(name) && p.is_local_binding(name)))
++					|| (is_builtin_type(name)
++					&& !((flat.is_custom_integer_name(name) || name in ['any', 'array']) && p.is_local_binding(name)))
+ 					|| p.is_generated_type_name(name)) {
+ 				local_type_name = p.canonical_integer_type(local_type_name, name_pos, name_end)
+ 				p.next() // skip (
+diff --git a/vlib/v/tests/fns/anon_fn_calls_test.v b/vlib/v/tests/fns/anon_fn_calls_test.v
+index 366838985785ccbea91c55859d2bd29934b85e7f..1d32e2282def08a591cc6de6f8b090388454c32e 100644
+--- a/vlib/v/tests/fns/anon_fn_calls_test.v
++++ b/vlib/v/tests/fns/anon_fn_calls_test.v
+@@ -64,3 +64,19 @@ fn test_anonymous_functions_with_array_literals() {
+ 	}
+ 	assert func2() == 0
+ }
++
++fn call_array(array fn (int) int) int {
++	return array(2)
++}
++
++fn test_a_function_in_a_variable_with_the_name_of_an_internal_type_is_called() {
++	array := fn (n int) int {
++		return n + 1
++	}
++	any := fn () string {
++		return 'any'
++	}
++	assert array(2) == 3
++	assert any() == 'any'
++	assert call_array(array) == 3
++}

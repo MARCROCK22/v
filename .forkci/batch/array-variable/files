@@ -1,0 +1,2 @@
+vlib/v/parser/parser.v
+vlib/v/tests/fns/anon_fn_calls_test.v
