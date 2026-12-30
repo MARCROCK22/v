@@ -1,0 +1,9 @@
+BASE_SHA=8b5595c7eeecc1e94fedbda81ae32bc64e9a4a28
+BASE_RUN_CFG=52624607664
+OSES='ubuntu-24.04'
+FLAGS='default|-cc gcc|-no-parallel'
+NEW_PROD=0
+NEAR='vlib/v/tests/concurrency vlib/v/tests/generic_channel_try_methods_test.v vlib/sync vlib/v/types/channel_init_test.v vlib/v/compiler_errors_test.v vlib/v/compiler_tests/post_merge_review_fixes_test.v vlib/v/tests/aliases'
+CDIRS='vlib/v/tests/concurrency vlib/v/tests/aliases vlib/sync vlib/net/http vlib/context vlib/v/tests/consts'
+
+NEW_PROD=0

@@ -1,0 +1,200 @@
+diff --git a/vlib/v/gen/c/cleanc.v b/vlib/v/gen/c/cleanc.v
+index 02c48e4a7c2121367326be3ad7f8f8d8c37526de..c7fe569de6a7244a7b34f52296166bcd9e7d7c32 100644
+--- a/vlib/v/gen/c/cleanc.v
++++ b/vlib/v/gen/c/cleanc.v
+@@ -30389,9 +30389,11 @@ fn (mut g FlatGen) is_const_expr_inner(id flat.NodeId, mut visiting map[int]bool
+ 		}
+ 		.struct_init {
+ 			// Sum constructors lower to struct initializers with nested payload
+-			// compound literals, which need runtime storage on GCC.
+-			if g.struct_init_is_lowered_sum_literal(node)
+-				|| cgen_unalias_type(g.tc.parse_type(node.source_value_id())) is types.SumType {
++			// compound literals, which need runtime storage on GCC. A channel is
++			// created by a call.
++			init_type := cgen_unalias_type(g.tc.parse_type(node.source_value_id()))
++			if g.struct_init_is_lowered_sum_literal(node) || init_type is types.SumType
++				|| init_type is types.Channel {
+ 				return false
+ 			}
+ 			if g.struct_needs_default_init(node.source_value_id()) {
+diff --git a/vlib/v/gen/c/struct.v b/vlib/v/gen/c/struct.v
+index 8fb5e8d193c2ccea40dd536fe0f4f21734e08add..00ac7bb6766d046995bf70f65fd5c53473dcd80e 100644
+--- a/vlib/v/gen/c/struct.v
++++ b/vlib/v/gen/c/struct.v
+@@ -845,7 +845,7 @@ fn (mut g FlatGen) gen_struct_init(id flat.NodeId) {
+ 		raw_init_value
+ 	}
+ 	if flat.source_type_shape(init_value).has(.channel_type) {
+-		g.gen_channel_init(node)
++		g.gen_channel_init(node, g.tc.parse_type(flat.source_type_id(node.value_text()[5..])))
+ 		return
+ 	}
+ 	// A generic `T{}` can specialize to `&Struct`. The literal must then escape
+@@ -856,6 +856,11 @@ fn (mut g FlatGen) gen_struct_init(id flat.NodeId) {
+ 	}
+ 	init_semantic_type := g.tc.parse_type(init_value)
+ 	effective_type := unalias_type(types.unwrap_pointer(init_semantic_type))
++	if effective_type is types.Channel {
++		// `Jobs{cap: 1}` with `type Jobs = chan int`.
++		g.gen_channel_init(node, effective_type.elem_type)
++		return
++	}
+ 	if effective_type is types.ArrayFixed && node.children_count == 0 {
+ 		name := g.struct_init_c_type_name(init_value)
+ 		initializer := g.empty_fixed_array_initializer_string(effective_type)
+@@ -1976,8 +1981,7 @@ fn (g &FlatGen) lowered_sum_c_field_name(sum_name_id u32, field &flat.Node) stri
+ }
+ 
+ // gen_channel_init emits channel init output for c.
+-fn (mut g FlatGen) gen_channel_init(node flat.Node) {
+-	elem_type := g.tc.parse_type(flat.source_type_id(node.value_text()[5..]))
++fn (mut g FlatGen) gen_channel_init(node flat.Node, elem_type &types.Type) {
+ 	elem_ct := g.value_sizeof_target(elem_type)
+ 	g.write('sync__new_channel_st((u32)(')
+ 	if cap_id := channel_init_field(node, g.a, 'cap') {
+diff --git a/vlib/v/tests/concurrency/channels_test.v b/vlib/v/tests/concurrency/channels_test.v
+index af7c1e0b7a97d77ce24cdd6eff87675bdd7852f5..8b4ff36b8b911d910f6c93fcfb8beaf87278014d 100644
+--- a/vlib/v/tests/concurrency/channels_test.v
++++ b/vlib/v/tests/concurrency/channels_test.v
+@@ -30,6 +30,53 @@ fn test_printing_of_channels() {
+ 	assert fch.str() == 'chan f64{\n    cap: 100, closed: true\n}'
+ }
+ 
++type Jobs = chan int
++type SharedJobs = Jobs
++
++struct Worker {
++	jobs    Jobs
++	results Jobs = Jobs{
++		cap: 3
++	}
++}
++
++fn capacity(ch chan int) int {
++	return ch.cap
++}
++
++fn new_jobs(size int) Jobs {
++	return Jobs{
++		cap: size
++	}
++}
++
++// https://github.com/vlang/v/issues/39117
++fn test_literal_of_an_alias_of_a_channel() {
++	jobs := Jobs{
++		cap: 1
++	}
++	jobs <- 5
++	first := <-jobs
++	assert first == 5
++	assert capacity(jobs) == 1
++	assert capacity(Jobs{}) == 0
++	assert capacity(new_jobs(2)) == 2
++	shared_jobs := SharedJobs{
++		cap: 4
++	}
++	assert capacity(shared_jobs) == 4
++	worker := Worker{
++		jobs: Jobs{
++			cap: 6
++		}
++	}
++	assert capacity(worker.jobs) == 6
++	assert capacity(worker.results) == 3
++	list := [new_jobs(7), Jobs{}]
++	assert capacity(list[0]) == 7
++	assert capacity(list[1]) == 0
++}
++
+ struct Aa {}
+ 
+ struct Ab {}
+@@ -82,3 +129,40 @@ fn test_closed_channel_returns_zero_value_struct() {
+ 	assert got == time.Time{}
+ 	assert got.str() == '0000-00-00 00:00:00'
+ }
++
++struct ChannelOwner {
++	jobs chan int
++}
++
++const buffered_channel = chan int{cap: 2}
++const unbuffered_channel = chan string{}
++const channel_owner = ChannelOwner{
++	jobs: chan int{cap: 1}
++}
++const channel_list = [chan int{cap: 1}, chan int{cap: 3}]!
++
++// https://github.com/vlang/v/issues/39066
++fn test_channels_in_constants() {
++	buffered_channel <- 1
++	buffered_channel <- 2
++	assert buffered_channel.cap == 2
++	assert buffered_channel.len == 2
++	first := <-buffered_channel
++	second := <-buffered_channel
++	assert first == 1
++	assert second == 2
++
++	sender := spawn fn () {
++		unbuffered_channel <- 'text'
++	}()
++	text := <-unbuffered_channel
++	sender.wait()
++	assert text == 'text'
++
++	jobs := channel_owner.jobs
++	jobs <- 3
++	job := <-jobs
++	assert job == 3
++	assert channel_list[0].cap == 1
++	assert channel_list[1].cap == 3
++}
+diff --git a/vlib/v/types/channel_init_test.v b/vlib/v/types/channel_init_test.v
+index 8f4a03d89ea34c8be7b14e3c0bcdcf3e99a589f8..6b51c73533f36e33d8bf2cec66e5884b0beb1f36 100644
+--- a/vlib/v/types/channel_init_test.v
++++ b/vlib/v/types/channel_init_test.v
+@@ -34,6 +34,26 @@ fn main() {
+ 	}
+ }
+ 
++fn test_initializer_of_a_channel_alias_checks_fields_and_capacity() {
++	for field, expected in {
++		'len: 3':    'wrong field `len`, expecting `cap`'
++		'cap: -1':   'channel cap can not be negative'
++		'cap: true': 'channel cap must be an integer'
++	} {
++		errors := channel_init_errors('module main
++type Jobs = chan int
++type SharedJobs = Jobs
++fn main() {
++ _ = Jobs{}
++ _ = SharedJobs{cap: 2}
++ _ = SharedJobs{${field}}
++}
++')
++		assert errors.len == 1, errors.str()
++		assert errors[0].msg.contains(expected), errors.str()
++	}
++}
++
+ fn test_channel_initializer_accepts_integer_capacities() {
+ 	errors := channel_init_errors('module main
+ type Capacity = int
+diff --git a/vlib/v/types/checker_tail_stmt.v b/vlib/v/types/checker_tail_stmt.v
+index 6dd8416c15be7ae6814c208821d0bb46750b5f99..a9d2f8d1070851dd63291fa055b72805628827b2 100644
+--- a/vlib/v/types/checker_tail_stmt.v
++++ b/vlib/v/types/checker_tail_stmt.v
+@@ -5384,6 +5384,11 @@ fn (mut tc TypeChecker) check_struct_init(id flat.NodeId, node flat.Node) {
+ 		}
+ 		return
+ 	}
++	if clean_init_type is Channel {
++		// The literal of an alias of a channel has the fields of `chan T{...}`.
++		tc.check_channel_init_fields(node)
++		return
++	}
+ 	if clean_init_type is SumType && node.children_count == 0
+ 		&& !tc.node_is_in_translated_file(id) {
+ 		base := tc.sum_base_name(clean_init_type.source_type_id())

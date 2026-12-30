@@ -1,0 +1,4 @@
+vlib/v/gen/c/struct.v
+vlib/v/tests/concurrency/channels_test.v
+vlib/v/types/channel_init_test.v
+vlib/v/types/checker_tail_stmt.v
