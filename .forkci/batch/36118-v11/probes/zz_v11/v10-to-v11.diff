@@ -1,0 +1,189 @@
+diff --git a/vlib/v/transform/fn.v b/vlib/v/transform/fn.v
+index 3f2222d..9707efe 100644
+--- a/vlib/v/transform/fn.v
++++ b/vlib/v/transform/fn.v
+@@ -6378,6 +6378,12 @@ fn (mut t Transformer) wrap_string_conversion(expr NodeId, typ_id u32) NodeId {
+ 			return t.alias_str_wrap(expr, clean_type_id, alias_id, is_ref)
+ 		}
+ 		if flat.source_type_query(clean_typ).has(.main_prefix) || source_type_syntax(clean_typ).builtin_prefix() {
++			if alias_id := main_locked_name(clean_typ) {
++				if t.tc.type_aliases.contains(alias_id) {
++					// Keep the lock: the bare name can also be an alias of this module.
++					return t.alias_str_wrap(expr, clean_typ, t.main_alias_target(alias_id), is_ref)
++				}
++			}
+ 			short_typ_id := if source_type_syntax(clean_typ).builtin_prefix() {
+ 				source_type_syntax(clean_typ).builtin_base()
+ 			} else {
+@@ -6721,13 +6727,13 @@ fn (mut t Transformer) lower_interface_auto_str_with_nil(expr NodeId, iface_name
+ 			wrapped := if t.stringify_type_at_circular_limit(inner_type) {
+ 				t.make_string_literal('<circular>')
+ 			} else if str_method != '' && t.tc.is_declared_unsafe_fn(str_method) {
+-				t.make_string_literal('${display_name}(${flat.source_type_name(inner_type)}{})')
++				t.make_string_literal('${display_name}(${t.struct_string_display_name(inner_type)}{})')
+ 			} else {
+ 				mut inner := if inner_type == flat.source_type_voidptr {
+ 					t.mark_fn_used_name('voidptr.str')
+ 					t.make_call_typed('voidptr.str', [concrete], flat.source_type_string)
+ 				} else if target_type != concrete_type && inner_type == target_type {
+-					t.alias_str_wrap(concrete, table_type, target_type, false)
++					t.alias_str_wrap(concrete, concrete_type, target_type, false)
+ 				} else {
+ 					t.wrap_string_conversion(concrete, inner_type)
+ 				}
+@@ -6793,7 +6799,9 @@ fn (t &Transformer) interface_autostr_impl_needs_address_guard(typ_id u32) bool
+ }
+ 
+ fn (t &Transformer) interface_auto_str_impl_is_open_generic(name_id u32) bool {
+-	if source_type_syntax(name_id).generic_app_valid() { return false }
++	if source_type_syntax(name_id).generic_app_valid() || t.is_declared_without_type_params(name_id) {
++		return false
++	}
+ 	if _ := t.generic_struct_params_for_base(source_type_name(name_id)) { return true }
+ 	if isnil(t.tc) { return false }
+ 	return name_id in t.tc.type_alias_generic_params
+@@ -7506,7 +7514,10 @@ fn (mut t Transformer) make_generic_str_method_call(method_name string, decl_key
+ fn (mut t Transformer) alias_custom_str_method_name(alias_name_id u32) ?string {
+ 	if isnil(t.tc) { return none }
+ 	mut candidates := [alias_name_id]
+-	if !is_dotted_type(alias_name_id) && t.cur_module.len > 0 && t.cur_module != 'main'
++	if name_id := main_locked_name(alias_name_id) {
++		// The declarations of `main` have no module in their names.
++		candidates[0] = name_id
++	} else if !is_dotted_type(alias_name_id) && t.cur_module.len > 0 && t.cur_module != 'main'
+ 		&& t.cur_module != 'builtin' {
+ 		candidates << type_in_module(t.cur_module, alias_name_id)
+ 	}
+@@ -10896,7 +10907,9 @@ fn (t &Transformer) compiler_default_clone_field_type(owner_id u32, field FieldI
+ // integer or float payload stored there.
+ fn (t &Transformer) type_is_union(typ_id u32) bool {
+ 	if isnil(t.tc) || typ_id == 0 { return false }
+-	return typ_id in t.tc.unions
++	if typ_id in t.tc.unions { return true }
++	name_id := main_locked_name(typ_id) or { return false }
++	return name_id in t.tc.unions
+ }
+ 
+ // union_has_clone_method reports whether a union declares the `clone()` method that
+@@ -13647,6 +13660,16 @@ fn (mut t Transformer) alias_custom_str_method_in_chain(alias_name_id u32) ?(u32
+ 	for current != 0 && !seen[current] {
+ 		seen[current] = true
+ 		if str_fn := t.alias_custom_str_method_name(current) { return current, str_fn }
++		if name_id := main_locked_name(current) {
++			if isnil(t.tc) { return none }
++			// The target of an alias of `main` is written in `main`, too.
++			main_target := t.tc.type_aliases.type_id(name_id) or { return none }
++			if is_pointer_type(main_target) || !t.tc.type_aliases.contains(main_target) {
++				return none
++			}
++			current = t.lock_colliding_main_generic_type_text(main_target, t.cur_module)
++			continue
++		}
+ 		_, target := t.lookup_str_alias(current) or { return none }
+ 		clean_target := if has_shape(target, .padded) {
+ 			t.trimmed_type_id(target)
+@@ -13664,7 +13687,12 @@ fn (mut t Transformer) alias_custom_str_method_in_chain(alias_name_id u32) ?(u32
+ fn (mut t Transformer) make_pointer_alias_str_call(base_id NodeId, declaring_alias_id u32, str_fn string) NodeId {
+ 	t.mark_fn_used_name(str_fn)
+ 	mut receiver := t.transform_expr(base_id)
+-	declaring_base_shape := source_type_shape(t.alias_str_resolved_base_type(declaring_alias_id))
++	declaring_base := if name_id := main_locked_name(declaring_alias_id) {
++		t.main_alias_target(name_id)
++	} else {
++		t.alias_str_resolved_base_type(declaring_alias_id)
++	}
++	declaring_base_shape := source_type_shape(declaring_base)
+ 	if !t.str_method_has_pointer_receiver(str_fn) && !declaring_base_shape.has(.pointer) {
+ 		receiver = t.make_prefix(.mul, receiver)
+ 		t.annotate(receiver, declaring_alias_id)
+diff --git a/vlib/v/transform/interface.v b/vlib/v/transform/interface.v
+index e6d2916..fa2369b 100644
+--- a/vlib/v/transform/interface.v
++++ b/vlib/v/transform/interface.v
+@@ -751,7 +751,7 @@ struct InterfaceImplMapping {
+ // interface_impl_is_open_generic reports whether the implementer `name_id` is a
+ // generic struct or interface named without type arguments.
+ fn (t &Transformer) interface_impl_is_open_generic(name_id u32) bool {
+-	if has_shape(name_id, .bracketed) { return false }
++	if has_shape(name_id, .bracketed) || t.is_declared_without_type_params(name_id) { return false }
+ 	for candidate_id in [name_id, t.tc.qualify_type_name(name_id)] {
+ 		if (t.tc.struct_generic_params[candidate_id] or { []u32{} }).len > 0
+ 			|| (t.tc.interface_generic_params[candidate_id] or { []u32{} }).len > 0 {
+@@ -761,19 +761,44 @@ fn (t &Transformer) interface_impl_is_open_generic(name_id u32) bool {
+ 	return false
+ }
+ 
++// is_declared_without_type_params reports whether exactly `name_id` is declared, and is not
++// generic. Another module can have a generic type with the same short name.
++fn (t &Transformer) is_declared_without_type_params(name_id u32) bool {
++	if isnil(t.tc) { return false }
++	if name_id in t.tc.structs { return name_id !in t.tc.struct_generic_params }
++	if t.tc.type_aliases.contains(name_id) { return name_id !in t.tc.type_alias_generic_params }
++	if t.tc.sum_types.contains(name_id) { return name_id !in t.tc.sum_generic_params }
++	if name_id in t.tc.interface_names { return name_id !in t.tc.interface_generic_params }
++	return name_id in t.tc.enum_names
++}
++
++// main_locked_name returns the name that `main` declares for a type locked to it: `Item` for
++// `main.Item`.
++fn main_locked_name(type_id u32) ?u32 {
++	if !flat.source_type_query(type_id).has(.main_prefix) { return none }
++	name_id := source_type_syntax(type_id).main_base()
++	if is_dotted_type(name_id) { return none }
++	return name_id
++}
++
++// main_alias_target returns the type behind the alias `alias_id` of `main`, as the current
++// module has to spell it.
++fn (t &Transformer) main_alias_target(alias_id u32) u32 {
++	mut target_id := alias_id
++	for _ in 0 .. 64 {
++		target_id = t.tc.type_aliases.type_id(target_id) or { break }
++	}
++	return t.lock_colliding_main_generic_type_text(target_id, t.cur_module)
++}
++
+ // interface_table_impl_names returns how the current module has to spell `impl_id`, a name of
+ // the tables of an interface, and the type behind that name if it is an alias. A table name
+-// without a module is one of `main`: if this module declares the same name, lock it to `main`.
+-// Without a lock, both results are `impl_id`.
++// without a module is one of `main` or `builtin`. If this module declares the same name as
++// `main`, lock it to `main`. Without a lock, both results are `impl_id`.
+ fn (t &Transformer) interface_table_impl_names(impl_id u32) (u32, u32) {
+ 	name_id := t.lock_colliding_main_generic_type_text(impl_id, t.cur_module)
+ 	if name_id == impl_id || isnil(t.tc) { return name_id, name_id }
+-	mut target_id := impl_id
+-	for _ in 0 .. 64 {
+-		target_id = t.tc.type_aliases.type_id(target_id) or { break }
+-	}
+-	if target_id == impl_id { return name_id, name_id }
+-	return name_id, t.lock_colliding_main_generic_type_text(target_id, t.cur_module)
++	return name_id, t.main_alias_target(impl_id)
+ }
+ 
+ // interface_table_type_id returns the id of `impl_id`, a name of the tables of an interface
+diff --git a/vlib/v/transform/or.v b/vlib/v/transform/or.v
+index 0d89c42..8b051e0 100644
+--- a/vlib/v/transform/or.v
++++ b/vlib/v/transform/or.v
+@@ -3039,14 +3039,15 @@ fn (mut t Transformer) clone_unwrapped_interface(value flat.NodeId, iface u32) f
+ 	index := t.interface_impl_index_for_transform(iface)
+ 	for impl in index.names.ids {
+ 		type_id := index.ids[impl]
+-		ptr := flat.source_type_composition_one(.pointer, impl)
++		impl_name, impl_target := t.interface_table_impl_names(impl)
++		ptr := flat.source_type_composition_one(.pointer, impl_name)
+ 		payload := t.make_prefix(.mul, t.make_cast(ptr, object, ptr))
+-		t.set_node_typ(int(payload), impl)
++		t.set_node_typ(int(payload), impl_target)
+ 		start := t.pending_stmts.len
+-		cloned := t.make_compiler_default_borrowed_clone_value(payload, impl, true)
++		cloned := t.make_compiler_default_borrowed_clone_value(payload, impl_target, true)
+ 		tmp := t.new_temp('cloned_impl')
+-		t.pending_stmts << t.make_stack_value_decl_assign_typed(tmp, cloned, impl)
+-		dup := t.make_memdup_call_for_type(t.make_prefix(.amp, t.make_ident(tmp)), impl)
++		t.pending_stmts << t.make_stack_value_decl_assign_typed(tmp, cloned, impl_name)
++		dup := t.make_memdup_call_for_type(t.make_prefix(.amp, t.make_ident(tmp)), impl_name)
+ 		mut fields := [
+ 			t.make_sum_literal_field('_typ', tag, flat.source_type_int),
+ 			t.make_sum_literal_field('_object', dup, flat.source_type_voidptr),
