@@ -104,6 +104,129 @@ fn test_a_method_with_its_own_type_parameter_through_an_embed() {
 	assert n.own().len == 3
 }
 
+// The same with a type parameter that the receiver does not have, and generic structs
+// that embed the generic receiver: its `T` is not always the one of the outer struct.
+
+fn (h Holder[T]) names[U](_ U) string {
+	return '${T.name} ${U.name}'
+}
+
+fn (h &Holder[T]) show[U](u U) string {
+	return '${h.item} ${u}'
+}
+
+fn (mut h Holder[T]) put[U](item T, u U) string {
+	h = Holder[T]{
+		item: item
+	}
+	return h.show(u)
+}
+
+struct Outer[T] {
+	Holder[T]
+}
+
+struct Top[T] {
+	Outer[T]
+}
+
+struct Swapped[A, B] {
+	Holder[[]B]
+	extra A
+}
+
+struct Twice[A, B] {
+	Swapped[B, A]
+}
+
+struct Fixed[T] {
+	Holder[int]
+	extra T
+}
+
+type IntHolderAlias = Holder[int]
+
+struct ByAlias[T] {
+	IntHolderAlias
+	extra T
+}
+
+struct PlainByAlias {
+	IntHolderAlias
+}
+
+struct Own[T] {
+	Holder[T]
+}
+
+fn (o Own[T]) names[U](_ U) string {
+	return 'own ${T.name} ${U.name}'
+}
+
+fn (o Outer[T]) from_method[U](u U) string {
+	return o.names(u) + ', ' + o.names[bool](true)
+}
+
+fn from_function[T, U](o Outer[T], u U) string {
+	return o.names(u) + ', ' + o.names[U](u)
+}
+
+fn from_function_of_any[T](o T) string {
+	return o.names(1) + ', ' + o.names[bool](true)
+}
+
+fn test_a_generic_method_through_a_generic_struct_that_embeds_its_receiver() {
+	assert Outer[string]{}.names(1) == 'string int'
+	assert Outer[string]{}.names[int](1) == 'string int'
+	assert Top[string]{}.names(1) == 'string int'
+	assert Top[string]{}.names[int](1) == 'string int'
+	assert Fixed[string]{}.names(true) == 'int bool'
+	assert Fixed[string]{}.names[bool](true) == 'int bool'
+	assert Own[string]{}.names(1) == 'own string int'
+	assert Own[string]{}.names[int](1) == 'own string int'
+}
+
+fn test_the_type_arguments_of_the_outer_struct_are_in_another_order() {
+	assert Swapped[int, string]{}.names(true) == '[]string bool'
+	assert Swapped[int, string]{}.names[bool](true) == '[]string bool'
+	assert Twice[int, string]{}.names(true) == '[]int bool'
+	assert Twice[int, string]{}.names[bool](true) == '[]int bool'
+}
+
+fn test_the_receiver_is_embedded_by_an_alias() {
+	assert ByAlias[string]{}.names(true) == 'int bool'
+	assert ByAlias[string]{}.names[bool](true) == 'int bool'
+	assert PlainByAlias{}.names(true) == 'int bool'
+	assert PlainByAlias{}.names[bool](true) == 'int bool'
+}
+
+fn test_a_generic_method_with_a_reference_receiver_through_a_generic_struct() {
+	mut o := Outer[string]{}
+	assert o.put('a', 1) == 'a 1'
+	assert o.put[int]('b', 2) == 'b 2'
+	assert o.show(true) == 'b true'
+	assert o.show[bool](true) == 'b true'
+	assert o.item == 'b'
+}
+
+fn test_a_generic_method_of_an_embedded_receiver_in_generic_code() {
+	assert Outer[string]{}.from_method(1) == 'string int, string bool'
+	assert from_function(Outer[string]{}, 1) == 'string int, string int'
+	assert from_function_of_any(Outer[string]{}) == 'string int, string bool'
+	assert from_function_of_any(Twice[int, string]{}) == '[]int int, []int bool'
+}
+
+type HeldId = int
+type HeldIdOuter = Outer[HeldId]
+
+fn test_the_type_argument_of_the_outer_struct_is_an_alias() {
+	assert Outer[HeldId]{}.names(1) == 'HeldId int'
+	assert Outer[HeldId]{}.names[bool](true) == 'HeldId bool'
+	assert HeldIdOuter{}.names(1) == 'HeldId int'
+	assert HeldIdOuter{}.names[bool](true) == 'HeldId bool'
+	assert Top[HeldId]{}.names(1) == 'HeldId int'
+}
+
 struct Base {
 	i int
 }
