@@ -1,0 +1,172 @@
+@@@ clash/v.mod
+Module { name: 'm' }
+@@@ clash/other.v
+module main
+
+import a.sites
+
+fn other() {
+	println(sites.imp_g(1.5))
+	println(sites.own_g(true))
+}
+@@@ clash/main.v
+module main
+
+import a.sites
+import a.widget
+
+fn main() {
+	println(sites.own_g(widget.x))
+	println(sites.calls_own())
+	println(sites.calls_imp())
+	other()
+}
+@@@ clash/a/widget/w.v
+module widget
+
+pub const x = 100
+pub const items = [7, 8]
+
+pub struct Box {
+pub:
+	n int
+}
+
+pub fn Box.new(n int) Box {
+	return Box{
+		n: n
+	}
+}
+
+pub fn make(n int) Box {
+	return Box{
+		n: n
+	}
+}
+@@@ clash/a/sites/imp.v
+module sites
+
+import a.widget
+
+pub fn imp_g[T](v T) string {
+	mut s := '${v} ${widget.x} ${widget.items} ${widget.items.len} ${widget.make(4).n} ${widget.Box.new(5).n}'
+	for i in widget.items {
+		s += '${i}'
+	}
+	r := &widget.x
+	return s + '${*r}'
+}
+
+pub fn calls_own() string {
+	return own_g(widget.x) + own_g('q')
+}
+@@@ clash/a/sites/own.v
+module sites
+
+pub struct Res {
+pub:
+	x int
+}
+
+fn widget() Res {
+	return Res{
+		x: 1
+	}
+}
+
+pub fn own_g[T](v T) string {
+	f := fn () int {
+		return widget().x
+	}
+	return '${v} ${widget().x} ${f()} ${widget().x + widget().x}'
+}
+
+pub fn calls_imp() string {
+	return imp_g[u8](3) + imp_g('m')
+}
+@@@ ctl/v.mod
+Module { name: 'm' }
+@@@ ctl/other.v
+module main
+
+import a.sites
+
+fn other() {
+	println(sites.imp_g(1.5))
+	println(sites.own_g(true))
+}
+@@@ ctl/main.v
+module main
+
+import a.sites
+import a.widget
+
+fn main() {
+	println(sites.own_g(widget.x))
+	println(sites.calls_own())
+	println(sites.calls_imp())
+	other()
+}
+@@@ ctl/a/widget/w.v
+module widget
+
+pub const x = 100
+pub const items = [7, 8]
+
+pub struct Box {
+pub:
+	n int
+}
+
+pub fn Box.new(n int) Box {
+	return Box{
+		n: n
+	}
+}
+
+pub fn make(n int) Box {
+	return Box{
+		n: n
+	}
+}
+@@@ ctl/a/sites/imp.v
+module sites
+
+import a.widget
+
+pub fn imp_g[T](v T) string {
+	mut s := '${v} ${widget.x} ${widget.items} ${widget.items.len} ${widget.make(4).n} ${widget.Box.new(5).n}'
+	for i in widget.items {
+		s += '${i}'
+	}
+	r := &widget.x
+	return s + '${*r}'
+}
+
+pub fn calls_own() string {
+	return own_g(widget.x) + own_g('q')
+}
+@@@ ctl/a/sites/own.v
+module sites
+
+pub struct Res {
+pub:
+	x int
+}
+
+fn twinx() Res {
+	return Res{
+		x: 1
+	}
+}
+
+pub fn own_g[T](v T) string {
+	f := fn () int {
+		return twinx().x
+	}
+	return '${v} ${twinx().x} ${f()} ${twinx().x + twinx().x}'
+}
+
+pub fn calls_imp() string {
+	return imp_g[u8](3) + imp_g('m')
+}

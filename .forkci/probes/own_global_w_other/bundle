@@ -1,0 +1,37 @@
+@@@ v.mod
+Module { name: 'm' }
+@@@ glob.v
+module main
+
+struct App {
+mut:
+	n int
+}
+
+fn (a App) run() int {
+	return a.n
+}
+
+__global app = App{
+	n: 3
+}
+@@@ main.v
+module main
+
+import a.app
+
+fn main() {
+	println(app.Config{}.n)
+	app.n = 9
+}
+@@@ a/app/app.v
+module app
+
+pub struct Config {
+pub:
+	n int = 5
+}
+
+pub fn start() int {
+	return 1
+}
