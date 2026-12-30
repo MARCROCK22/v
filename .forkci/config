@@ -1,0 +1,5 @@
+BASE_SHA=b87f3a446de8bce1b6d42a8a8a70283e56f56575
+OSES='ubuntu-24.04'
+FLAGS='default|-cc gcc|-no-parallel'
+SUITE_LINUX='vlib/v/tests vlib/v/transform vlib/v/markused vlib/v/gen/c vlib/time vlib/x/json2'
+SHARDS_LINUX=4
