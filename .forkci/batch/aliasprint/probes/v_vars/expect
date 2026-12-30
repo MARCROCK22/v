@@ -1,0 +1,22 @@
+a [Id(1)]
+b [[Id(1)], [Id(2)]]
+b0 [Id(1)]
+c [Id(1), Id(2)]
+d {'k': Id(3)}
+e {'k': [Id(3)]}
+ek [Id(3)]
+f {Id(4): 'v'}
+g Option(Id(5))
+h Option([Id(6)])
+l [Id(1)]
+m {'k': Id(3)}
+n {Id(4): 'v'}
+o Option(Id(5))
+p [Id(1), Id(2)]
+Box{
+    list: [Id(1)]
+    by: {'k': Id(3)}
+    keys: {Id(4): 'v'}
+    opt: Option(Id(5))
+    fix: [Id(1), Id(2)]
+}

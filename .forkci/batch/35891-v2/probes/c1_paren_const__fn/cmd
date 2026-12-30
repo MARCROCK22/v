@@ -1,0 +1,5 @@
+grep '^@@@ ' bundle | cut -c5- | sed 's#[^/]*$#.#' | sort -u | xargs mkdir -p; awk '/^@@@ /{f=substr($0,5);next}{print > f}' bundle
+one() { ( cd "$1" && VCACHE=$PWD/../c_$1 && export VCACHE && mkdir -p "$VCACHE" && "$V" $2 -enable-globals run . > ../$1.o 2> ../$1.e < /dev/null; echo "rc=$?" >> ../$1.o )
+  { tr -d '\r' < $1.o; grep -h error $1.e | grep -v 'implicit tcc' | sed -E 's#^.*[/\\]([a-z0-9_]+\.v:)#\1#; s/src.c:[0-9:]*//; s/shapx/shape/g' | sort -u | head -6; } > $1.txt; }
+one clash "$F" & one ctl "$F" & wait
+cat clash.txt; cmp -s clash.txt ctl.txt || { echo '-- the control:'; cat ctl.txt; exit 1; }

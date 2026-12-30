@@ -1,0 +1,1 @@
+sed -i 's/$/\r/' lib/app/zone/zone.v; "$V" $F run .

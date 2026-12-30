@@ -1,0 +1,5 @@
+circle 7
+false
+Sum(Shape(shapes.Circle{
+    radius: 7
+}))

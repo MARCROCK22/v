@@ -1,0 +1,12 @@
+vlib/v/gen/c/fn.v
+vlib/v/gen/c/struct.v
+vlib/v/markused/markused.v
+vlib/v/tests/c_structs/c_struct_named_like_marker.h
+vlib/v/tests/c_structs/c_struct_named_like_marker_test.c.v
+vlib/v/tests/module_named_generics/autofree_test.v
+vlib/v/tests/module_named_generics/generics/generics.v
+vlib/v/tests/module_named_generics/main_test.v
+vlib/v/tests/module_named_generics/user/user.v
+vlib/v/tests/module_named_generics/v.mod
+vlib/v/transform/monomorphize.v
+vlib/v/transform/transform.v

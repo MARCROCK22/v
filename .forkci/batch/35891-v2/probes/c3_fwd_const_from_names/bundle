@@ -1,0 +1,96 @@
+@@@ clash/v.mod
+Module { name: 'repro' }
+@@@ clash/a/shape/shape.v
+@[has_globals]
+module shape
+pub const size = 5
+pub const sides = [3, 4]
+pub fn make(n int) int { return n }
+pub fn id[T](x T) T { return x }
+pub struct P { pub mut: x int }
+pub fn P.new(x int) P { return P{x: x} }
+pub fn (p P) twice() int { return p.x * 2 }
+pub __global counter = 10
+pub __global cfg = 10
+@@@ clash/a/sites/sites.v
+module sites
+
+import a.shape
+
+const mine = shape.size
+const ms = shape.sides
+const mp = shape.P.new(4)
+pub fn run() { println(zz()) }
+@@@ clash/a/sites/names.v
+module sites
+
+struct Info {
+mut:
+	size int = 77
+	sides []int = [70, 71, 72]
+	tab map[string]int = {'q': 1}
+	cb fn (int) int = plus
+}
+fn plus(n int) int { return n + 100 }
+fn (i Info) make(n int) int { return 1000 + n }
+fn (i Info) again() Info { return i }
+const shape = Info{}
+const his = mine + shape.size
+const hp = mp.twice() + ms[0]
+fn zz() int { return his + hp }
+@@@ clash/main.v
+module main
+
+import a.sites
+
+fn main() {
+	sites.run()
+}
+@@@ ctl/v.mod
+Module { name: 'repro' }
+@@@ ctl/a/shape/shape.v
+@[has_globals]
+module shape
+pub const size = 5
+pub const sides = [3, 4]
+pub fn make(n int) int { return n }
+pub fn id[T](x T) T { return x }
+pub struct P { pub mut: x int }
+pub fn P.new(x int) P { return P{x: x} }
+pub fn (p P) twice() int { return p.x * 2 }
+pub __global counter = 10
+pub __global cfg = 10
+@@@ ctl/a/sites/sites.v
+module sites
+
+import a.shape
+
+const mine = shape.size
+const ms = shape.sides
+const mp = shape.P.new(4)
+pub fn run() { println(zz()) }
+@@@ ctl/a/sites/names.v
+module sites
+
+struct Info {
+mut:
+	size int = 77
+	sides []int = [70, 71, 72]
+	tab map[string]int = {'q': 1}
+	cb fn (int) int = plus
+}
+fn plus(n int) int { return n + 100 }
+fn (i Info) make(n int) int { return 1000 + n }
+fn (i Info) again() Info { return i }
+const shapx = Info{}
+const his = mine + shapx.size
+const hp = mp.twice() + ms[0]
+fn zz() int { return his + hp }
+@@@ ctl/main.v
+module main
+
+import a.sites
+
+fn main() {
+	sites.run()
+}

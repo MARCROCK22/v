@@ -1,0 +1,115 @@
+diff --git a/vlib/v/tests/generics/generic_local_closure_returning_container_test.v b/vlib/v/tests/generics/generic_local_closure_returning_container_test.v
+new file mode 100644
+index 0000000000..1ad9fbbd7e
+--- /dev/null
++++ b/vlib/v/tests/generics/generic_local_closure_returning_container_test.v
+@@ -0,0 +1,72 @@
++// The local of a closure has the type of the closure in each instance, not the type it returns.
++fn twice[T](value T) []T {
++	pair := fn [T](x T) []T {
++		return [x, x]
++	}
++	return pair[T](value)
++}
++
++fn named[T](value T) map[string]T {
++	one := fn [T](x T) map[string]T {
++		return {
++			'a': x
++		}
++	}
++	return one[T](value)
++}
++
++fn fixed[T](value T) [2]T {
++	pair := fn [T](x T) [2]T {
++		return [x, x]!
++	}
++	return pair[T](value)
++}
++
++fn with_last[T](value T, last T) []T {
++	add := fn [last] [T](x T) []T {
++		return [x, last]
++	}
++	return add[T](value)
++}
++
++fn maybe[T](value T, ok bool) ?[]T {
++	pair := fn [T](x T, ok bool) ?[]T {
++		return if ok { [x, x] } else { none }
++	}
++	return pair[T](value, ok)
++}
++
++fn apply[A, B](f fn (A) B, value A) B {
++	return f(value)
++}
++
++fn passed[T](value T) []T {
++	pair := fn [T](x T) []T {
++		return [x, x]
++	}
++	return apply(pair, value)
++}
++
++fn test_call_with_type_arguments() {
++	assert twice(1) == [1, 1]
++	assert twice('a') == ['a', 'a']
++	assert named(1) == {
++		'a': 1
++	}
++	assert named('b') == {
++		'a': 'b'
++	}
++	assert fixed(2) == [2, 2]!
++	assert with_last(1, 7) == [1, 7]
++	assert with_last('a', 'b') == ['a', 'b']
++}
++
++fn test_the_closure_returns_an_option() {
++	assert maybe(2, true) or { [] } == [2, 2]
++	assert maybe(2, false) or { [9] } == [9]
++}
++
++fn test_the_closure_is_an_argument() {
++	assert passed(3) == [3, 3]
++	assert passed('c') == ['c', 'c']
++}
+diff --git a/vlib/v/transform/monomorphize.v b/vlib/v/transform/monomorphize.v
+index f745a6e6d8..1dfb7e2c48 100644
+--- a/vlib/v/transform/monomorphize.v
++++ b/vlib/v/transform/monomorphize.v
+@@ -12170,7 +12170,10 @@ fn (mut t Transformer) clone_generic_node_from(node Node, args_ids []u32, is_roo
+ 			} else {
+ 				u32(0)
+ 			}
+-			mut rhs_typ := (if rhs_raw_typ != 0 {
++			// The annotation of a function literal is its return type, not its own type.
++			mut rhs_typ := (if rhs_node.kind == .fn_literal {
++				t.fn_literal_type_text(rhs_node)
++			} else if rhs_raw_typ != 0 {
+ 				rhs_raw_typ
+ 			} else if decl_type_is_usable(rhs_node.typ)
+ 				&& !t.generic_arg_is_unresolved(rhs_node.typ) {
+diff --git a/vlib/v/transform/type_propagation.v b/vlib/v/transform/type_propagation.v
+index 1257f27760..d0031e75a8 100644
+--- a/vlib/v/transform/type_propagation.v
++++ b/vlib/v/transform/type_propagation.v
+@@ -409,12 +409,15 @@ fn (t &Transformer) fn_value_type_name(id NodeId) ?u32 {
+ 
+ fn (t &Transformer) fn_literal_type_text(node Node) u32 {
+ 	mut params := []u32{}
++	mut reached_params := false
+ 	for i in 0 .. node.children_count {
+ 		child := t.a.child_node(node, i)
+ 		if child.kind != .param {
+-			if t.prefix_param_scan { break }
++			// The captures of a closure precede its parameters.
++			if t.prefix_param_scan && (reached_params || child.kind != .ident) { break }
+ 			continue
+ 		}
++		reached_params = true
+ 		raw_id := if child.typ != 0 { child.typ } else { child.source_value_id() }
+ 		slot_type_id := explicit_mut_pointer_param_type_text(child, fn_literal_param_type_text(raw_id))
+ 		params << mutable_fn_value_param_type_text(child, slot_type_id)

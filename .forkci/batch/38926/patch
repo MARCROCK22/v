@@ -1,0 +1,311 @@
+diff --git a/vlib/v/checker/tests/comptime_for_source_without_name_err.out b/vlib/v/checker/tests/comptime_for_source_without_name_err.out
+new file mode 100644
+index 0000000000..e5cce34aa1
+--- /dev/null
++++ b/vlib/v/checker/tests/comptime_for_source_without_name_err.out
+@@ -0,0 +1,28 @@
++vlib/v/checker/tests/comptime_for_source_without_name_err.vv:8:15: error: `$for` string source must use `split`, `split_any` or `fields` on a compile-time-known string
++    6 | 
++    7 | fn main() {
++    8 |     $for name in ['a', 'b'] {
++      |                  ~~~~~~~~~~
++    9 |         println(name)
++   10 |     }
++vlib/v/checker/tests/comptime_for_source_without_name_err.vv:11:15: error: `$for` string source must use `split`, `split_any` or `fields` on a compile-time-known string
++    9 |         println(name)
++   10 |     }
++   11 |     $for name in 'a b' {
++      |                  ~~~~~
++   12 |         println(name)
++   13 |     }
++vlib/v/checker/tests/comptime_for_source_without_name_err.vv:15:18: error: `$for` string source must use `split`, `split_any` or `fields` on a compile-time-known string
++   13 |     }
++   14 |     $for field in Point.fields {
++   15 |         $for number in [1, 2] {
++      |                        ~~~~~~
++   16 |             println('${field.name} ${number}')
++   17 |         }
++vlib/v/checker/tests/comptime_for_source_without_name_err.vv:19:15: error: $for expects a type name or variable name to be used here, but names is not a type or variable name
++   17 |         }
++   18 |     }
++   19 |     $for name in names {
++      |                  ~~~~~
++   20 |         println(name)
++   21 |     }
+diff --git a/vlib/v/checker/tests/comptime_for_source_without_name_err.vv b/vlib/v/checker/tests/comptime_for_source_without_name_err.vv
+new file mode 100644
+index 0000000000..815ac0acfd
+--- /dev/null
++++ b/vlib/v/checker/tests/comptime_for_source_without_name_err.vv
+@@ -0,0 +1,26 @@
++const names = ['a', 'b']
++
++struct Point {
++	x int
++}
++
++fn main() {
++	$for name in ['a', 'b'] {
++		println(name)
++	}
++	$for name in 'a b' {
++		println(name)
++	}
++	$for field in Point.fields {
++		$for number in [1, 2] {
++			println('${field.name} ${number}')
++		}
++	}
++	$for name in names {
++		println(name)
++	}
++	$for name in 'a b'.split(' ') {
++		println(name)
++	}
++	println(names)
++}
+diff --git a/vlib/v/compiler_tests/comptime_for_unsupported_source_test.v b/vlib/v/compiler_tests/comptime_for_unsupported_source_test.v
+new file mode 100644
+index 0000000000..5c756caee5
+--- /dev/null
++++ b/vlib/v/compiler_tests/comptime_for_unsupported_source_test.v
+@@ -0,0 +1,156 @@
++import os
++import v.tempname
++
++const unsupported_source_error = '`\$for` string source must use `split`, `split_any` or `fields` on a compile-time-known string'
++
++// translate_program writes a program and translates it to C.
++fn translate_program(source string) os.Result {
++	dir := os.join_path(os.vtmp_dir(), 'v_comptime_for_source_${tempname.unique_token()}')
++	os.mkdir(dir) or { panic(err) }
++	defer {
++		os.rmdir_all(dir) or {}
++	}
++	path := os.join_path(dir, 'main.v')
++	os.write_file(path, source) or { panic(err) }
++	return os.exec([@VEXE, '-b', 'c', '-nocolor', '-o', os.join_path(dir, 'program.c'), path])
++}
++
++// error_at returns the message of the error on a line of `main.v`.
++fn error_at(output string, line_number int) string {
++	for line in output.split_into_lines() {
++		location, message := line.split_once(': error: ') or { continue }
++		if location.all_before_last(':').ends_with('main.v:${line_number}') {
++			return message
++		}
++	}
++	return ''
++}
++
++fn test_unsupported_sources_are_errors() {
++	sources := [
++		"['a', 'b']",
++		'[1, 2]!',
++		"{'a': 1}",
++		'map[string]int{}',
++		'0 .. 3',
++		"'abc'",
++		'12',
++		'true',
++		'1 + 2',
++		"(['a', 'b'])",
++		'(names)',
++		'names[0]',
++		'names[..1]',
++		'names + names',
++		'names[0].fields',
++		'(Point).fields',
++		'new_point().fields',
++	]
++	mut lines := "struct Point {
++	x int
++}
++
++fn new_point() Point {
++	return Point{}
++}
++
++fn main() {
++	names := ['a', 'b']
++".split_into_lines()
++	mut line_numbers := []int{cap: sources.len}
++	for source in sources {
++		lines << '\t\$for item in ${source} {'
++		line_numbers << lines.len
++		lines << '\t\tprintln(item)'
++		lines << '\t}'
++	}
++	lines << '\tprintln(names)'
++	lines << '}'
++	result := translate_program(lines.join('\n') + '\n')
++	assert result.exit_code != 0, result.output
++	for i, source in sources {
++		assert error_at(result.output, line_numbers[i]) == unsupported_source_error, '${source}:\n${result.output}'
++	}
++}
++
++fn test_unsupported_source_in_a_generic_function_is_an_error() {
++	result := translate_program("fn show[T](value T) {
++	\$for name in ['a', 'b'] {
++		println('\${name} \${value}')
++	}
++}
++
++fn main() {
++	show(1)
++}
++")
++	assert result.exit_code != 0, result.output
++	assert error_at(result.output, 2) == unsupported_source_error, result.output
++}
++
++fn test_constant_sources_are_errors() {
++	result := translate_program("struct Point {
++	x int
++}
++
++const names = ['a', 'b']
++const point = Point{}
++
++fn main() {
++	\$for name in names {
++		println(name)
++	}
++	\$for field in point.fields {
++		println(field.name)
++	}
++	println(names)
++	println(point)
++}
++")
++	assert result.exit_code != 0, result.output
++	for line_number, name in {
++		9:  'names'
++		12: 'point'
++	} {
++		assert error_at(result.output, line_number) == '\$for expects a type name or variable name to be used here, but ${name} is not a type or variable name', result.output
++	}
++}
++
++fn test_supported_sources_are_accepted() {
++	result := translate_program("struct Inner {
++	n int
++}
++
++struct Outer {
++	inner Inner
++}
++
++enum Color {
++	red
++	green
++}
++
++const words = 'a b'
++
++fn main() {
++	outer := Outer{}
++	\$for field in Outer.fields {
++		println(field.name)
++	}
++	\$for field in outer.inner.fields {
++		println(field.name)
++	}
++	\$for value in Color.values {
++		println(value.name)
++	}
++	\$for word in 'a b'.fields() {
++		println(word)
++	}
++	\$for word in words.split(' ') {
++		println(word)
++	}
++	println(outer)
++}
++")
++	assert result.exit_code == 0, result.output
++}
+diff --git a/vlib/v/parser/parser.v b/vlib/v/parser/parser.v
+index 5e80618ce7..652a71ba2c 100644
+--- a/vlib/v/parser/parser.v
++++ b/vlib/v/parser/parser.v
+@@ -5822,13 +5822,9 @@ fn (mut p Parser) parse_comptime_for(dollar_start int) flat.NodeId {
+ 	}
+ 	source_id := p.control_header_expr(.lowest)
+ 	source := p.a.nodes[int(source_id)]
+-	is_string_source := source.kind == .call
+ 	mut kind := 'fields'
+ 	mut base_id := p.type_expr_name(source_id)
+-	if is_string_source {
+-		kind = 'strings'
+-		base_id = 0
+-	} else if source.kind == .selector && source.children_count == 1 {
++	if source.kind == .selector && source.children_count == 1 {
+ 		kind = source.value
+ 		base_id = p.type_expr_name(p.a.child(&source, 0))
+ 		if kind !in ['methods', 'fields', 'values', 'variants', 'attributes', 'params']
+@@ -5837,7 +5833,13 @@ fn (mut p Parser) parse_comptime_for(dollar_start int) flat.NodeId {
+ 				source.pos.end - kind.len, source.pos.end)
+ 		}
+ 	}
+-	if !is_string_source {
++	// A source without a name is a call on a string or an expression that `$for` cannot iterate,
++	// such as an array literal. The checker reads its nodes to tell them apart.
++	is_string_source := !p.comptime_for_source_has_name(source_id)
++	if is_string_source {
++		kind = 'strings'
++		base_id = 0
++	} else {
+ 		// Metadata headers are stored as spelling IDs; orphan selectors can otherwise
+ 		// look like unresolved method values to whole-AST runtime helper scans.
+ 		p.discard_comptime_branch(source_id)
+@@ -5872,6 +5874,19 @@ fn (mut p Parser) parse_comptime_for(dollar_start int) flat.NodeId {
+ 	})
+ }
+ 
++// comptime_for_source_has_name reports whether a `$for` source starts with the name of a type or
++// a value, as `T.fields`, `field.typ.variants` and `[]int` do.
++fn (p &Parser) comptime_for_source_has_name(id flat.NodeId) bool {
++	mut root_id := id
++	mut root := p.a.node(root_id)
++	for root.kind == .selector && root.children_count == 1 {
++		root_id = p.a.child(root, 0)
++		root = p.a.node(root_id)
++	}
++	// Only the dynamic `value.$(name)` is still a selector here.
++	return root.kind != .selector && p.type_expr_name(root_id) != 0
++}
++
+ fn (mut p Parser) parse_top_level_comptime_if() flat.NodeId {
+ 	dollar_start := p.span_start() // start offset of the leading `$`
+ 	p.next() // skip $
+diff --git a/vlib/v/types/checker.v b/vlib/v/types/checker.v
+index c2f90368a2..f642650aef 100644
+--- a/vlib/v/types/checker.v
++++ b/vlib/v/types/checker.v
+@@ -23084,7 +23084,8 @@ fn (mut tc TypeChecker) check_comptime_for_members(_id flat.NodeId, node flat.No
+ 		return
+ 	}
+ 	if !source_is_type && !source_is_value && !source_is_fn && node.typ != 0
+-		&& flat.source_type_syntax(node.typ).first_capital() {
++		&& (flat.source_type_syntax(node.typ).first_capital()
++			|| tc.comptime_for_source_is_constant(node.typ_text())) {
+ 		tc.record_error_at(.unknown_type, '\$for expects a type name or variable name to be used here, but ${node.typ_text()} is not a type or variable name', _id, tc.comptime_for_source_pos(node))
+ 		return
+ 	}
+@@ -23436,6 +23437,14 @@ fn (tc &TypeChecker) source_part_pos(pos token.Pos, prefix string, part string)
+ 	return token.new_span(pos.id, offset, offset + part.len)
+ }
+ 
++// comptime_for_source_is_constant reports whether a `$for` source is a constant or a field of one.
++// Its loop is never unrolled.
++fn (tc &TypeChecker) comptime_for_source_is_constant(source string) bool {
++	name := source.all_before('.')
++	return !tc.ident_resolves_to_value(name)
++		&& (tc.const_key_for_name(name) != none || tc.const_key_for_name(source) != none)
++}
++
+ fn (tc &TypeChecker) comptime_for_source_pos(node flat.Node) token.Pos {
+ 	return tc.source_part_pos(node.pos, ' in ', node.typ_text())
+ }

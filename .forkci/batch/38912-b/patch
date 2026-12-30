@@ -1,0 +1,547 @@
+diff --git a/vlib/v/tests/generics/generic_dump_test.v b/vlib/v/tests/generics/generic_dump_test.v
+index e026771d43..f80bd41cd0 100644
+--- a/vlib/v/tests/generics/generic_dump_test.v
++++ b/vlib/v/tests/generics/generic_dump_test.v
+@@ -95,3 +95,64 @@ fn test_dumping_of_a_generic_union_value() {
+ 		bytes: [u8(210), 4, 0, 0, 5, 0, 0, 0]!
+ 	})
+ }
++
++fn dump_arg_type_name[T](_ T) string {
++	return T.name
++}
++
++fn dump_arg_type_name_of_mut_param(mut n []int) string {
++	return dump_arg_type_name(dump(n))
++}
++
++// A `mut` variable is stored behind a pointer; `dump` of it has the type of its value.
++fn test_dump_of_a_mut_variable_as_generic_argument() {
++	mut n := 1
++	mut list := [1, 2]
++	mut p := &Slice{}
++	f := fn [mut n, mut list, mut p] () {
++		n++
++		assert dump_arg_type_name(dump(n)) == 'int'
++		assert dump_arg_type_name(dump(dump(n))) == 'int'
++		assert dump_arg_type_name([dump(n)]) == '[]int'
++		assert dump_arg_type_name({
++			'n': dump(n)
++		}) == 'map[string]int'
++		assert dump(dump(n)) == 2
++		assert dump_arg_type_name(dump(list)) == '[]int'
++		assert dump_arg_type_name(dump(p)) == '&Slice'
++	}
++	f()
++	assert dump_arg_type_name_of_mut_param(mut list) == '[]int'
++	for mut x in list {
++		y := dump(x)
++		x++
++		assert y == x - 1
++	}
++	mut lists := [[1, 2]]
++	for mut l in lists {
++		assert dump(l)[1] == 2
++	}
++	assert dumped_text(3) == '3'
++}
++
++fn len_of_reference(s &Slice) int {
++	return s.len
++}
++
++fn test_dump_of_a_mut_variable_as_reference_argument() {
++	mut slices := [Slice{
++		len: 2
++	}]
++	for mut s in slices {
++		assert len_of_reference(dump(s)) == 2
++	}
++}
++
++fn dumped_text[T](x T) string {
++	mut values := [x]
++	for mut value in values {
++		dumped := dump(value)
++		return '${dumped}'
++	}
++	return ''
++}
+diff --git a/vlib/v/tests/generics/generic_for_mut_val_test.v b/vlib/v/tests/generics/generic_for_mut_val_test.v
+index 61c6e88ebc..f41a716601 100644
+--- a/vlib/v/tests/generics/generic_for_mut_val_test.v
++++ b/vlib/v/tests/generics/generic_for_mut_val_test.v
+@@ -40,3 +40,67 @@ fn test_main() {
+ 	colors.resp([u8(0), 1, 2])
+ 	assert true
+ }
++
++fn type_and_value[T](x T) string {
++	return '${T.name}:${x}'
++}
++
++fn same[T](x T) T {
++	return x
++}
++
++fn option_payload_type[T](x ?T) string {
++	return if _ := x { T.name } else { 'none' }
++}
++
++fn first_type_and_value[T](mut list []T) string {
++	for mut x in list {
++		return type_and_value(x)
++	}
++	return ''
++}
++
++// The variable is stored as a reference to the element, but its type is the element's.
++fn test_for_mut_variable_as_generic_argument() {
++	mut seen := []string{}
++	mut list := [1, 2]
++	for mut x in list {
++		x++
++		seen << type_and_value(x)
++		y := same(x)
++		x++
++		assert y == x - 1
++	}
++	for i, mut x in list {
++		seen << type_and_value(x) + ' at ${i}'
++	}
++	assert list == [3, 4]
++	mut fixed := [5, 6]!
++	for mut x in fixed {
++		seen << type_and_value(x)
++	}
++	mut words := {
++		'a': 'b'
++	}
++	for _, mut x in words {
++		seen << type_and_value(x)
++	}
++	mut lists := [[7]]
++	for mut x in lists {
++		seen << type_and_value(x)
++	}
++	assert seen == ['int:2', 'int:3', 'int:3 at 0', 'int:4 at 1', 'int:5', 'int:6', 'string:b',
++		'[]int:[7]']
++	assert first_type_and_value(mut list) == 'int:3'
++	for mut x in list {
++		assert option_payload_type(x) == 'int'
++	}
++}
++
++fn test_for_mut_variable_of_references_as_generic_argument() {
++	mut menus := [&ValueMenu{'blink'}]
++	for mut m in menus {
++		assert same(m).name == 'blink'
++		assert type_and_value(m).starts_with('&ValueMenu:')
++	}
++}
+diff --git a/vlib/v/transform/monomorphize.v b/vlib/v/transform/monomorphize.v
+index f745a6e6d8..bd562c4382 100644
+--- a/vlib/v/transform/monomorphize.v
++++ b/vlib/v/transform/monomorphize.v
+@@ -10460,9 +10460,12 @@ fn (t &Transformer) generic_arg_expr_type(id NodeId) u32 {
+ 				if right_type != 0 { return right_type }
+ 			}
+ 		}
+-		.prefix, .paren {
++		.prefix {
+ 			if node.children_count > 0 { return t.first_child_type(node) }
+ 		}
++		.paren, .dump_expr {
++			if node.children_count > 0 { return t.generic_arg_expr_type(t.first_child(node)) }
++		}
+ 		.index {
+ 			typ_type := t.node_type(id)
+ 
+@@ -10529,6 +10532,11 @@ fn (mut t Transformer) generic_call_arg_type_for_inference(id NodeId) u32 {
+ 		// The `&?&T` built for a `mut a ?T` parameter: `T` is the payload's type.
+ 		return view_type
+ 	}
++	if node.kind in [.paren, .dump_expr] && node.children_count == 1 {
++		// Transparent wrappers have the type of their operand. Their own type is read from
++		// the operand's binding, which can be the pointer that stores a mutable variable.
++		return t.generic_call_arg_type_for_inference(t.first_child(node))
++	}
+ 	if t.scans_parsed_tree && t.cloning_generic_fn_depth == 0 && !isnil(t.tc) {
+ 		// A tree that was not lowered still has `s` here, where a build has the
+ 		// variant: only the checker knows what `is` or a `match` arm narrowed it to.
+@@ -10689,7 +10697,7 @@ fn (mut t Transformer) generic_call_arg_type_for_inference(id NodeId) u32 {
+ 		var_typ := t.var_type(node.value_text())
+ 
+ 		raw_var_typ := t.raw_var_type(node.value_text())
+-		scoped_var_typ := (if raw_var_typ != 0 {
++		scoped_var_typ := t.pointer_storage_read_type(node.value_text(), if raw_var_typ != 0 {
+ 			raw_var_typ
+ 		} else {
+ 			var_typ
+@@ -10706,7 +10714,7 @@ fn (mut t Transformer) generic_call_arg_type_for_inference(id NodeId) u32 {
+ 				if fn_name_id := fn_value_type_name_from_type(checked) {
+ 					return t.normalize_type_alias(fn_name_id)
+ 				}
+-				checked_id := checked.source_type_id()
++				checked_id := t.pointer_storage_read_type(node.value_text(), checked.source_type_id())
+ 				if generic_inference_arg_type_usable(checked_id)
+ 					&& !t.generic_arg_is_unresolved(t.normalize_type_alias(checked_id)) {
+ 					return t.generic_inference_argument_type(checked_id, t.node_module_or(int(id),
+@@ -10743,6 +10751,20 @@ fn (mut t Transformer) generic_call_arg_type_for_inference(id NodeId) u32 {
+ 	return typ
+ }
+ 
++// pointer_storage_read_type returns the type that the local `name` reads as when `typ` is the
++// pointer that stores it: a `for mut` binding, a mutable capture, a local moved to the heap or
++// a `mut` interface parameter is a `&T`, but its value is a `T`. Other types, also a `&T` held
++// in such storage, are returned as they are.
++fn (t &Transformer) pointer_storage_read_type(name string, typ u32) u32 {
++	if !is_pointer_type(typ) { return typ }
++	if !t.pointer_value_rvalues[name] && !t.fixed_array_value_rvalues[name]
++		&& !(t.mut_param_values[name] && t.is_interface_type(raw_base(typ))) {
++		return typ
++	}
++	if t.normalize_type_alias(typ) != t.normalize_type_alias(t.var_type(name)) { return typ }
++	return raw_base(typ)
++}
++
+ fn generic_inference_arg_type_usable(typ_id u32) bool {
+ 	clean_id := transform_trimmed_type_id(typ_id)
+ 	return decl_type_is_usable(clean_id) && clean_id != flat.source_type_void
+@@ -12592,7 +12614,6 @@ fn (mut t Transformer) seed_cloned_generic_for_in_bindings(node Node, key_id Nod
+ 		}
+ 	}
+ 	if elem == 0 { return }
+-	if indexed && node.op == .amp { elem = pointer_to(elem) }
+ 	t.annotate(item_id, elem)
+ 	t.set_var_type(t.node_value(item_id).value, elem)
+ }
+diff --git a/vlib/v/transform/sum.v b/vlib/v/transform/sum.v
+index 5858d46590..696e540c59 100644
+--- a/vlib/v/transform/sum.v
++++ b/vlib/v/transform/sum.v
+@@ -1974,13 +1974,13 @@ fn (mut t Transformer) wrap_sum_value_with_storage(expr_id NodeId, target_sum_id
+ 	resolved_sum_source_id_6, variants := t.concrete_sum_name_and_variants(target_sum_id)
+ 	if variants.len == 0 { return t.transform_expr(expr_id) }
+ 	detach_array_payload := storage_boundary && !t.borrowed_projection_clone_required(expr_id, target_sum_id)
+-	if storage := t.sum_storage_value(expr_id, resolved_sum_source_id_6, variants) {
+-		return storage
+-	}
+ 	expr := t.node_value(expr_id)
+ 	if expr.kind == .paren && expr.children_count == 1 {
+ 		return t.wrap_sum_value_with_storage(t.first_child(expr), target_sum_id, storage_boundary)
+ 	}
++	if storage := t.sum_storage_value(expr_id, resolved_sum_source_id_6, variants) {
++		return storage
++	}
+ 	constructor_type := match expr.kind {
+ 		.cast_expr, .struct_init { t.normalize_type_alias(expr.source_value_id()) }
+ 		else { u32(0) }
+diff --git a/vlib/v/transform/transform.v b/vlib/v/transform/transform.v
+index f2536fff8d..1920953674 100644
+--- a/vlib/v/transform/transform.v
++++ b/vlib/v/transform/transform.v
+@@ -14671,7 +14671,7 @@ fn (mut t Transformer) dump_value_string(expr NodeId, typ_id u32) NodeId {
+ 
+ fn (mut t Transformer) transform_dump_expr(node Node) NodeId {
+ 	if node.children_count == 0 { return t.make_empty() }
+-	child_id := t.first_child(node)
++	child_id := t.unwrap_parens(t.first_child(node))
+ 	mut typ := t.node_type(child_id)
+ 	mut has_active_smartcast := false
+ 	dump_smartcasts := t.smartcasts_for_expr(child_id)
+@@ -14715,22 +14715,17 @@ fn (mut t Transformer) transform_dump_expr(node Node) NodeId {
+ 	}
+ 	if child_node.kind == .ident {
+ 		raw := transform_trimmed_type_id(t.raw_var_type(child_node.value_text()))
+-		mut dump_generic_mut_param := t.cur_fn_is_generic
+-		if !dump_generic_mut_param {
+-			if _ := t.recorded_generic_specialization_args(t.cur_fn_name) {
+-				dump_generic_mut_param = true
+-			}
+-		}
+ 		if has_shape(raw, .shared_type) {
+ 			payload := transform_trimmed_type_id(raw_base(raw))
+ 			typ = pointer_to(t.normalize_type_alias(pointer_base(payload)))
+ 			dump_shared_ident = true
+-		} else if dump_generic_mut_param && t.mut_param_values[child_node.value_text()] {
++		} else if t.dump_reads_mut_param(child_node.value_text()) {
+ 			if is_pointer_type(typ) {
+ 				typ = raw_base(typ)
+ 			}
+ 			dump_mut_param = true
+-		} else if t.pointer_value_rvalues[child_node.value_text()] && is_pointer_type(typ) {
++		} else if t.pointer_value_rvalues[child_node.value_text()] && is_pointer_type(typ)
++			&& !t.expr_has_option_unwrap_smartcast(child_id) {
+ 			// Heap-promoted value locals are stored as pointers, but ordinary reads
+ 			// (including dump) dereference them back to their source value type.
+ 			typ = raw_base(typ)
+@@ -14797,6 +14792,22 @@ fn (mut t Transformer) transform_dump_expr(node Node) NodeId {
+ 	return t.make_ident(temp_name)
+ }
+ 
++// dump_reads_mut_param reports whether `dump(name)` copies the value of a `mut` parameter: only
++// in a specialization of a generic function. Elsewhere it copies the parameter's reference.
++fn (t &Transformer) dump_reads_mut_param(name string) bool {
++	return t.mut_param_values[name] && (t.cur_fn_is_generic
++		|| t.recorded_generic_specialization_args(t.cur_fn_name) != none)
++}
++
++// dumped_value_type returns the type of the value that `dump(id)` copies when `id` is a variable
++// that reads through a pointer to its storage. Its own type is that pointer's.
++fn (t &Transformer) dumped_value_type(id NodeId) ?u32 {
++	node := t.checked_node(id) or { return none }
++	if node.kind != .ident || t.expr_has_smartcast(id) { return none }
++	if !t.pointer_value_rvalues[node.value] && !t.dump_reads_mut_param(node.value) { return none }
++	return t.pointer_value_expr_type(id)
++}
++
+ fn (t &Transformer) dump_expr_display_text(source string, child Node) string {
+ 	if !is_call(child) { return source }
+ 	callee := t.first_child_node(child)
+diff --git a/vlib/v/transform/type_propagation.v b/vlib/v/transform/type_propagation.v
+index 1257f27760..0c1ea40644 100644
+--- a/vlib/v/transform/type_propagation.v
++++ b/vlib/v/transform/type_propagation.v
+@@ -1876,7 +1876,7 @@ fn (t &Transformer) node_type_uncached(id NodeId) u32 {
+ 		return resolved_id
+ 	}
+ 	if node.kind == .dump_expr && node.children_count > 0 {
+-		return t.first_child_type(node)
++		return t.dumped_value_type(t.first_child(node)) or { t.first_child_type(node) }
+ 	}
+ 	if node.kind == .prefix && node.op == .amp && node.children_count > 0 {
+ 		if checker_type := t.checker_expr_type_name(id) { return checker_type }
+diff --git a/vlib/v/types/checker.v b/vlib/v/types/checker.v
+index c2f90368a2..efaf9be18e 100644
+--- a/vlib/v/types/checker.v
++++ b/vlib/v/types/checker.v
+@@ -11789,8 +11789,10 @@ fn (mut tc TypeChecker) annotate_for_in(_id flat.NodeId, node flat.Node) {
+ 		yields_ref := node.op == .amp || source_yields_ref
+ 		if array_elem := for_in_array_element(clean) {
+ 			tc.insert_for_in_bindings(key_id, val_id, builtin_int_type, for_in_ref_binding_type(array_elem, yields_ref), node.op == .amp, source_yields_ref)
++			tc.mark_reference_element(&node, array_elem)
+ 		} else if clean is Map {
+ 			tc.insert_for_in_bindings(key_id, val_id, clean.key_type, for_in_ref_binding_type(clean.value_type, yields_ref), node.op == .amp, source_yields_ref)
++			tc.mark_reference_element(&node, clean.value_type)
+ 		} else if clean is String {
+ 			tc.insert_for_in_bindings(key_id, val_id, builtin_int_type, builtin_u8_type, false, false)
+ 		} else if elem_type := tc.iterator_for_in_elem_type(clean) {
+@@ -12154,6 +12156,24 @@ fn (mut tc TypeChecker) insert_mut_loop_var_with_source(id flat.NodeId, typ Type
+ 	}
+ }
+ 
++// mark_reference_element records that the element which the `for mut` variable of `node` holds,
++// with type `elem_type`, is itself a reference.
++fn (mut tc TypeChecker) mark_reference_element(node &flat.Node, elem_type &Type) {
++	if node.op != .amp || unalias_type(elem_type) !is Pointer {
++		return
++	}
++	val_id := tc.a.child(node, 1)
++	binding := tc.binding_ident(if int(val_id) >= 0 { val_id } else { tc.a.child(node, 0) }) or {
++		return
++	}
++	owner := tc.fn_context.mut_local_owners[binding.value] or { return }
++	tc.prepare_mut_local_owner_write()
++	tc.fn_context.mut_local_owners[binding.value] = ScopeBindingOwner{
++		...owner
++		is_reference_element: true
++	}
++}
++
+ fn (mut tc TypeChecker) insert_for_in_bindings(key_id flat.NodeId, val_id flat.NodeId, key_type Type, elem_type Type, is_mut bool, source_yields_ref bool) {
+ 	if int(val_id) >= 0 {
+ 		tc.insert_loop_var(key_id, key_type)
+@@ -24312,6 +24332,7 @@ fn (mut tc TypeChecker) check_comptime_static_body(id flat.NodeId, var_name stri
+ 		val_id := tc.a.child(&node, 1)
+ 		mut key_type := unknown_type('runtime loop variable in static comptime body')
+ 		mut value_type := key_type
++		mut elem_type := Type(Unknown{})
+ 		// Metadata collections such as field.attrs have a known element type even
+ 		// before the enclosing reflection loop is unrolled against a concrete type.
+ 		if container_type := tc.comptime_static_metadata_expr_type(tc.a.child(&node, 2), var_name, loop_kind) {
+@@ -24326,7 +24347,6 @@ fn (mut tc TypeChecker) check_comptime_static_body(id flat.NodeId, var_name stri
+ 			// `for v in obj.$(field.name)` iterates the reflected field itself; when
+ 			// every field the loop can reach has the same type, so do its bindings.
+ 			has_val := int(val_id) >= 0
+-			mut elem_type := Type(Unknown{})
+ 			mut index_type := Type(int_)
+ 			clean := unalias_type(unwrap_pointer(container_type))
+ 			if clean is Array {
+@@ -24351,6 +24371,7 @@ fn (mut tc TypeChecker) check_comptime_static_body(id flat.NodeId, var_name stri
+ 			} else {
+ 				tc.insert_mut_loop_var(key_id, key_type)
+ 			}
++			tc.mark_reference_element(&node, elem_type)
+ 		} else {
+ 			tc.insert_loop_var(key_id, key_type)
+ 			tc.insert_loop_var(val_id, value_type)
+diff --git a/vlib/v/types/checker_comptime.v b/vlib/v/types/checker_comptime.v
+index f8c084071b..021bdd96df 100644
+--- a/vlib/v/types/checker_comptime.v
++++ b/vlib/v/types/checker_comptime.v
+@@ -14645,6 +14645,14 @@ fn (mut tc TypeChecker) check_fn_literal(id flat.NodeId, node flat.Node) {
+ 			if owner := tc.cur_scope.lookup_owner_id(child.name_id()) {
+ 				tc.prepare_mut_local_owner_write()
+ 				tc.fn_context.mut_local_owners[child.value] = owner
++				if source := saved_fn_context.mut_local_owners[child.value] {
++					if source.is_reference_element {
++						tc.fn_context.mut_local_owners[child.value] = ScopeBindingOwner{
++							...owner
++							is_reference_element: true
++						}
++					}
++				}
+ 				if base := captured_mut_params[child.value] {
+ 					// A captured mutable parameter retains its caller-owned reference.
+ 					tc.fn_context.mut_param_base_types[child.value] = base
+@@ -15935,12 +15943,14 @@ fn (mut tc TypeChecker) check_for_in_stmt(node flat.Node) {
+ 		} else if array_elem := for_in_array_element(clean) {
+ 			tc.check_for_in_mutable_container(node, key_id, val_id, container_id, clean)
+ 			tc.insert_for_in_bindings(key_id, val_id, builtin_int_type, for_in_ref_binding_type(array_elem, yields_ref), node.op == .amp, source_yields_ref)
++			tc.mark_reference_element(&node, array_elem)
+ 		} else if clean is Map {
+ 			tc.check_for_in_mutable_container(node, key_id, val_id, container_id, clean)
+ 			if !has_val {
+ 				tc.record_value_error(.cannot_index, 'declare a key and a value variable when ranging a map: `for key, val in map {`\nuse `_` if you do not need the variable', key_id)
+ 			}
+ 			tc.insert_for_in_bindings(key_id, val_id, clean.key_type, for_in_ref_binding_type(clean.value_type, yields_ref), node.op == .amp, source_yields_ref)
++			tc.mark_reference_element(&node, clean.value_type)
+ 		} else if clean is String {
+ 			tc.check_for_in_mutable_container(node, key_id, val_id, container_id, clean)
+ 			tc.insert_for_in_bindings(key_id, val_id, builtin_int_type, builtin_u8_type, false, false)
+diff --git a/vlib/v/types/checker_tail.v b/vlib/v/types/checker_tail.v
+index fafbec7a3b..688264c6eb 100644
+--- a/vlib/v/types/checker_tail.v
++++ b/vlib/v/types/checker_tail.v
+@@ -4812,6 +4812,22 @@ fn (tc &TypeChecker) mut_param_expr_base(expr_id flat.NodeId, typ Type) ?Type {
+ 	return none
+ }
+ 
++// mutable_value_type returns the type of the value that `id` reads when it names a mutable
++// variable. Its own type `typ` can be the pointer that stores the variable: `x` is a `&int` in
++// `for mut x in [1, 2]`, but its value is an `int`.
++fn (tc &TypeChecker) mutable_value_type(id flat.NodeId, typ Type) Type {
++	if typ !is Pointer || tc.fn_context.mut_param_base_types.len == 0 {
++		return typ
++	}
++	variable := tc.node_of_kind(tc.unwrap_value_expr_id(id), .ident) or { return typ }
++	if owner := tc.fn_context.mut_local_owners[variable.value] {
++		if owner.is_reference_element {
++			return typ
++		}
++	}
++	return tc.mut_param_base_for_current_ident(variable.value, typ) or { return typ }
++}
++
+ fn (tc &TypeChecker) current_checked_fn_qname() ?string {
+ 	if tc.fn_context.node_id < 0 || tc.fn_context.node_id >= tc.a.nodes.len {
+ 		return none
+@@ -6557,7 +6573,7 @@ fn (mut tc TypeChecker) record_uninferred_generic_method_type(id flat.NodeId, no
+ 		arg_id := tc.call_arg_value(tc.a.child(&node, arg_idx))
+ 		arg_node := tc.a.node(arg_id)
+ 		mut actual := tc.short_struct_call_arg_type(raw_arg) or {
+-			tc.resolve_generic_call_arg_type(arg_id)
++			tc.generic_call_arg_value_type(arg_id)
+ 		}
+ 		if arg_node.kind == .lambda_expr && param_idx < info.params.len {
+ 			actual = tc.contextual_generic_lambda_type(arg_id, info.params[param_idx], generic_params, inferred_types) or { actual }
+@@ -16423,7 +16439,8 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
+ 			continue
+ 		}
+ 		if expected_value is OptionType && actual is Pointer
+-			&& unalias_type(expected_value.base_type) !is Pointer && !compatible_interface_value_arg {
++			&& unalias_type(expected_value.base_type) !is Pointer && !compatible_interface_value_arg
++			&& tc.mutable_value_type(arg_id, actual) is Pointer {
+ 			tc.record_argument_error(.call_arg_mismatch, 'cannot use `&${actual.base_type.name()}` as `?${expected_value.base_type.name()}` in argument ${argument_number} to `${tc.call_argument_target_name(node, info)}`', arg_id)
+ 			continue
+ 		}
+@@ -18356,7 +18373,7 @@ fn (mut tc TypeChecker) specialize_plain_generic_call_info(node flat.Node, info
+ 					tc.infer_generic_type_text_from_type(param_texts[param_idx], actual, generic_params, mut inferred)
+ 					continue
+ 				}
+-				actual := tc.resolve_generic_call_arg_type(arg_id)
++				actual := tc.generic_call_arg_value_type(arg_id)
+ 				tc.infer_generic_type_text_from_type(elem_text, actual, generic_params, mut inferred)
+ 			}
+ 			break
+@@ -18365,7 +18382,7 @@ fn (mut tc TypeChecker) specialize_plain_generic_call_info(node flat.Node, info
+ 		arg_id := tc.call_arg_value(tc.a.child(&node, arg_idx))
+ 		arg_node := tc.a.node(arg_id)
+ 		mut actual := tc.short_struct_call_arg_type(raw_arg) or {
+-			tc.resolve_generic_call_arg_type(arg_id)
++			tc.generic_call_arg_value_type(arg_id)
+ 		}
+ 		if arg_node.kind == .lambda_expr && param_idx < info.params.len {
+ 			actual = tc.contextual_generic_lambda_type(arg_id, info.params[param_idx], generic_params, inferred_types) or { actual }
+@@ -18395,7 +18412,7 @@ fn (mut tc TypeChecker) specialize_plain_generic_call_info(node flat.Node, info
+ 					// A shorthand with a literal value is parsed as an anonymous
+ 					// aggregate. The initialized field takes its type from the
+ 					// value, not from that aggregate type.
+-					actual = tc.resolve_generic_call_arg_type(arg_id)
++					actual = tc.generic_call_arg_value_type(arg_id)
+ 				}
+ 				param_type_id = field_type_id
+ 			}
+@@ -18536,6 +18553,12 @@ fn (tc &TypeChecker) generic_signature_arg_text(fn_name string, arg_id u32, arg_
+ 	return arg_id
+ }
+ 
++// generic_call_arg_value_type returns the type from which a generic call infers a type
++// parameter: the type of the argument's value, not of the pointer that stores a variable.
++fn (mut tc TypeChecker) generic_call_arg_value_type(id flat.NodeId) Type {
++	return tc.mutable_value_type(id, tc.resolve_generic_call_arg_type(id))
++}
++
+ fn (mut tc TypeChecker) resolve_generic_call_arg_type(id flat.NodeId) Type {
+ 	node := tc.a.node(id)
+ 	if node.kind == .or_expr && node.children_count > 0 {
+@@ -20044,8 +20067,8 @@ fn (tc &TypeChecker) expr_can_be_implicit_ref_arg(expr_id flat.NodeId) bool {
+ 	// V materializes non-addressable value expressions into stable temporaries
+ 	// when they are passed to non-mut reference parameters.
+ 	return node.kind in [.struct_init, .assoc, .call, .or_expr, .cast_expr, .as_expr, .if_expr,
+-		.match_stmt, .index, .selector, .int_literal, .float_literal, .bool_literal, .char_literal,
+-		.string_literal, .string_interp]
++		.match_stmt, .index, .selector, .dump_expr, .int_literal, .float_literal, .bool_literal,
++		.char_literal, .string_literal, .string_interp]
+ }
+ 
+ fn type_pointer_depth_and_base(typ Type) (int, Type) {
+diff --git a/vlib/v/types/checker_tail_stmt.v b/vlib/v/types/checker_tail_stmt.v
+index 6dd8416c15..dd0b62fe0d 100644
+--- a/vlib/v/types/checker_tail_stmt.v
++++ b/vlib/v/types/checker_tail_stmt.v
+@@ -6933,7 +6933,7 @@ fn (mut tc TypeChecker) infer_generic_struct_init_param_texts(node flat.Node, ba
+ 		if field_type_text == 0 {
+ 			field_type_text = field_type.source_type_id()
+ 		}
+-		actual := tc.resolve_type(value_id)
++		actual := tc.mutable_value_type(value_id, tc.resolve_type(value_id))
+ 		tc.infer_generic_type_text_from_type(field_type_text, actual, params, mut inferred)
+ 	}
+ 	return inferred
+@@ -21568,7 +21568,9 @@ fn (tc &TypeChecker) infer_unannotated_expr_type(id flat.NodeId, node &flat.Node
+ 		}
+ 		.dump_expr {
+ 			if node.children_count > 0 {
+-				return tc.resolve_type(tc.a.child(node, 0))
++				// `dump` returns the value of a variable, not the pointer that stores it.
++				value_id := tc.a.child(node, 0)
++				return tc.mutable_value_type(value_id, tc.resolve_type(value_id))
+ 			}
+ 			return builtin_void_type
+ 		}
+diff --git a/vlib/v/types/scope.v b/vlib/v/types/scope.v
+index 7b5cced3c9..86d7e227fe 100644
+--- a/vlib/v/types/scope.v
++++ b/vlib/v/types/scope.v
+@@ -51,6 +51,9 @@ pub struct ScopeBindingOwner {
+ 	name        string
+ 	name_id     u32
+ 	storage_key string
++	// is_reference_element is set for a `for mut x in refs` variable whose element is itself a
++	// reference: `&T` is the type of its value, not of the pointer that stores it.
++	is_reference_element bool
+ }
+ 
+ // scope_name_bit is the bloom filter bit of a name spelled as text, which the

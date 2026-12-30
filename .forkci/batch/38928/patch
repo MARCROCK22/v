@@ -1,0 +1,117 @@
+diff --git a/vlib/v/gen/c/struct.v b/vlib/v/gen/c/struct.v
+index 8fb5e8d193..9013ad0f89 100644
+--- a/vlib/v/gen/c/struct.v
++++ b/vlib/v/gen/c/struct.v
+@@ -862,6 +862,12 @@ fn (mut g FlatGen) gen_struct_init(id flat.NodeId) {
+ 		g.write('(${name})${initializer}')
+ 		return
+ 	}
++	if effective_type is types.SumType && node.children_count == 0 {
++		// The transformer lowers `Sum{}` to its first variant in a function body, but a field
++		// default that is emitted from its declaration still has the literal as it was written.
++		g.gen_default_value_for_type(effective_type)
++		return
++	}
+ 	if init_semantic_type !is types.OptionType && init_semantic_type !is types.ResultType
+ 		&& (effective_type !is types.Struct || g.struct_init_is_lowered_sum_literal(node))
+ 		&& g.gen_lowered_sum_init(node) {
+@@ -2059,6 +2065,13 @@ fn (mut g FlatGen) gen_heap_struct_init(node flat.Node) {
+ 	// struct, it took another module's struct of that name, v.reflection's `SumType`
+ 	// for the program's own, and dropped the tag and variant as unknown fields.
+ 	if clean_init_type is types.SumType {
++		if node.children_count == 0 {
++			// `&Sum{}` in a field default, see gen_struct_init.
++			g.gen_default_value_for_type(types.Type(types.Pointer{
++				base_type: types.new_type_reference(clean_init_type)
++			}))
++			return
++		}
+ 		sum_ct := g.value_c_type(clean_init_type)
+ 		sum_name := g.resolve_sum_name(clean_init_type.source_type_id())
+ 		g.write('(${sum_ct}*)${g.heap_copy_fn(clean_init_type)}(&(${sum_ct}){')
+diff --git a/vlib/v/tests/structs/imported_defaults_dep/imported_defaults_dep.v b/vlib/v/tests/structs/imported_defaults_dep/imported_defaults_dep.v
+index dba935de84..5b275f6c3e 100644
+--- a/vlib/v/tests/structs/imported_defaults_dep/imported_defaults_dep.v
++++ b/vlib/v/tests/structs/imported_defaults_dep/imported_defaults_dep.v
+@@ -31,3 +31,14 @@ pub struct StyleValue {
+ pub:
+ 	n int
+ }
++
++pub struct Circle {
++pub:
++	radius int = 7
++}
++
++pub struct Square {}
++
++pub type Shape = Circle | Square
++
++pub type Group = []Shape | Shape
+diff --git a/vlib/v/tests/structs/imported_defaults_mod/imported_defaults_mod.v b/vlib/v/tests/structs/imported_defaults_mod/imported_defaults_mod.v
+index b730bdaa69..f292a4e24b 100644
+--- a/vlib/v/tests/structs/imported_defaults_mod/imported_defaults_mod.v
++++ b/vlib/v/tests/structs/imported_defaults_mod/imported_defaults_mod.v
+@@ -1,6 +1,6 @@
+ module imported_defaults_mod
+ 
+-import imported_defaults_dep
++import imported_defaults_dep { Group }
+ 
+ pub struct LengthOrAuto {
+ pub mut:
+@@ -41,3 +41,13 @@ pub mut:
+ 	horizontal imported_defaults_dep.Scrollbar = imported_defaults_dep.Scrollbar.create(.horizontal)
+ 	vertical   imported_defaults_dep.Scrollbar = imported_defaults_dep.Scrollbar.create(.vertical)
+ }
++
++pub struct Figure {
++pub:
++	width     int
++	shape     imported_defaults_dep.Shape   = imported_defaults_dep.Shape{}
++	reference &imported_defaults_dep.Shape  = &imported_defaults_dep.Shape{}
++	optional  ?imported_defaults_dep.Shape  = imported_defaults_dep.Shape{}
++	list      []imported_defaults_dep.Shape = [imported_defaults_dep.Shape{}]
++	group     Group                         = Group{}
++}
+diff --git a/vlib/v/tests/structs/imported_struct_none_defaults_test.v b/vlib/v/tests/structs/imported_struct_none_defaults_test.v
+index 6a620a623e..81d9493790 100644
+--- a/vlib/v/tests/structs/imported_struct_none_defaults_test.v
++++ b/vlib/v/tests/structs/imported_struct_none_defaults_test.v
+@@ -74,3 +74,36 @@ fn test_nested_struct_none_defaults_in_main() {
+ 	assert value.edges.top.value or { 0.0 } == 2.5
+ 	assert value.edges.bottom.value == none
+ }
++
++// `Shape{}` in a default of another module is the `Shape` of that module.
++type Shape = int | string
++
++struct Drawing {
++	figure imported_defaults_mod.Figure
++	shape  Shape = Shape{}
++}
++
++struct Page {
++	drawing Drawing
++}
++
++fn radius(shape imported_defaults_dep.Shape) int {
++	return if shape is imported_defaults_dep.Circle { shape.radius } else { -1 }
++}
++
++fn test_imported_struct_sum_type_defaults() {
++	figure := imported_defaults_mod.Figure{}
++	assert radius(figure.shape) == 7
++	assert radius(*figure.reference) == 7
++	assert radius(figure.optional or { imported_defaults_dep.Square{} }) == 7
++	assert radius(figure.list[0]) == 7
++	assert figure.group is []imported_defaults_dep.Shape
++	assert radius(imported_defaults_mod.Figure{ width: 1 }.shape) == 7
++	assert radius([]imported_defaults_mod.Figure{len: 2}[1].shape) == 7
++}
++
++fn test_nested_struct_sum_type_defaults_in_main() {
++	page := Page{}
++	assert page.drawing.shape is int
++	assert radius(page.drawing.figure.shape) == 7
++}

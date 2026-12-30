@@ -1,0 +1,180 @@
+@@@ clash/v.mod
+Module { name: 'repro' }
+@@@ clash/a/shape/shape.v
+@[has_globals]
+module shape
+
+pub const sides = [3, 4]
+pub const size = 5
+pub const name = 'shp'
+pub const origin = Point{x: 7, y: 8}
+pub const table = {'a': 1, 'b': 2}
+
+pub struct Point {
+pub mut:
+	x int
+	y int
+}
+pub fn (p Point) sum() int { return p.x + p.y }
+pub fn Point.new(x int) Point { return Point{x: x, y: 1} }
+pub enum Color { red green blue }
+pub type Sum = int | string | Point
+pub type Num = int
+pub interface Summer { sum() int }
+pub struct Gen[T] {
+pub:
+	v T
+}
+pub fn make(n int) Point { return Point{x: n, y: n} }
+pub fn try(n int) !int { if n < 0 { return error('neg') } return n }
+pub fn opt(n int) ?int { if n < 0 { return none } return n }
+pub fn id[T](x T) T { return x }
+pub fn apply(f fn (int) Point, n int) Point { return f(n) }
+pub __global counter = 10
+pub __global pt = Point{x: 1, y: 2}
+pub __global arr = [1, 2, 3]
+@@@ clash/a/sites/sites.v
+module sites
+
+import a.shape
+
+struct Def {
+	p shape.Point = shape.origin
+	n int = shape.size
+}
+
+const own = shape.size * 2
+
+fn (d Def) meth() int { return shape.size + d.n }
+fn cnt(a []int) int { return a.len }
+fn two() (int, int) { return shape.size, shape.origin.x }
+fn bump(mut a []int) { a << 9 }
+fn takes(p shape.Point) int { return p.x }
+fn gbody[T](v T) string { f := shape.Point.new
+	return '${v} ${shape.size} ${shape.sides[0]} ${f(3).x} ${shape.Color.blue} ${shape.origin.sum()} ${shape.make(1).x}' }
+
+pub fn run() ! {
+	_ = Def{}
+	_ = own
+	$if shape.Point is $struct { println(1) } $else { println(2) }
+}
+@@@ clash/a/sites/names.v
+module sites
+
+struct Info {
+mut:
+	size    int = 77
+	sides   []int = [70, 71, 72]
+	origin  Inner
+	counter int = 78
+	arr     []int = [79]
+	name    string = 'WRONG'
+	pt      Inner
+}
+struct Inner {
+mut:
+	x int = 80
+}
+fn (i Info) make(n int) Inner { return Inner{x: 1000 + n} }
+
+const shape = Info{}
+pub fn local() int { return shape.size + shape.make(2).x }
+@@@ clash/main.v
+module main
+
+import a.sites
+
+fn main() {
+	sites.run()!
+	println(sites.local())
+}
+@@@ ctl/v.mod
+Module { name: 'repro' }
+@@@ ctl/a/shape/shape.v
+@[has_globals]
+module shape
+
+pub const sides = [3, 4]
+pub const size = 5
+pub const name = 'shp'
+pub const origin = Point{x: 7, y: 8}
+pub const table = {'a': 1, 'b': 2}
+
+pub struct Point {
+pub mut:
+	x int
+	y int
+}
+pub fn (p Point) sum() int { return p.x + p.y }
+pub fn Point.new(x int) Point { return Point{x: x, y: 1} }
+pub enum Color { red green blue }
+pub type Sum = int | string | Point
+pub type Num = int
+pub interface Summer { sum() int }
+pub struct Gen[T] {
+pub:
+	v T
+}
+pub fn make(n int) Point { return Point{x: n, y: n} }
+pub fn try(n int) !int { if n < 0 { return error('neg') } return n }
+pub fn opt(n int) ?int { if n < 0 { return none } return n }
+pub fn id[T](x T) T { return x }
+pub fn apply(f fn (int) Point, n int) Point { return f(n) }
+pub __global counter = 10
+pub __global pt = Point{x: 1, y: 2}
+pub __global arr = [1, 2, 3]
+@@@ ctl/a/sites/sites.v
+module sites
+
+import a.shape
+
+struct Def {
+	p shape.Point = shape.origin
+	n int = shape.size
+}
+
+const own = shape.size * 2
+
+fn (d Def) meth() int { return shape.size + d.n }
+fn cnt(a []int) int { return a.len }
+fn two() (int, int) { return shape.size, shape.origin.x }
+fn bump(mut a []int) { a << 9 }
+fn takes(p shape.Point) int { return p.x }
+fn gbody[T](v T) string { f := shape.Point.new
+	return '${v} ${shape.size} ${shape.sides[0]} ${f(3).x} ${shape.Color.blue} ${shape.origin.sum()} ${shape.make(1).x}' }
+
+pub fn run() ! {
+	_ = Def{}
+	_ = own
+	$if shape.Point is $struct { println(1) } $else { println(2) }
+}
+@@@ ctl/a/sites/names.v
+module sites
+
+struct Info {
+mut:
+	size    int = 77
+	sides   []int = [70, 71, 72]
+	origin  Inner
+	counter int = 78
+	arr     []int = [79]
+	name    string = 'WRONG'
+	pt      Inner
+}
+struct Inner {
+mut:
+	x int = 80
+}
+fn (i Info) make(n int) Inner { return Inner{x: 1000 + n} }
+
+const shapx = Info{}
+pub fn local() int { return shapx.size + shapx.make(2).x }
+@@@ ctl/main.v
+module main
+
+import a.sites
+
+fn main() {
+	sites.run()!
+	println(sites.local())
+}

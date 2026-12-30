@@ -1,0 +1,10 @@
+string,int
+string,int
+string
+Thing,int
+Thing,Thing
+Thing,bool
+Thing,bool
+lib.Item,bool
+lib.Item,bool
+lib.Item,int lib.Item,int lib.Item,int
