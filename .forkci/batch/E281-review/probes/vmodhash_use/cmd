@@ -1,0 +1,4 @@
+unset CI GITHUB_JOB GITHUB_ACTIONS; export VMODULES=$PWD/modules V3CACHE=$VTMP/v3; L=modules/lib
+git init -q $L; commit() { git -C $L add -A; git -C $L -c user.name=x -c user.email=x@example.invalid commit -q --allow-empty -m "$1"; }
+for n in 1 2 3; do commit $n; cp steps/$n.txt app/main.v; o='not built'; (cd app; "$V" $F -o prog . > log 2>&1) && o=$(app/prog 2>&1)
+  case "$(git -C $L rev-parse HEAD)" in "${o:-empty}"*) echo "$n: the hash of this commit";; *) echo "$n: another value"; echo "$n: $o" >&2; grep -m4 -aE 'error|panic|unknown' app/log >&2;; esac; done

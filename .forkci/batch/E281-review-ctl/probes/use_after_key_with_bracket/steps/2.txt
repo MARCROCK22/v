@@ -1,0 +1,5 @@
+import lib
+
+fn main() {
+	println(lib.first(3).all_after_last('/').all_before(','))
+}
