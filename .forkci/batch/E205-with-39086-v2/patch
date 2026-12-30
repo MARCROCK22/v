@@ -1,0 +1,180 @@
+diff --git a/vlib/v/tests/generics/generics_array_of_threads_test.v b/vlib/v/tests/generics/generics_array_of_threads_test.v
+index e76bbe2b8f..9fd0a4646f 100644
+--- a/vlib/v/tests/generics/generics_array_of_threads_test.v
++++ b/vlib/v/tests/generics/generics_array_of_threads_test.v
+@@ -22,6 +22,41 @@ fn test_generic_array_of_threads() {
+ 	assert results2 == [-1.0, -2.0, -3.0, -4.0]
+ }
+ 
++// https://github.com/vlang/v/issues/39175
++struct ContainerThreads[T] {
++	list    thread []T
++	by_name thread map[string]T
++}
++
++fn pair_of[T](x T) []T {
++	return [x, x]
++}
++
++fn named[T](x T) map[string]T {
++	return {
++		'k': x
++	}
++}
++
++fn test_threads_of_containers_in_fields_of_a_generic_struct() {
++	a := ContainerThreads[int]{
++		list:    spawn pair_of(1)
++		by_name: spawn named(2)
++	}
++	assert a.list.wait() == [1, 1]
++	assert a.by_name.wait() == {
++		'k': 2
++	}
++	b := ContainerThreads[string]{
++		list:    spawn pair_of('s')
++		by_name: spawn named('t')
++	}
++	assert b.list.wait() == ['s', 's']
++	assert b.by_name.wait() == {
++		'k': 't'
++	}
++}
++
+ // Regression test, sibling of https://github.com/vlang/v/issues/30842
+ //
+ // A generic fn with a `thread T` parameter, called without explicit type
+@@ -77,3 +112,58 @@ fn test_explicit_thread_still_works() {
+ 	t := spawn work_string()
+ 	assert wait_it[string](t) == 'w'
+ }
++
++// `thread []T` was a type that is never resolved, so `t.wait()` had no type if
++// `t` was the thread of a function value.
++struct Wrapped[T] {
++	item T
++}
++
++fn wait_for_local_closure[T](x T) string {
++	f := fn [T](x T) []T {
++		return [x, x]
++	}
++	t := spawn f(x)
++	r := t.wait()
++	u := spawn f(x)
++	return '${r} ${r.len} ${u.wait()}'
++}
++
++fn wait_for_parameter[T](f fn (T) []T, x T) string {
++	t := spawn f(x)
++	return '${t.wait()}'
++}
++
++fn wait_and_index[T](x T) string {
++	f := fn [T](x T) []Wrapped[T] {
++		w := Wrapped[T]{
++			item: x
++		}
++		return [w]
++	}
++	t := spawn f(x)
++	return '${t.wait()[0].item}'
++}
++
++fn wait_for_a_literal[T](x T) string {
++	f := fn [T](x T) []T {
++		return [x, x]
++	}
++	threads := [spawn f(x), spawn f(x)]
++	return '${threads.wait()}'
++}
++
++fn test_thread_of_a_function_value_that_returns_an_array() {
++	assert wait_for_a_literal(1) == '[[1, 1], [1, 1]]'
++	assert wait_for_a_literal('s') == "[['s', 's'], ['s', 's']]"
++	assert wait_for_local_closure(1) == '[1, 1] 2 [1, 1]'
++	assert wait_for_local_closure('s') == "['s', 's'] 2 ['s', 's']"
++	assert wait_for_parameter(fn (x int) []int {
++		return [x]
++	}, 3) == '[3]'
++	assert wait_for_parameter(fn (x string) []string {
++		return [x]
++	}, 't') == "['t']"
++	assert wait_and_index(4) == '4'
++	assert wait_and_index('u') == 'u'
++}
+diff --git a/vlib/v/transform/generic_channel_argument_test.v b/vlib/v/transform/generic_channel_argument_test.v
+index c702867b76..3f03199c29 100644
+--- a/vlib/v/transform/generic_channel_argument_test.v
++++ b/vlib/v/transform/generic_channel_argument_test.v
+@@ -20,3 +20,20 @@ fn test_channel_generic_arguments_use_the_element_type() {
+ 
+ 	assert !t.explicit_generic_arg_is_known_type('chan MissingType', 'main')
+ }
++
++fn test_thread_types_are_resolved_by_the_type_of_their_value() {
++	mut a := flat.FlatAst.new()
++	mut tc := types.TypeChecker.new(&a)
++	mut t := new_transformer(mut a, &tc, map[string]bool{})
++
++	for name in ['thread', 'thread int', 'thread []int', 'thread [2]int', 'thread [][]string',
++		'thread map[string]int', 'thread ?[]int', 'thread ![]int', 'thread (int, []int)',
++		'thread fn () []int', 'thread !', 'thread ?', 'thread !void', 'thread void', '[]thread []int'] {
++		assert !t.generic_arg_is_unresolved(flat.source_type_id(name)), name
++	}
++
++	for name in ['thread T', 'thread []T', 'thread [2]T', 'thread map[string]T', 'thread ?[]T',
++		'thread !T', 'thread (int, T)', 'thread fn () T', '[]thread []T'] {
++		assert t.generic_arg_is_unresolved(flat.source_type_id(name)), name
++	}
++}
+diff --git a/vlib/v/transform/monomorphize.v b/vlib/v/transform/monomorphize.v
+index f745a6e6d8..eff7f9a289 100644
+--- a/vlib/v/transform/monomorphize.v
++++ b/vlib/v/transform/monomorphize.v
+@@ -16325,6 +16325,12 @@ fn (t &Transformer) generic_arg_is_unresolved_uncached(arg_id u32) bool {
+ 		|| shape.has(.array_type) || shape.has(.channel_type) {
+ 		return t.generic_arg_is_unresolved(syntax.raw_base())
+ 	}
++	if shape.has(.thread_type) {
++		// The function of a thread can have no value: `thread !`.
++		result := syntax.raw_base()
++		value := if has_shape(result, .optional) { raw_base(result) } else { result }
++		return value !in [u32(0), flat.source_type_void] && t.generic_arg_is_unresolved(value)
++	}
+ 	if shape.has(.leading_bracket) && syntax.bracket_closed() {
+ 		return t.generic_arg_is_unresolved(syntax.raw_base())
+ 	}
+diff --git a/vlib/v/transform/transform.v b/vlib/v/transform/transform.v
+index f2536fff8d..df9d277f73 100644
+--- a/vlib/v/transform/transform.v
++++ b/vlib/v/transform/transform.v
+@@ -30945,6 +30945,9 @@ fn (t &Transformer) resolve_nonident_expr_type(id NodeId) u32 {
+ 			}
+ 			return 0
+ 		}
++		.spawn_expr {
++			return t.spawn_expr_decl_type(node) or { 0 }
++		}
+ 		.cast_expr {
+ 			if node.value_text().len > 0 { return node.source_value_id() }
+ 			return node.typ
+diff --git a/vlib/v/types/checker_tail_stmt.v b/vlib/v/types/checker_tail_stmt.v
+index 6dd8416c15..de2d61e4a6 100644
+--- a/vlib/v/types/checker_tail_stmt.v
++++ b/vlib/v/types/checker_tail_stmt.v
+@@ -19365,10 +19365,12 @@ fn (tc &TypeChecker) parse_type_uncached(source_id u32) Type {
+ 		// A thread handle. The element type (the spawned fn's return type) is kept
+ 		// in the struct name (`thread T`) so `array_of_threads.wait()` can recover
+ 		// `[]T`. Canonicalize concrete payload names just like spawn return types do,
+-		// while preserving unresolved generic placeholders for later substitution.
++		// while preserving unresolved generic placeholders for later substitution: as a
++		// type, `[]T` no longer has the name `T`.
+ 		payload_id := syntax.raw_base()
+ 		payload_type := tc.parse_type(payload_id)
+-		payload_name := if payload_type is Unknown {
++		payload_name := if payload_type is Unknown
++			|| generic_semantic_type_has_placeholder(payload_type) {
+ 			payload_id
+ 		} else {
+ 			payload_type.source_type_id()

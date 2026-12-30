@@ -1,0 +1,8 @@
+Dog Dog{
+    n: 4
+}
+true
+Dog Dog{
+    n: 4
+}
+true

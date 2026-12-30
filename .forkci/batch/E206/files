@@ -1,0 +1,2 @@
+vlib/v/tests/concurrency/chan_generic_test.v
+vlib/v/transform/monomorphize.v

@@ -1,0 +1,4 @@
+bool,int
+f64,int 2
+bool,int
+string,int 2

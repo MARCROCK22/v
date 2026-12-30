@@ -1,0 +1,42 @@
+diff --git a/vlib/v/tests/concurrency/chan_generic_test.v b/vlib/v/tests/concurrency/chan_generic_test.v
+index 4b43d33c2347c3b8589c94c3aea17326af2476fb..2c33c73e18558b277fea1bde3286649b5e353bd8 100644
+--- a/vlib/v/tests/concurrency/chan_generic_test.v
++++ b/vlib/v/tests/concurrency/chan_generic_test.v
+@@ -14,3 +14,24 @@ fn test_main() {
+ 	out := check[int](5)
+ 	assert out == 5
+ }
++
++// https://github.com/vlang/v/issues/39176
++fn through_channels[T](x T) string {
++	lists := chan []T{cap: 2}
++	lists <- [x, x]
++	maps := chan map[string]T{cap: 1}
++	maps <- {
++		'k': x
++	}
++	arrays := chan [2]T{cap: 1}
++	arrays <- [x, x]!
++	list := <-lists
++	by_name := <-maps
++	pair := <-arrays
++	return '${lists.cap} ${list} ${by_name} ${pair}'
++}
++
++fn test_channels_of_containers_in_a_generic_function() {
++	assert through_channels(1) == "2 [1, 1] {'k': 1} [1, 1]"
++	assert through_channels('s') == "2 ['s', 's'] {'k': 's'} ['s', 's']"
++}
+diff --git a/vlib/v/transform/monomorphize.v b/vlib/v/transform/monomorphize.v
+index f745a6e6d8882cf746b99bd4c5fb5e1524fedc34..76f37e3ae53cdf2a59333f54b96e4c7470026c36 100644
+--- a/vlib/v/transform/monomorphize.v
++++ b/vlib/v/transform/monomorphize.v
+@@ -12475,6 +12475,8 @@ fn (mut t Transformer) specialized_struct_literal_type(node Node, args []u32) u3
+ 	} else {
+ 		concrete
+ 	}
++	// The brackets of `chan []int{cap: 1}` hold no type arguments.
++	if has_shape(payload, .channel_type) { return 0 }
+ 	syntax := source_type_syntax(payload)
+ 	if syntax.generic_app_valid() {
+ 		base := t.qualify_decl_module_generic_base_id(syntax.generic_app_base(), t.cur_module)

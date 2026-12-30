@@ -1,0 +1,27 @@
+type Sum = f64 | string
+
+struct Holder {
+	s Sum
+}
+
+fn id[U](u U) U {
+	return u
+}
+
+fn show[U](u U) string {
+	return '${U.name} ${u}'
+}
+
+fn run[T](x T) {
+	h := Holder{'abc'}
+	if h.s is string {
+		v := h.s
+		r := show(v)
+		println(r)
+	}
+}
+
+fn main() {
+	run(1)
+	run('s')
+}

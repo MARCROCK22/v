@@ -1,0 +1,4 @@
+map[string]int {'k': 1}
+true
+map[string]string {'k': 's'}
+true

@@ -1,0 +1,65 @@
+diff --git a/vlib/v/tests/generics/generics_array_of_threads_test.v b/vlib/v/tests/generics/generics_array_of_threads_test.v
+index e76bbe2b8f1eea99ef46a2d29b897ff9b81f5f17..48d6943c9f0321035af127f60fd6796af9c5f4d8 100644
+--- a/vlib/v/tests/generics/generics_array_of_threads_test.v
++++ b/vlib/v/tests/generics/generics_array_of_threads_test.v
+@@ -22,6 +22,41 @@ fn test_generic_array_of_threads() {
+ 	assert results2 == [-1.0, -2.0, -3.0, -4.0]
+ }
+ 
++// https://github.com/vlang/v/issues/39175
++struct ContainerThreads[T] {
++	list    thread []T
++	by_name thread map[string]T
++}
++
++fn pair_of[T](x T) []T {
++	return [x, x]
++}
++
++fn named[T](x T) map[string]T {
++	return {
++		'k': x
++	}
++}
++
++fn test_threads_of_containers_in_fields_of_a_generic_struct() {
++	a := ContainerThreads[int]{
++		list:    spawn pair_of(1)
++		by_name: spawn named(2)
++	}
++	assert a.list.wait() == [1, 1]
++	assert a.by_name.wait() == {
++		'k': 2
++	}
++	b := ContainerThreads[string]{
++		list:    spawn pair_of('s')
++		by_name: spawn named('t')
++	}
++	assert b.list.wait() == ['s', 's']
++	assert b.by_name.wait() == {
++		'k': 't'
++	}
++}
++
+ // Regression test, sibling of https://github.com/vlang/v/issues/30842
+ //
+ // A generic fn with a `thread T` parameter, called without explicit type
+diff --git a/vlib/v/types/checker_tail_stmt.v b/vlib/v/types/checker_tail_stmt.v
+index 6dd8416c15be7ae6814c208821d0bb46750b5f99..de2d61e4a6db04706b158d457d2956647561e636 100644
+--- a/vlib/v/types/checker_tail_stmt.v
++++ b/vlib/v/types/checker_tail_stmt.v
+@@ -19365,10 +19365,12 @@ fn (tc &TypeChecker) parse_type_uncached(source_id u32) Type {
+ 		// A thread handle. The element type (the spawned fn's return type) is kept
+ 		// in the struct name (`thread T`) so `array_of_threads.wait()` can recover
+ 		// `[]T`. Canonicalize concrete payload names just like spawn return types do,
+-		// while preserving unresolved generic placeholders for later substitution.
++		// while preserving unresolved generic placeholders for later substitution: as a
++		// type, `[]T` no longer has the name `T`.
+ 		payload_id := syntax.raw_base()
+ 		payload_type := tc.parse_type(payload_id)
+-		payload_name := if payload_type is Unknown {
++		payload_name := if payload_type is Unknown
++			|| generic_semantic_type_has_placeholder(payload_type) {
+ 			payload_id
+ 		} else {
+ 			payload_type.source_type_id()
