@@ -1,0 +1,228 @@
+diff --git a/vlib/v/compiler_tests/review_checker_regressions_test.v b/vlib/v/compiler_tests/review_checker_regressions_test.v
+index 3ae2ff1522b728192a6170f80f4e4ef0b573e8ec..7f8e15c75c4c34d5faa604eb15ef9b04d3815186 100644
+--- a/vlib/v/compiler_tests/review_checker_regressions_test.v
++++ b/vlib/v/compiler_tests/review_checker_regressions_test.v
+@@ -807,6 +807,29 @@ fn main() {
+ 	f := x.name
+ 	println(f())
+ }
++', 'ambiguous method `name`'},
++		ReviewFixture{'ambiguous_method_of_embedded_alias', 'struct A {}
++
++fn (a A) name() string {
++	return "a"
++}
++
++type AliasOfA = A
++
++struct B {}
++
++fn (b B) name() string {
++	return "b"
++}
++
++struct Both {
++	AliasOfA
++	B
++}
++
++fn main() {
++	println(Both{}.name())
++}
+ ', 'ambiguous method `name`'},
+ 		ReviewFixture{'direct_option_alias_cast', 'type MaybeInt = ?int
+ 
+diff --git a/vlib/v/tests/generics/generics_method_on_embed_struct_test.v b/vlib/v/tests/generics/generics_method_on_embed_struct_test.v
+index d0ce30805469c732120d7b51aaab4a7a967ea3b7..4654dfcd0a04b488229f7bc6a26bce54bf5b4918 100644
+--- a/vlib/v/tests/generics/generics_method_on_embed_struct_test.v
++++ b/vlib/v/tests/generics/generics_method_on_embed_struct_test.v
+@@ -202,3 +202,76 @@ fn test_multi_level_generic_embed_smartcast() {
+ 	m := MultiLevelEmbed[EmbeddedChoice]{ field: EmbeddedChoiceValue{ value: 42 } }
+ 	assert embedded_choice_value(m) == 42
+ }
++
++// The embedded type can be an alias of a struct: the methods of that struct are promoted
++// as if it was embedded by its own name. V3 said `unknown method or field`.
++
++struct Shelf[T] {
++mut:
++	items []T
++}
++
++fn (mut s Shelf[T]) add(item T) {
++	s.items << item
++}
++
++fn (s Shelf[T]) last() T {
++	return s.items[s.items.len - 1]
++}
++
++type ShelfAlias[T] = Shelf[T]
++
++struct EmbedsShelfAlias {
++	ShelfAlias[string]
++	id int
++}
++
++struct EmbedsShelfAliasOf[T] {
++	ShelfAlias[T]
++	id int
++}
++
++fn test_a_method_through_an_embedded_generic_alias() {
++	mut names := EmbedsShelfAlias{}
++	names.add('ana')
++	names.add('bob')
++	assert names.last() == 'bob'
++	mut numbers := EmbedsShelfAliasOf[int]{}
++	numbers.add(4)
++	assert numbers.last() == 4
++}
++
++struct Label {
++mut:
++	text string
++}
++
++fn (mut l Label) set(text string) {
++	l.text = text
++}
++
++fn (l Label) show() string {
++	return 'label ${l.text}'
++}
++
++type LabelAlias = Label
++
++struct EmbedsLabelAlias {
++	LabelAlias
++	id int
++}
++
++interface Shows {
++	show() string
++}
++
++fn show_it(s Shows) string {
++	return s.show()
++}
++
++fn test_a_method_through_an_embedded_alias_of_a_plain_struct() {
++	mut l := EmbedsLabelAlias{}
++	l.set('ana')
++	assert l.show() == 'label ana'
++	assert show_it(l) == 'label ana'
++}
+diff --git a/vlib/v/types/checker_tail_stmt.v b/vlib/v/types/checker_tail_stmt.v
+index 6dd8416c15be7ae6814c208821d0bb46750b5f99..07be5f0bd2447812b4384f59c5f5b8c147875008 100644
+--- a/vlib/v/types/checker_tail_stmt.v
++++ b/vlib/v/types/checker_tail_stmt.v
+@@ -8421,14 +8421,21 @@ fn (tc &TypeChecker) collect_embedded_method_candidates(struct_name_id u32, meth
+ 		return
+ 	}
+ 	seen[struct_name_id] = true
+-	for receiver in tc.struct_embed_receiver_names(struct_name_id) {
+-		if '${flat.source_type_name(receiver)}.${method}' in tc.fn_ret_types {
+-			if receiver !in candidates {
+-				candidates << receiver
++	for embedded in tc.struct_embed_receiver_names(struct_name_id) {
++		mut receivers := [embedded]
++		if tc.type_aliases.contains(generic_base_type_id(embedded)) {
++			add_alias_target_ids(tc.parse_type(embedded), mut receivers)
++		}
++		for i, receiver in receivers {
++			if '${flat.source_type_name(receiver)}.${method}' in tc.fn_ret_types
++				|| (i > 0 && tc.resolve_generic_struct_method(receiver, method) != none) {
++				if receiver !in candidates {
++					candidates << receiver
++				}
++				break
+ 			}
+-			continue
++			tc.collect_embedded_method_candidates(receiver, method, mut candidates, mut seen)
+ 		}
+-		tc.collect_embedded_method_candidates(receiver, method, mut candidates, mut seen)
+ 	}
+ }
+ 
+@@ -16825,11 +16832,7 @@ fn (tc &TypeChecker) embedded_receiver_ids(struct_name_id u32) []u32 {
+ 	}
+ 	mut ids := []u32{}
+ 	for field in tc.struct_fields_for_type(struct_name_id) {
+-		embedded_type := embedded_field_type(field) or { continue }
+-		receiver_id := method_type_name(unwrap_pointer(embedded_type))
+-		if receiver_id != 0 {
+-			ids << receiver_id
+-		}
++		ids << embedded_field_receiver_ids(field)
+ 	}
+ 	if !isnil(memo) {
+ 		memo.embedded_receivers[struct_name_id] = ids
+@@ -16837,6 +16840,31 @@ fn (tc &TypeChecker) embedded_receiver_ids(struct_name_id u32) []u32 {
+ 	return ids
+ }
+ 
++// embedded_field_receiver_ids lists the method receivers of one embedded field: its type,
++// and after an alias also the structs that it names. With `type Boxed[T] = Holder[T]` an
++// embedded `Boxed[string]` promotes its own methods first, then those of `Holder[string]`.
++fn embedded_field_receiver_ids(field StructField) []u32 {
++	field_type := embedded_field_type(field) or { return []u32{} }
++	embedded_type := unwrap_pointer(field_type)
++	receiver_id := method_type_name(embedded_type)
++	if receiver_id == 0 {
++		return []u32{}
++	}
++	mut ids := [receiver_id]
++	add_alias_target_ids(embedded_type, mut ids)
++	return ids
++}
++
++fn add_alias_target_ids(t &Type, mut ids []u32) {
++	if t is Alias {
++		target := t.base_type
++		if target is Alias || target is Struct {
++			ids << target.source_type_id()
++			add_alias_target_ids(target, mut ids)
++		}
++	}
++}
++
+ // method_value_receiver_name is the struct that declares the method a method value
+ // of `struct_name` names: that struct, or the embedded one for a promoted method.
+ fn (tc &TypeChecker) method_value_receiver_name(struct_name_id u32, method string) u32 {
+@@ -16951,15 +16979,12 @@ fn (tc &TypeChecker) embedded_method_value_owner_inner(struct_name_id u32, metho
+ 	}
+ 	seen[struct_name_id] = true
+ 	for field in tc.struct_fields_for_type(struct_name_id) {
+-		embedded_type := embedded_field_type(field) or { continue }
+-		receiver := method_type_name(unwrap_pointer(embedded_type))
+-		if receiver == 0 {
+-			continue
+-		}
+-		if tc.resolve_generic_struct_method(receiver, method) != none || '${flat.source_type_name(receiver)}.${method}' in tc.fn_ret_types {
+-			return receiver
++		for receiver in embedded_field_receiver_ids(field) {
++			if tc.resolve_generic_struct_method(receiver, method) != none || '${flat.source_type_name(receiver)}.${method}' in tc.fn_ret_types {
++				return receiver
++			}
++			return tc.embedded_method_value_owner_inner(receiver, method, mut seen) or { continue }
+ 		}
+-		return tc.embedded_method_value_owner_inner(receiver, method, mut seen) or { continue }
+ 	}
+ 	return none
+ }
+@@ -17002,10 +17027,10 @@ fn (tc &TypeChecker) receiver_embeds_inner(actual_name_id u32, expected_name_id
+ 	}
+ 	seen[actual_name_id] = true
+ 	for field in tc.struct_fields_for_type(actual_name_id) {
+-		embedded_type := embedded_field_type(field) or { continue }
+-		embedded_name_id := method_type_name(unwrap_pointer(embedded_type))
+-		if embedded_name_id == expected_name_id || tc.receiver_embeds_inner(embedded_name_id, expected_name_id, mut seen) {
+-			return true
++		for embedded_name_id in embedded_field_receiver_ids(field) {
++			if embedded_name_id == expected_name_id || tc.receiver_embeds_inner(embedded_name_id, expected_name_id, mut seen) {
++				return true
++			}
+ 		}
+ 	}
+ 	return false

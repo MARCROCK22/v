@@ -1,0 +1,10 @@
+int string 2
+own 2
+int f64 1
+over string 2
+base 3
+int bool 1
+int string 1
+alias 4
+string int 2
+function int 3

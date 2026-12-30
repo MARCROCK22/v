@@ -1,0 +1,7 @@
+list 2 string 1
+table 1 f64 2
+either int 1
+blue bool 2
+int string 2
+5 string 2
+5

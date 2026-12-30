@@ -1,0 +1,7 @@
+vlib/v/compiler_tests/review_checker_regressions_test.v
+vlib/v/tests/generics/generics_method_on_embed_struct_test.v
+vlib/v/transform/embedded_receiver_scope_test.v
+vlib/v/transform/fn.v
+vlib/v/transform/monomorphize.v
+vlib/v/types/checker_tail.v
+vlib/v/types/checker_tail_stmt.v

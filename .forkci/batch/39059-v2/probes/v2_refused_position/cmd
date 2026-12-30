@@ -1,0 +1,1 @@
+"$V" $F run . > out.txt 2>&1; grep -m1 -oE "[0-9]+:[0-9]+: error: .*" out.txt || head -3 out.txt; true

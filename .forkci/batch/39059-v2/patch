@@ -1,0 +1,254 @@
+diff --git a/vlib/v/tests/generics/generic_method_variadic_decompose_test.v b/vlib/v/tests/generics/generic_method_variadic_decompose_test.v
+index e5be0e8e1b7bba8f6c0363d0ee8d0d8913cee1c7..1946b3269aafc2f8c2c81a2c698934ca0b8fd0b2 100644
+--- a/vlib/v/tests/generics/generic_method_variadic_decompose_test.v
++++ b/vlib/v/tests/generics/generic_method_variadic_decompose_test.v
+@@ -28,3 +28,27 @@ fn test_generic_method_with_array_as_one_variadic_element() {
+ 	ints := [2, 1]
+ 	assert Receiver{}.show(ints) == '...[]int [[2, 1]]'
+ }
++
++struct Holder[T] {
++	item T
++}
++
++fn (h Holder[T]) join[U](sep string, args ...U) string {
++	return args.map('${it}').join(sep) + '${typeof(args).name} ${h.item}'
++}
++
++fn first[T](values ...T) string {
++	return Receiver{}.show(values[0], values[0])
++}
++
++fn test_generic_method_infers_its_type_from_one_variadic_element() {
++	r := Receiver{}
++	assert r.show(2, 1) == '...int [2, 1]'
++	assert r.show('a') == "...string ['a']"
++	assert r.show_ref(1.5, 2.5) == '...f64 [1.5, 2.5]'
++	assert r.show_after(7, 'a', 'b') == "7 ...string ['a', 'b']"
++	assert Holder{
++		item: 'x'
++	}.join('-', 1, 2) == '1-2...int x'
++	assert first('b') == "...string ['b', 'b']"
++}
+diff --git a/vlib/v/types/checker_generic_constraints.v b/vlib/v/types/checker_generic_constraints.v
+index aab1e6f7cf9dfd314181403d7ad540c56797f8be..9263f81d064ed1fdc40c14bc3466b5aa0a811abd 100644
+--- a/vlib/v/types/checker_generic_constraints.v
++++ b/vlib/v/types/checker_generic_constraints.v
+@@ -569,7 +569,12 @@ fn (tc &TypeChecker) generic_param_binding_site(call_id flat.NodeId, call flat.N
+ 			break
+ 		}
+ 		arg_id := tc.call_arg_value(tc.a.child(&call, arg_index))
+-		if flat.source_type_syntax(param.typ).constraint_receiver_base() == name {
++		param_type_id := if trimmed_source_type_shape(param.typ).has(.variadic) {
++			generic_variadic_elem_param_text(param.typ)
++		} else {
++			param.typ
++		}
++		if flat.source_type_syntax(param_type_id).constraint_receiver_base() == name {
+ 			return arg_id, tc.call_argument_diagnostic_pos(arg_id)
+ 		}
+ 		arg_index++
+diff --git a/vlib/v/types/checker_generic_variadic_inference_test.v b/vlib/v/types/checker_generic_variadic_inference_test.v
+index 3c8b003eff8eb9eed81f000b444e87c87f3a6982..3f9e911bba1240cca5f424b01b2544deca0372d3 100644
+--- a/vlib/v/types/checker_generic_variadic_inference_test.v
++++ b/vlib/v/types/checker_generic_variadic_inference_test.v
+@@ -40,3 +40,106 @@ fn main() {
+ 	assert tc.errors.len == 1, tc.errors.str()
+ 	assert tc.errors[0].msg == 'could not infer generic type `U` in call to `accept`'
+ }
++
++fn test_variadic_method_parameters_supply_generic_inference_sources() {
++	tc := generic_variadic_inference_checker('module main
++struct Plain {}
++fn (p Plain) accept[T](items ...T) {}
++fn (p Plain) prefixed[T](name string, items ...T) {}
++fn (p Plain) nested[T](items ...[]T) {}
++struct Holder[T] { item T }
++fn (h Holder[T]) count[U](items ...U) {}
++fn main() {
++	p := Plain{}
++	p.accept(1, 2)
++	values := [1, 2]
++	p.accept(...values)
++	p.accept(values)
++	p.prefixed("values", "a", "b")
++	p.nested([1], [2])
++	h := Holder[string]{}
++	h.count("a", "b")
++}
++')
++	assert tc.errors.len == 0, tc.errors.str()
++}
++
++fn test_variadic_method_parameters_do_not_bind_missing_or_unmentioned_generic_types() {
++	tc := generic_variadic_inference_checker('module main
++struct Plain {}
++fn (p Plain) accept[T, U](items ...T) {}
++fn (p Plain) list[T](items ...T) {}
++fn main() {
++	p := Plain{}
++	p.accept(1)
++	p.list()
++}
++')
++	assert tc.errors.len == 2, tc.errors.str()
++	assert tc.errors[0].msg == 'could not infer generic type `U` in call to `accept`'
++	assert tc.errors[1].msg == 'could not infer generic type `T` in call to `list`'
++}
++
++fn test_type_arguments_of_variadic_elements_satisfy_their_constraints() {
++	tc := generic_variadic_inference_checker('module main
++type Number = int | f64
++type Lists = []int | []string
++struct Plain {}
++fn (p Plain) many[T Number](items ...T) {}
++fn (p Plain) lists[T Lists](items ...T) {}
++fn many[T Number](items ...T) {}
++fn lists[T Lists](items ...T) {}
++fn main() {
++	p := Plain{}
++	p.many(1, 2)
++	p.many(...[1.5])
++	p.lists([1, 2], [3])
++	many(1, 2)
++	lists([1, 2], [3])
++}
++')
++	assert tc.errors.len == 0, tc.errors.str()
++}
++
++fn test_type_arguments_of_variadic_elements_break_their_constraints() {
++	tc := generic_variadic_inference_checker('module main
++type Number = int | f64
++struct Plain {}
++fn (p Plain) many[T Number](items ...T) {}
++fn many[T Number](items ...T) {}
++fn main() {
++	p := Plain{}
++	p.many("a", "b")
++	many("a", "b")
++	many([1, 2])
++}
++')
++	assert tc.errors.map(it.msg) == [
++		'cannot use `string` as `T`: it is not in its constraint `Number`',
++		'cannot use `string` as `T`: it is not in its constraint `Number`',
++		'cannot use `[]int` as `T`: it is not in its constraint `Number`',
++	]
++}
++
++fn test_compile_error_in_an_instance_of_variadic_elements() {
++	tc := generic_variadic_inference_checker('module main
++struct Plain {}
++fn (p Plain) ints[T](items ...T) {
++	\$if T !is int {
++		\$compile_error("only integers")
++	}
++}
++fn listed[T](first T, items ...T) {
++	\$if items !is []T {
++		\$compile_error("not a list")
++	}
++}
++fn main() {
++	p := Plain{}
++	p.ints(1, 2)
++	listed(1, 2, 3)
++	p.ints("a")
++}
++')
++	assert tc.errors.map(it.msg) == ['only integers']
++}
+diff --git a/vlib/v/types/checker_tail.v b/vlib/v/types/checker_tail.v
+index fafbec7a3b4e733df8ceae9f0895e8ab8700207e..35b7d3ea99ed5dc2d1166e372fd7f8f077bf885e 100644
+--- a/vlib/v/types/checker_tail.v
++++ b/vlib/v/types/checker_tail.v
+@@ -6562,16 +6562,28 @@ fn (mut tc TypeChecker) record_uninferred_generic_method_type(id flat.NodeId, no
+ 		if arg_node.kind == .lambda_expr && param_idx < info.params.len {
+ 			actual = tc.contextual_generic_lambda_type(arg_id, info.params[param_idx], generic_params, inferred_types) or { actual }
+ 		}
++		// An argument that is not spread is one element of the variadic parameter.
++		is_element := info.is_variadic && param_idx == param_texts.len - 1
++			&& tc.spread_arg_child(arg_id) == none
++		param_text := if is_element {
++			generic_variadic_elem_param_text(param_texts[param_idx])
++		} else {
++			param_texts[param_idx]
++		}
+ 		if raw_arg.kind == .field_init {
+-			param_syntax := flat.source_type_syntax(param_texts[param_idx])
++			param_syntax := flat.source_type_syntax(param_text)
+ 			if param_syntax.application_valid() {
+-				if field_text_source_id := tc.field_init_struct_field_type(param_syntax.application_base(), param_texts[param_idx], raw_arg.value) {
++				if field_text_source_id := tc.field_init_struct_field_type(param_syntax.application_base(), param_text, raw_arg.value) {
+ 					tc.infer_generic_bindings(field_text_source_id, actual, generic_params, .both, mut inferred, mut inferred_types)
+ 				}
+ 				continue
+ 			}
+ 		}
+-		tc.infer_generic_bindings(param_texts[param_idx], actual, generic_params, .both, mut inferred, mut inferred_types)
++		if is_element {
++			tc.infer_variadic_element_bindings(param_texts[param_idx], actual, generic_params, mut inferred, mut inferred_types)
++		} else {
++			tc.infer_generic_bindings(param_text, actual, generic_params, .both, mut inferred, mut inferred_types)
++		}
+ 	}
+ 	// A type parameter that only the constraint of another one names, `T` of
+ 	// `[C Container[T], T Named]`, from the type bound to that one, as in a call
+@@ -6788,6 +6800,8 @@ fn (mut tc TypeChecker) resolve_generic_compile_error_instantiation(call flat.No
+ 			symbol_types[flat.source_type_name(param)] = concrete_args[i]
+ 		}
+ 	}
++	mut variadic_name := ''
++	mut variadic_elem_id := u32(0)
+ 	mut arg_index := 1 + info.arg_offset
+ 	mut source_param_index := 0
+ 	for i in 0 .. fn_node.children_count {
+@@ -6806,7 +6820,16 @@ fn (mut tc TypeChecker) resolve_generic_compile_error_instantiation(call flat.No
+ 		if arg_index >= call.children_count {
+ 			break
+ 		}
+-		actual := tc.resolve_type(tc.call_arg_value(tc.a.child(&call, arg_index)))
++		arg_id := tc.call_arg_value(tc.a.child(&call, arg_index))
++		actual := tc.resolve_type(arg_id)
++		if trimmed_source_type_shape(param.typ).has(.variadic) && tc.spread_arg_child(arg_id) == none {
++			// The argument is one element, `string` for `list ...T`; `list` is a `[]string`.
++			mut inferred_types := map[u32]Type{}
++			tc.infer_variadic_element_bindings(param.typ, actual, generic_params, mut inferred, mut inferred_types)
++			variadic_name = param.value
++			variadic_elem_id = generic_variadic_elem_param_text(param.typ)
++			break
++		}
+ 		tc.infer_generic_type_text_from_type(param.typ, actual, generic_params, mut inferred)
+ 		if param.value.len > 0 {
+ 			symbol_types[param.value] = tc.generic_diagnostic_symbol_type(actual.source_type_id())
+@@ -6825,6 +6848,10 @@ fn (mut tc TypeChecker) resolve_generic_compile_error_instantiation(call flat.No
+ 			symbol_types[flat.source_type_name(param)] = tc.generic_diagnostic_symbol_type(arg_source_id)
+ 		}
+ 	}
++	if variadic_name.len > 0 {
++		args := generic_params.map(symbol_types[flat.source_type_name(it)])
++		symbol_types[variadic_name] = flat.source_type_composition_one(.array, subst_generic_text(variadic_elem_id, args, generic_params))
++	}
+ 	return GenericCompileErrorInstantiation{
+ 		decl_id:        decl_id
+ 		decl_file:      tc.generic_decl_file
+@@ -18774,6 +18801,18 @@ fn (mut tc TypeChecker) infer_generic_type_text_from_type(param_id u32, actual T
+ 	tc.infer_generic_bindings(param_id, actual, generic_params, .text_only, mut inferred, mut unused)
+ }
+ 
++// infer_variadic_element_bindings binds the type parameters of the variadic parameter
++// `param_id`, `...T`, from an argument that is not spread, so it is one element. A list that
++// gives nothing as an element, `[]Source[int]` for `...Source[T]`, is compared with the whole
++// parameter: V takes a list of interfaces there, and has its own message for other lists.
++fn (mut tc TypeChecker) infer_variadic_element_bindings(param_id u32, actual Type, generic_params []u32, mut inferred map[u32]u32, mut inferred_types map[u32]Type) {
++	bound := inferred.len
++	tc.infer_generic_bindings(generic_variadic_elem_param_text(param_id), actual, generic_params, .both, mut inferred, mut inferred_types)
++	if inferred.len == bound {
++		tc.infer_generic_bindings(param_id, actual, generic_params, .both, mut inferred, mut inferred_types)
++	}
++}
++
+ // infer_generic_type_value_from_type retains the resolved caller-side Type for
+ // each generic placeholder. The text inference remains useful for reconstructing
+ // named applications, but semantic substitution must not parse a caller-local or

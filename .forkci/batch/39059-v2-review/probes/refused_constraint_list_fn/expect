@@ -1,0 +1,1 @@
+error: cannot use `[]int` as `T`: it is not in its constraint `Number`

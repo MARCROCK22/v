@@ -1,0 +1,728 @@
+diff --git a/vlib/v/compiler_tests/review_checker_regressions_test.v b/vlib/v/compiler_tests/review_checker_regressions_test.v
+index 3ae2ff1522..7f8e15c75c 100644
+--- a/vlib/v/compiler_tests/review_checker_regressions_test.v
++++ b/vlib/v/compiler_tests/review_checker_regressions_test.v
+@@ -807,6 +807,29 @@ fn main() {
+ 	f := x.name
+ 	println(f())
+ }
++', 'ambiguous method `name`'},
++		ReviewFixture{'ambiguous_method_of_embedded_alias', 'struct A {}
++
++fn (a A) name() string {
++	return "a"
++}
++
++type AliasOfA = A
++
++struct B {}
++
++fn (b B) name() string {
++	return "b"
++}
++
++struct Both {
++	AliasOfA
++	B
++}
++
++fn main() {
++	println(Both{}.name())
++}
+ ', 'ambiguous method `name`'},
+ 		ReviewFixture{'direct_option_alias_cast', 'type MaybeInt = ?int
+ 
+diff --git a/vlib/v/tests/generics/generics_method_on_embed_struct_test.v b/vlib/v/tests/generics/generics_method_on_embed_struct_test.v
+index d0ce308054..c81d1a84cb 100644
+--- a/vlib/v/tests/generics/generics_method_on_embed_struct_test.v
++++ b/vlib/v/tests/generics/generics_method_on_embed_struct_test.v
+@@ -104,6 +104,178 @@ fn test_a_method_with_its_own_type_parameter_through_an_embed() {
+ 	assert n.own().len == 3
+ }
+ 
++// The same with a type parameter that the receiver does not have, and generic structs
++// that embed the generic receiver: its `T` is not always the one of the outer struct.
++
++fn (h Holder[T]) names[U](_ U) string {
++	return '${T.name} ${U.name}'
++}
++
++fn (h &Holder[T]) show[U](u U) string {
++	return '${h.item} ${u}'
++}
++
++fn (mut h Holder[T]) put[U](item T, u U) string {
++	h = Holder[T]{
++		item: item
++	}
++	return h.show(u)
++}
++
++struct Outer[T] {
++	Holder[T]
++}
++
++struct Top[T] {
++	Outer[T]
++}
++
++struct Swapped[A, B] {
++	Holder[[]B]
++	extra A
++}
++
++struct Twice[A, B] {
++	Swapped[B, A]
++}
++
++struct Fixed[T] {
++	Holder[int]
++	extra T
++}
++
++type IntHolderAlias = Holder[int]
++
++struct ByAlias[T] {
++	IntHolderAlias
++	extra T
++}
++
++struct PlainByAlias {
++	IntHolderAlias
++}
++
++struct Own[T] {
++	Holder[T]
++}
++
++fn (o Own[T]) names[U](_ U) string {
++	return 'own ${T.name} ${U.name}'
++}
++
++fn (o Outer[T]) from_method[U](u U) string {
++	return o.names(u) + ', ' + o.names[bool](true)
++}
++
++fn from_function[T, U](o Outer[T], u U) string {
++	return o.names(u) + ', ' + o.names[U](u)
++}
++
++fn from_function_of_any[T](o T) string {
++	return o.names(1) + ', ' + o.names[bool](true)
++}
++
++fn test_a_generic_method_through_a_generic_struct_that_embeds_its_receiver() {
++	assert Outer[string]{}.names(1) == 'string int'
++	assert Outer[string]{}.names[int](1) == 'string int'
++	assert Top[string]{}.names(1) == 'string int'
++	assert Top[string]{}.names[int](1) == 'string int'
++	assert Fixed[string]{}.names(true) == 'int bool'
++	assert Fixed[string]{}.names[bool](true) == 'int bool'
++	assert Own[string]{}.names(1) == 'own string int'
++	assert Own[string]{}.names[int](1) == 'own string int'
++}
++
++fn test_the_type_arguments_of_the_outer_struct_are_in_another_order() {
++	assert Swapped[int, string]{}.names(true) == '[]string bool'
++	assert Swapped[int, string]{}.names[bool](true) == '[]string bool'
++	assert Twice[int, string]{}.names(true) == '[]int bool'
++	assert Twice[int, string]{}.names[bool](true) == '[]int bool'
++}
++
++fn test_the_receiver_is_embedded_by_an_alias() {
++	assert ByAlias[string]{}.names(true) == 'int bool'
++	assert ByAlias[string]{}.names[bool](true) == 'int bool'
++	assert PlainByAlias{}.names(true) == 'int bool'
++	assert PlainByAlias{}.names[bool](true) == 'int bool'
++}
++
++fn test_a_generic_method_with_a_reference_receiver_through_a_generic_struct() {
++	mut o := Outer[string]{}
++	assert o.put('a', 1) == 'a 1'
++	assert o.put[int]('b', 2) == 'b 2'
++	assert o.show(true) == 'b true'
++	assert o.show[bool](true) == 'b true'
++	assert o.item == 'b'
++}
++
++fn test_a_generic_method_of_an_embedded_receiver_in_generic_code() {
++	assert Outer[string]{}.from_method(1) == 'string int, string bool'
++	assert from_function(Outer[string]{}, 1) == 'string int, string int'
++	assert from_function_of_any(Outer[string]{}) == 'string int, string bool'
++	assert from_function_of_any(Twice[int, string]{}) == '[]int int, []int bool'
++}
++
++type OuterOrPlain = Outer[string] | PlainByAlias
++
++fn names_of_a_sum_type(value OuterOrPlain) []string {
++	if value is Outer[string] {
++		return [value.names(1), value.names[int](1)]
++	}
++	match value {
++		PlainByAlias { return [value.names(true), value.names[bool](true)] }
++		else { return []string{} }
++	}
++}
++
++fn test_the_outer_struct_is_a_variant_of_a_sum_type() {
++	assert names_of_a_sum_type(Outer[string]{}) == ['string int', 'string int']
++	assert names_of_a_sum_type(PlainByAlias{}) == ['int bool', 'int bool']
++}
++
++type HeldId = int
++type HeldIdOuter = Outer[HeldId]
++
++fn test_the_type_argument_of_the_outer_struct_is_an_alias() {
++	assert Outer[HeldId]{}.names(1) == 'HeldId int'
++	assert Outer[HeldId]{}.names[bool](true) == 'HeldId bool'
++	assert HeldIdOuter{}.names(1) == 'HeldId int'
++	assert HeldIdOuter{}.names[bool](true) == 'HeldId bool'
++	assert Top[HeldId]{}.names(1) == 'HeldId int'
++}
++
++fn names_of_elements[T](o Outer[T]) []string {
++	return [1, 2].map(o.names(it))
++}
++
++fn count_of_elements[T](o Outer[T], names string) int {
++	return [1, 2].filter(o.names(it) == names).len
++}
++
++fn test_a_generic_method_of_an_embedded_receiver_in_a_callback_in_generic_code() {
++	assert names_of_elements(Outer[string]{}) == ['string int', 'string int']
++	assert names_of_elements(Outer[HeldId]{}) == ['HeldId int', 'HeldId int']
++	assert count_of_elements(Outer[string]{}, 'string int') == 2
++}
++
++type HeldIdHolder = Holder[HeldId]
++
++struct ByAliasOfHeldId[T] {
++	HeldIdHolder
++	extra T
++}
++
++struct PlainByAliasOfHeldId {
++	HeldIdHolder
++}
++
++fn test_the_embedded_alias_has_an_alias_as_type_argument() {
++	assert ByAliasOfHeldId[string]{}.names(true) == 'HeldId bool'
++	assert ByAliasOfHeldId[string]{}.names[bool](true) == 'HeldId bool'
++	assert PlainByAliasOfHeldId{}.names(true) == 'HeldId bool'
++	assert PlainByAliasOfHeldId{}.names[bool](true) == 'HeldId bool'
++}
++
+ struct Base {
+ 	i int
+ }
+@@ -202,3 +374,76 @@ fn test_multi_level_generic_embed_smartcast() {
+ 	m := MultiLevelEmbed[EmbeddedChoice]{ field: EmbeddedChoiceValue{ value: 42 } }
+ 	assert embedded_choice_value(m) == 42
+ }
++
++// The embedded type can be an alias of a struct: the methods of that struct are promoted
++// as if it was embedded by its own name. V3 said `unknown method or field`.
++
++struct Shelf[T] {
++mut:
++	items []T
++}
++
++fn (mut s Shelf[T]) add(item T) {
++	s.items << item
++}
++
++fn (s Shelf[T]) last() T {
++	return s.items[s.items.len - 1]
++}
++
++type ShelfAlias[T] = Shelf[T]
++
++struct EmbedsShelfAlias {
++	ShelfAlias[string]
++	id int
++}
++
++struct EmbedsShelfAliasOf[T] {
++	ShelfAlias[T]
++	id int
++}
++
++fn test_a_method_through_an_embedded_generic_alias() {
++	mut names := EmbedsShelfAlias{}
++	names.add('ana')
++	names.add('bob')
++	assert names.last() == 'bob'
++	mut numbers := EmbedsShelfAliasOf[int]{}
++	numbers.add(4)
++	assert numbers.last() == 4
++}
++
++struct Label {
++mut:
++	text string
++}
++
++fn (mut l Label) set(text string) {
++	l.text = text
++}
++
++fn (l Label) show() string {
++	return 'label ${l.text}'
++}
++
++type LabelAlias = Label
++
++struct EmbedsLabelAlias {
++	LabelAlias
++	id int
++}
++
++interface Shows {
++	show() string
++}
++
++fn show_it(s Shows) string {
++	return s.show()
++}
++
++fn test_a_method_through_an_embedded_alias_of_a_plain_struct() {
++	mut l := EmbedsLabelAlias{}
++	l.set('ana')
++	assert l.show() == 'label ana'
++	assert show_it(l) == 'label ana'
++}
+diff --git a/vlib/v/transform/embedded_receiver_scope_test.v b/vlib/v/transform/embedded_receiver_scope_test.v
+index e41c7fdcaf..42dcd2739e 100644
+--- a/vlib/v/transform/embedded_receiver_scope_test.v
++++ b/vlib/v/transform/embedded_receiver_scope_test.v
+@@ -29,6 +29,8 @@ pub struct CallbackLayer { Callback }
+ pub struct Holder[T] { pub: value T }
+ pub fn (h Holder[T]) read() T { return h.value }
+ pub struct Generic[T] { Holder[T] }
++pub struct Swapped[A, B] { Holder[[]B] }
++pub struct Outer[A, B] { Swapped[B, A] }
+ ')!
+ 	os.write_file(os.join_path(root, 'appkit', 'selected.v'), 'module appkit
+ import model { Selected }
+@@ -103,6 +105,21 @@ fn test_embedded_receiver_lookup_uses_the_declaring_file() {
+ 	assert flat.source_type_name(t.embedded_receiver_field_type(flat.source_type_id('appkit.Selection'), selected)) == 'model.Selected'
+ 	generic := t.lookup_struct_info(flat.source_type_id('appkit.Generic[int]')) or { panic('missing generic owner') }
+ 	assert flat.source_type_name(t.embedded_receiver_field_type(flat.source_type_id('appkit.Generic[int]'), generic.fields[0])) == 'appkit.Holder[int]'
++	for owner, expected in {
++		'appkit.Generic[int]':         'appkit.Holder[int]'
++		'appkit.Swapped[int, string]': 'appkit.Holder[[]string]'
++		'appkit.Outer[int, string]':   'appkit.Holder[[]int]'
++	} {
++		owner_id := flat.source_type_id(owner)
++		mut seen := map[u32]bool{}
++		embedded := t.embedded_generic_receiver(owner_id, flat.source_type_id('Holder'), mut seen) or { u32(0) }
++		assert flat.source_type_name(embedded) == expected
++		assert t.embedded_receiver_path(owner_id, embedded) or { []FieldInfo{} }.len == if owner.starts_with('appkit.Outer') {
++			2
++		} else {
++			1
++		}
++	}
+ }
+ 
+ fn test_embedded_receiver_lookup_terminates_on_cyclic_metadata() {
+diff --git a/vlib/v/transform/fn.v b/vlib/v/transform/fn.v
+index 7c728e6ccc..cc5cbe5519 100644
+--- a/vlib/v/transform/fn.v
++++ b/vlib/v/transform/fn.v
+@@ -13428,6 +13428,16 @@ fn (mut t Transformer) try_lower_smartcast_target_receiver_method_call(_call_id
+ 			if t.receiver_method_name_is_open_generic(resolved) { return none }
+ 		}
+ 	}
++	// A call with explicit type arguments is a new node here, without the name that the checker
++	// bound. Its receiver has to be the embedded struct if that one has the generic method.
++	receiver := source_type_syntax(source_type_id(method_name.all_before_last('.')))
++	if receiver.generic_app_valid() && t.receiver_method_name_is_open_generic(method_name) {
++		if sc := t.find_smartcast_for_expr(base_id) {
++			target := t.normalize_type_alias_chain(t.trim_pointer_type(t.smartcast_target_type(sc)))
++			receiver_base := receiver.generic_app_base()
++			if !t.generic_receiver_is_instance_of(target, receiver_base) { return none }
++		}
++	}
+ 	if array_method_stays_in_cgen(fn_node.value) {
+ 		array_method := t.array_builtin_method_name(fn_node.value) or { '' }
+ 		if method_name == array_method { return none }
+@@ -15242,6 +15252,10 @@ fn (mut t Transformer) receiver_method_has_generic_template(receiver_type_id u32
+ 		if t.generic_receiver_decl_matches_type(receiver_type_id, decl, t.cur_module) {
+ 			return true
+ 		}
++		mut seen := map[u32]bool{}
++		if t.generic_decl_matches_embedded_receiver(receiver_type_id, decl, t.cur_module, mut seen) {
++			return true
++		}
+ 	}
+ 	return false
+ }
+@@ -16511,43 +16525,25 @@ fn (t &Transformer) embedded_receiver_path_inner(base_type_id u32, receiver_type
+ 			}
+ 		}
+ 	}
+-	if lookup_type !in t.structs && is_dotted_type(lookup_type) {
+-		short_type := unqualified_type(lookup_type)
+-		if info := t.structs[short_type] {
+-			if t.struct_info_matches_qualifier(info, lookup_type) {
+-				lookup_type = short_type
+-			}
+-		}
+-	}
+-	fields := t.embedded_fields[lookup_type] or {
+-		// The index holds declarations; a generic instance (`Wrap[int]`) has the
+-		// fields of its declaration with its type arguments.
+-		if !has_shape(lookup_type, .bracketed) { return none }
+-		info := t.lookup_struct_info(lookup_type) or { return none }
+-		info.fields.filter(t.is_embedded_field(it))
+-	}
+-	clean_receiver_comparison_type_id := t.normalize_type_alias(receiver_type_id)
++	owner_type, fields := t.embedded_fields_of_type(lookup_type) or { return none }
++	clean_receiver_comparison_type_id := t.normalize_type_alias_chain(receiver_type_id)
+ 
+ 	for field in fields {
+ 		// The semantic type of an embedded alias can be its underlying function
+ 		// type. Keep the source alias spelling for promoted receiver matching.
+-		field_type := t.embedded_receiver_field_type(lookup_type, field)
++		field_type := t.embedded_receiver_field_type(owner_type, field)
+ 		resolved_field := FieldInfo{
+ 			...field
+ 			typ:     t.normalize_type_alias(field_type)
+ 			raw_typ: field_type
+ 		}
+-		raw_field_id := t.trim_all_pointer_type(field_type)
+-		clean_field_id := t.normalize_type_alias(raw_field_id)
+-		short_field := unqualified_type(clean_field_id)
+-		short_raw_field := unqualified_type(raw_field_id)
++		clean_field_id := t.normalize_type_alias_chain(t.trim_all_pointer_type(field_type))
+ 		// The source spelling is relative to the module of the embedding struct
+ 		// (`Base` in `shapes`); the semantic type is qualified (`shapes.Base`).
+-		semantic_field_comparison_type_id := t.normalize_type_alias(t.trim_all_pointer_type(field.typ))
++		semantic_field_comparison_type_id := t.normalize_type_alias_chain(t.trim_all_pointer_type(field.typ))
+ 
+-		if source_type_id(field.name) in [t.trim_all_pointer_type(field.raw_typ), raw_field_id,
+-			short_raw_field, clean_field_id, short_field]
+-			&& (clean_field_id == clean_receiver_comparison_type_id || semantic_field_comparison_type_id == clean_receiver_comparison_type_id) {
++		if clean_field_id == clean_receiver_comparison_type_id
++			|| semantic_field_comparison_type_id == clean_receiver_comparison_type_id {
+ 			return [resolved_field]
+ 		}
+ 		if sub_path := t.embedded_receiver_path_inner(clean_field_id, receiver_type_id, mut seen) {
+@@ -16560,6 +16556,53 @@ fn (t &Transformer) embedded_receiver_path_inner(base_type_id u32, receiver_type
+ 	return none
+ }
+ 
++// embedded_fields_of_type returns the embedded fields of a struct type, and the spelling of the
++// type under which the transformer knows it.
++fn (t &Transformer) embedded_fields_of_type(type_id u32) ?(u32, []FieldInfo) {
++	mut lookup_type := type_id
++	if lookup_type !in t.structs && is_dotted_type(lookup_type) {
++		short_type := unqualified_type(lookup_type)
++		if info := t.structs[short_type] {
++			if t.struct_info_matches_qualifier(info, lookup_type) {
++				lookup_type = short_type
++			}
++		}
++	}
++	fields := t.embedded_fields[lookup_type] or {
++		// The index holds declarations; a generic instance (`Wrap[int]`) has the
++		// fields of its declaration with its type arguments.
++		if !has_shape(lookup_type, .bracketed) { return none }
++		info := t.lookup_struct_info(lookup_type) or { return none }
++		info.fields.filter(t.is_embedded_field(it))
++	}
++	return lookup_type, fields
++}
++
++// embedded_generic_receiver returns the instance of the generic struct `base` that a receiver
++// embeds, at any depth: `Holder[[]int]` for a `Wrap[int]` of `struct Wrap[T] { Holder[[]T] }`.
++fn (t &Transformer) embedded_generic_receiver(receiver_type_id u32, base u32, mut seen map[u32]bool) ?u32 {
++	receiver_type := t.trim_all_pointer_type(receiver_type_id)
++	if receiver_type == 0 || seen[receiver_type] { return none }
++	seen[receiver_type] = true
++	if target := t.alias_target_type_preserving_main_lock(receiver_type) {
++		if t.generic_receiver_is_instance_of(target, base) { return target }
++		return t.embedded_generic_receiver(target, base, mut seen)
++	}
++	owner_type, fields := t.embedded_fields_of_type(receiver_type) or { return none }
++	for field in fields {
++		field_type := t.trim_all_pointer_type(t.embedded_receiver_field_type(owner_type, field))
++		if t.generic_receiver_is_instance_of(field_type, base) { return field_type }
++		if embedded := t.embedded_generic_receiver(field_type, base, mut seen) { return embedded }
++	}
++	return none
++}
++
++fn (t &Transformer) generic_receiver_is_instance_of(type_id u32, base u32) bool {
++	syntax := source_type_syntax(type_id)
++	return syntax.generic_app_valid()
++		&& unqualified_type(syntax.generic_app_base()) == unqualified_type(base)
++}
++
+ // receiver_method_return_type supports receiver method return type handling for Transformer.
+ fn (t &Transformer) receiver_method_return_type(method_name string, fallback_id u32) u32 {
+ 	if !isnil(t.tc) {
+diff --git a/vlib/v/transform/monomorphize.v b/vlib/v/transform/monomorphize.v
+index f745a6e6d8..528d9eff7e 100644
+--- a/vlib/v/transform/monomorphize.v
++++ b/vlib/v/transform/monomorphize.v
+@@ -7128,8 +7128,8 @@ fn (mut t Transformer) infer_generic_call_args_from_params(decl GenericFnDecl, c
+ 			t.infer_generic_type_args(inference_param_type, arg_type, mut inferred)
+ 			t.infer_generic_sum_variant_args(child.typ, arg_type, mut inferred)
+ 			if is_recv_param {
+-				t.infer_generic_receiver_suffix_args(child.typ, arg_type, mut inferred)
+ 				t.infer_generic_embedded_receiver_args(child.typ, arg_type, mut inferred)
++				t.infer_generic_receiver_suffix_args(child.typ, arg_type, mut inferred)
+ 			}
+ 		}
+ 		t.infer_generic_sum_literal_args(child.typ, arg_id, mut inferred)
+@@ -9007,6 +9007,8 @@ fn (t &Transformer) generic_decl_matches_embedded_receiver(base_type_id u32, dec
+ 	if has_shape(lookup_type, .mutable_type) {
+ 		lookup_type = t.trimmed_type_id(raw_base(lookup_type))
+ 	}
++	// An instance (`Outer[int]`) embeds what its declaration does.
++	lookup_type = generic_receiver_match_base(lookup_type)
+ 	if lookup_type in seen { return false }
+ 	seen[lookup_type] = true
+ 	if lookup_type !in t.embedded_fields && is_dotted_type(lookup_type) {
+@@ -9427,8 +9429,8 @@ fn (mut t Transformer) infer_generic_call_args_seeded(decl GenericFnDecl, _id No
+ 			merge_generic_inferred_ids(mut inferred, inferred_ids)
+ 			t.infer_generic_sum_variant_args(child.typ, arg_type, mut inferred)
+ 			if is_recv_param {
+-				t.infer_generic_receiver_suffix_args(child.typ, arg_type, mut inferred)
+ 				t.infer_generic_embedded_receiver_args(child.typ, arg_type, mut inferred)
++				t.infer_generic_receiver_suffix_args(child.typ, arg_type, mut inferred)
+ 			}
+ 		}
+ 		t.infer_generic_sum_literal_args(child.typ, arg_id, mut inferred)
+@@ -10786,8 +10788,8 @@ fn (mut t Transformer) generic_receiver_needs_decl_type_fallback(param_type_id u
+ 	probe_arg_type := generic_arg_type_for_param(param_type_id, arg_type_id)
+ 	if probe_arg_type != 0 {
+ 		t.infer_generic_type_args(param_type_id, probe_arg_type, mut inferred)
+-		t.infer_generic_receiver_suffix_args(param_type_id, probe_arg_type, mut inferred)
+ 		t.infer_generic_embedded_receiver_args(param_type_id, probe_arg_type, mut inferred)
++		t.infer_generic_receiver_suffix_args(param_type_id, probe_arg_type, mut inferred)
+ 	}
+ 	if inferred.len == 0 { return true }
+ 	for name, arg_source_id in inferred {
+@@ -11126,28 +11128,18 @@ fn (t &Transformer) infer_generic_receiver_recorded_args(param_args []u32, args_
+ 	}
+ }
+ 
++// infer_generic_embedded_receiver_args binds the type parameters of the receiver of a method that
++// a struct promotes. Its own type arguments do not tell them: `struct Outer[A, B] { Holder[B] }`.
+ fn (t &Transformer) infer_generic_embedded_receiver_args(param_type_id u32, arg_type_id u32, mut inferred map[string]u32) {
+ 	param := pointer_base(t.trimmed_type_id(param_type_id))
+ 	syntax := source_type_syntax(param)
+ 	if !syntax.generic_app_valid() || syntax.generic_app_base() == 0 { return }
+ 	base := syntax.generic_app_base()
+-	mut receiver_type := pointer_base(t.trimmed_type_id(arg_type_id))
+-	receiver_syntax := source_type_syntax(receiver_type)
+-	if receiver_syntax.generic_app_valid() { receiver_type = receiver_syntax.generic_app_base() }
+-	// The declaration maps share the interned source spelling IDs.
+-	info := t.structs[receiver_type] or {
+-		t.structs[unqualified_type(receiver_type)] or { return }
+-	}
+-	for field in info.fields {
+-		field_type := pointer_base(t.trimmed_type_id(field.typ))
+-		field_syntax := source_type_syntax(field_type)
+-		if !field_syntax.generic_app_valid() { continue }
+-		field_base := field_syntax.generic_app_base()
+-		if field_base == base || unqualified_type(field_base) == unqualified_type(base) {
+-			t.infer_generic_type_args(param, field_type, mut inferred)
+-			return
+-		}
+-	}
++	receiver_type := t.trim_all_pointer_type(t.trimmed_type_id(arg_type_id))
++	if t.generic_receiver_is_instance_of(receiver_type, base) { return }
++	mut seen := map[u32]bool{}
++	embedded := t.embedded_generic_receiver(receiver_type, base, mut seen) or { return }
++	t.infer_generic_type_args(param, embedded, mut inferred)
+ }
+ 
+ fn (t &Transformer) generic_call_receiver_id(node Node) ?NodeId {
+@@ -13245,6 +13237,9 @@ fn (mut t Transformer) retarget_cloned_generic_call(node Node, mut children []No
+ 			arg_type := generic_arg_type_for_param(inference_param_type, raw_arg_type)
+ 			if arg_type != 0 {
+ 				t.infer_generic_type_args(inference_param_type, arg_type, mut inferred)
++				if is_receiver && param_idx == 0 {
++					t.infer_generic_embedded_receiver_args(child.typ, arg_type, mut inferred)
++				}
+ 			}
+ 			param_idx++
+ 		}
+@@ -13542,6 +13537,9 @@ fn (mut t Transformer) retarget_cloned_implicit_generic_call(clone_id NodeId, so
+ 			arg_type = generic_arg_type_for_param(inference_param_type, arg_type)
+ 			if arg_type != 0 {
+ 				t.infer_generic_type_args(inference_param_type, arg_type, mut inferred)
++				if is_recv_param {
++					t.infer_generic_embedded_receiver_args(child.typ, arg_type, mut inferred)
++				}
+ 			}
+ 			param_idx++
+ 		}
+diff --git a/vlib/v/types/checker_tail.v b/vlib/v/types/checker_tail.v
+index fafbec7a3b..848f2ef9a8 100644
+--- a/vlib/v/types/checker_tail.v
++++ b/vlib/v/types/checker_tail.v
+@@ -10914,6 +10914,12 @@ fn (mut tc TypeChecker) resolve_generic_call_info(id flat.NodeId, fn_node flat.N
+ 				// from it.
+ 				checked_args_source_ids := tc.explicit_receiver_type_args(embedded_info, base_type, type_args_source_ids, id).clone()
+ 
++				// The declaration has the open receiver, `Holder[T]`; the promoted method
++				// already has the one of the embedded instance.
++				if embedded_info.params.len > 0
++					&& flat.source_type_syntax(unalias_and_unwrap_pointer_type(embedded_info.params[0]).source_type_id()).application_valid() {
++					return tc.specialize_explicit_generic_receiver_call(embedded_info, checked_args_source_ids)
++				}
+ 				return tc.explicit_generic_call_info(embedded_info.name, true, checked_args_source_ids) or { return embedded_info }
+ 			}
+ 			alias_target := tc.alias_target_type_text(type_name) or { break }
+@@ -18324,6 +18330,9 @@ fn (mut tc TypeChecker) specialize_plain_generic_call_info(node flat.Node, info
+ 	mut inferred := map[u32]u32{}
+ 	mut inferred_types := map[u32]Type{}
+ 	mut first_param_idx := 0
++	// A method promoted from an embedded alias has the alias as its receiver: `IntHolder`.
++	receiver_is_alias := info.has_receiver && info.params.len > 0
++		&& unwrap_pointer(info.params[0]) is Alias
+ 	if info.has_receiver && param_texts.len > 0 {
+ 		if fn_node := tc.nonempty_child_of_kind(&node, 0, .selector) {
+ 			resolved_receiver := tc.resolve_generic_call_arg_type(tc.a.child(fn_node, 0))
+@@ -18454,7 +18463,10 @@ fn (mut tc TypeChecker) specialize_plain_generic_call_info(node flat.Node, info
+ 		if receiver_syntax.application_valid() {
+ 			receiver_params := receiver_syntax.application_args()
+ 			mut receiver_inferred := map[u32]u32{}
+-			actual_receiver := unwrap_pointer(info.params[0]).source_type_id()
++			mut actual_receiver := unwrap_pointer(info.params[0]).source_type_id()
++			if receiver_is_alias {
++				actual_receiver = tc.generic_struct_method_alias_target(actual_receiver)
++			}
+ 			tc.infer_generic_type_text_from_text(receiver_pattern, actual_receiver, receiver_params, mut receiver_inferred)
+ 			if receiver_inferred.len == 0 {
+ 				tc.infer_generic_type_text_from_type(param_texts[0], info.params[0], receiver_params, mut receiver_inferred)
+@@ -18475,7 +18487,9 @@ fn (mut tc TypeChecker) specialize_plain_generic_call_info(node flat.Node, info
+ 	}
+ 	mut sub_params := []Type{}
+ 	for i, param_type_id in param_texts {
+-		if flat.source_type_syntax(param_type_id).application_valid()
++		if i == 0 && receiver_is_alias {
++			sub_params << info.params[0]
++		} else if flat.source_type_syntax(param_type_id).application_valid()
+ 			&& !(is_fn_type_id(param_type_id) && i < info.params.len) {
+ 			// Named applications such as `Box[T]` lose their arguments in the
+ 			// open parsed type, so retain the textual reconstruction for them.
+diff --git a/vlib/v/types/checker_tail_stmt.v b/vlib/v/types/checker_tail_stmt.v
+index 6dd8416c15..07be5f0bd2 100644
+--- a/vlib/v/types/checker_tail_stmt.v
++++ b/vlib/v/types/checker_tail_stmt.v
+@@ -8421,14 +8421,21 @@ fn (tc &TypeChecker) collect_embedded_method_candidates(struct_name_id u32, meth
+ 		return
+ 	}
+ 	seen[struct_name_id] = true
+-	for receiver in tc.struct_embed_receiver_names(struct_name_id) {
+-		if '${flat.source_type_name(receiver)}.${method}' in tc.fn_ret_types {
+-			if receiver !in candidates {
+-				candidates << receiver
++	for embedded in tc.struct_embed_receiver_names(struct_name_id) {
++		mut receivers := [embedded]
++		if tc.type_aliases.contains(generic_base_type_id(embedded)) {
++			add_alias_target_ids(tc.parse_type(embedded), mut receivers)
++		}
++		for i, receiver in receivers {
++			if '${flat.source_type_name(receiver)}.${method}' in tc.fn_ret_types
++				|| (i > 0 && tc.resolve_generic_struct_method(receiver, method) != none) {
++				if receiver !in candidates {
++					candidates << receiver
++				}
++				break
+ 			}
+-			continue
++			tc.collect_embedded_method_candidates(receiver, method, mut candidates, mut seen)
+ 		}
+-		tc.collect_embedded_method_candidates(receiver, method, mut candidates, mut seen)
+ 	}
+ }
+ 
+@@ -16825,11 +16832,7 @@ fn (tc &TypeChecker) embedded_receiver_ids(struct_name_id u32) []u32 {
+ 	}
+ 	mut ids := []u32{}
+ 	for field in tc.struct_fields_for_type(struct_name_id) {
+-		embedded_type := embedded_field_type(field) or { continue }
+-		receiver_id := method_type_name(unwrap_pointer(embedded_type))
+-		if receiver_id != 0 {
+-			ids << receiver_id
+-		}
++		ids << embedded_field_receiver_ids(field)
+ 	}
+ 	if !isnil(memo) {
+ 		memo.embedded_receivers[struct_name_id] = ids
+@@ -16837,6 +16840,31 @@ fn (tc &TypeChecker) embedded_receiver_ids(struct_name_id u32) []u32 {
+ 	return ids
+ }
+ 
++// embedded_field_receiver_ids lists the method receivers of one embedded field: its type,
++// and after an alias also the structs that it names. With `type Boxed[T] = Holder[T]` an
++// embedded `Boxed[string]` promotes its own methods first, then those of `Holder[string]`.
++fn embedded_field_receiver_ids(field StructField) []u32 {
++	field_type := embedded_field_type(field) or { return []u32{} }
++	embedded_type := unwrap_pointer(field_type)
++	receiver_id := method_type_name(embedded_type)
++	if receiver_id == 0 {
++		return []u32{}
++	}
++	mut ids := [receiver_id]
++	add_alias_target_ids(embedded_type, mut ids)
++	return ids
++}
++
++fn add_alias_target_ids(t &Type, mut ids []u32) {
++	if t is Alias {
++		target := t.base_type
++		if target is Alias || target is Struct {
++			ids << target.source_type_id()
++			add_alias_target_ids(target, mut ids)
++		}
++	}
++}
++
+ // method_value_receiver_name is the struct that declares the method a method value
+ // of `struct_name` names: that struct, or the embedded one for a promoted method.
+ fn (tc &TypeChecker) method_value_receiver_name(struct_name_id u32, method string) u32 {
+@@ -16951,15 +16979,12 @@ fn (tc &TypeChecker) embedded_method_value_owner_inner(struct_name_id u32, metho
+ 	}
+ 	seen[struct_name_id] = true
+ 	for field in tc.struct_fields_for_type(struct_name_id) {
+-		embedded_type := embedded_field_type(field) or { continue }
+-		receiver := method_type_name(unwrap_pointer(embedded_type))
+-		if receiver == 0 {
+-			continue
+-		}
+-		if tc.resolve_generic_struct_method(receiver, method) != none || '${flat.source_type_name(receiver)}.${method}' in tc.fn_ret_types {
+-			return receiver
++		for receiver in embedded_field_receiver_ids(field) {
++			if tc.resolve_generic_struct_method(receiver, method) != none || '${flat.source_type_name(receiver)}.${method}' in tc.fn_ret_types {
++				return receiver
++			}
++			return tc.embedded_method_value_owner_inner(receiver, method, mut seen) or { continue }
+ 		}
+-		return tc.embedded_method_value_owner_inner(receiver, method, mut seen) or { continue }
+ 	}
+ 	return none
+ }
+@@ -17002,10 +17027,10 @@ fn (tc &TypeChecker) receiver_embeds_inner(actual_name_id u32, expected_name_id
+ 	}
+ 	seen[actual_name_id] = true
+ 	for field in tc.struct_fields_for_type(actual_name_id) {
+-		embedded_type := embedded_field_type(field) or { continue }
+-		embedded_name_id := method_type_name(unwrap_pointer(embedded_type))
+-		if embedded_name_id == expected_name_id || tc.receiver_embeds_inner(embedded_name_id, expected_name_id, mut seen) {
+-			return true
++		for embedded_name_id in embedded_field_receiver_ids(field) {
++			if embedded_name_id == expected_name_id || tc.receiver_embeds_inner(embedded_name_id, expected_name_id, mut seen) {
++				return true
++			}
+ 		}
+ 	}
+ 	return false
