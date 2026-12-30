@@ -1,0 +1,247 @@
+diff --git a/vlib/v/tests/comptime/comptime_for_generic_method_value_test.v b/vlib/v/tests/comptime/comptime_for_generic_method_value_test.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..068ba4cc6cf971623c766fe325dd78c140ae23d9
+--- /dev/null
++++ b/vlib/v/tests/comptime/comptime_for_generic_method_value_test.v
+@@ -0,0 +1,96 @@
++// A generic method named on a value with its type arguments and without a call,
++// `h.pair[int]`, in the body of each kind of `$for`.
++struct Holder[T] {
++	value T
++}
++
++fn (h Holder[T]) pair[U](u U) string {
++	return '${h.value}|${u}'
++}
++
++fn (h Holder[T]) kinds[U]() string {
++	return '${T.name},${U.name}'
++}
++
++@[first; second]
++struct Point {
++	x int
++	y string
++}
++
++fn (p Point) shift(by int, name string) string {
++	return '${p.x + by}${name}'
++}
++
++enum Color {
++	red
++	green
++}
++
++type Value = int | string
++
++fn apply(name string, f fn (int) string) string {
++	return '${name}:${f(4)}'
++}
++
++fn test_fields() {
++	h := Holder[string]{'h'}
++	mut got := []string{}
++	$for field in Point.fields {
++		f := h.pair[int]
++		got << field.name + f(1)
++		kinds := h.kinds[string]
++		got << kinds()
++		got << apply(field.name, h.pair[int])
++	}
++	assert got == ['xh|1', 'string,string', 'x:h|4', 'yh|1', 'string,string', 'y:h|4']
++}
++
++fn test_methods_and_params() {
++	h := Holder[string]{'h'}
++	mut got := []string{}
++	$for method in Point.methods {
++		f := h.pair[int]
++		got << method.name + f(1)
++		$for param in method.params {
++			g := h.pair[bool]
++			got << param.name + g(true)
++		}
++	}
++	assert got == ['shifth|1', 'byh|true', 'nameh|true']
++}
++
++fn test_values_variants_attributes_and_strings() {
++	h := Holder[string]{'h'}
++	mut got := []string{}
++	$for value in Color.values {
++		f := h.pair[int]
++		got << value.name + f(1)
++	}
++	$for variant in Value.variants {
++		f := h.pair[int]
++		got << typeof(variant.typ).name + f(2)
++	}
++	$for attr in Point.attributes {
++		f := h.pair[int]
++		got << attr.name + f(3)
++	}
++	$for word in 'a b'.split(' ') {
++		f := h.pair[int]
++		got << word + f(4)
++	}
++	assert got == ['redh|1', 'greenh|1', 'inth|2', 'stringh|2', 'firsth|3', 'secondh|3', 'ah|4',
++		'bh|4']
++}
++
++fn test_nested() {
++	h := Holder[string]{'h'}
++	mut got := []string{}
++	$for field in Point.fields {
++		$for value in Color.values {
++			f := h.pair[int]
++			got << field.name + value.name + f(1)
++		}
++	}
++	assert got == ['xredh|1', 'xgreenh|1', 'yredh|1', 'ygreenh|1']
++}
+diff --git a/vlib/v/transform/comptime.v b/vlib/v/transform/comptime.v
+index a42fbe0cc8a15daab37275c1f28b98ae2de4febe..aba14bf29ac75327a4a598129c77bea9443bd10a 100644
+--- a/vlib/v/transform/comptime.v
++++ b/vlib/v/transform/comptime.v
+@@ -582,6 +582,40 @@ fn (mut t Transformer) mark_comptime_for_iterations(stmts []NodeId) []NodeId {
+ 	return stmts
+ }
+ 
++// keep_comptime_method_value gives the copy `clone_id` of the index `id` of a `$for` body
++// what the check recorded for `id` when it names a generic method on a value and is not
++// called, `h.names[int]`: the method, the type of that value and the type of `h`. It
++// returns the copy.
++fn (mut t Transformer) keep_comptime_method_value(id NodeId, clone_id NodeId) NodeId {
++	if isnil(t.tc) || t.a.nodes[id].kind != .index || !t.valid_node_id(clone_id)
++		|| t.a.nodes[clone_id].kind != .index {
++		return clone_id
++	}
++	method := t.tc.resolved_call_name(id) or { return clone_id }
++	if method !in t.tc.fn_generic_params { return clone_id }
++	if t.a.nodes[clone_id].typ == 0 {
++		typ := t.tc.expr_type(id) or { return clone_id }
++		if typ !is types.FnType { return clone_id }
++		t.annotate(clone_id, t.semantic_type_name(typ))
++	}
++	t.set_generated_resolved_call(clone_id, method)
++	mut source := t.node_value(id)
++	mut clone := t.node_value(clone_id)
++	for source.children_count > 0 && clone.children_count > 0 {
++		source_base := t.first_child(source)
++		clone_base := t.first_child(clone)
++		source = t.node_value(source_base)
++		clone = t.node_value(clone_base)
++		if source.kind == .ident && clone.kind == .ident && clone.typ == 0 {
++			if typ := t.tc.expr_type(source_base) {
++				t.annotate(clone_base, t.semantic_type_name(typ))
++			}
++		}
++		if source.kind != .selector || clone.kind != .selector { break }
++	}
++	return clone_id
++}
++
+ // expand_comptime_for unrolls the supported compile-time reflection loops into concrete
+ // statements.
+ fn (mut t Transformer) expand_comptime_for(id NodeId, node Node) []NodeId {
+@@ -1678,7 +1712,7 @@ fn (mut t Transformer) clone_attribute_subst_scoped(id NodeId, var_name string,
+ 			}
+ 		}
+ 	}
+-	return t.clone_attribute_subst_children(node, var_name, attr, inner_vars, schemas)
++	return t.keep_comptime_method_value(id, t.clone_attribute_subst_children(node, var_name, attr, inner_vars, schemas))
+ }
+ 
+ fn (t &Transformer) subst_attribute_cond(cond string, var_name string, attr AttributeMeta, schemas []AttributeSchemaInfo) string {
+@@ -2272,7 +2306,7 @@ fn (mut t Transformer) clone_param_subst_scoped(id NodeId, var_name string, para
+ 		}
+ 		return t.clone_param_subst_children_with_value(node, var_name, param, inner_vars, cond)
+ 	}
+-	return t.clone_param_subst_children(node, var_name, param, inner_vars)
++	return t.keep_comptime_method_value(id, t.clone_param_subst_children(node, var_name, param, inner_vars))
+ }
+ 
+ fn (t &Transformer) typeof_arg_is_param_typ(id NodeId, var_name string) bool {
+@@ -2891,7 +2925,7 @@ fn (mut t Transformer) clone_method_subst_scoped(id NodeId, var_name string, met
+ 			t.annotate(clone, semantic_type)
+ 		}
+ 	}
+-	return clone
++	return t.keep_comptime_method_value(id, clone)
+ }
+ 
+ fn (t &Transformer) method_if_condition_value(id NodeId, var_name string, method MethodMeta) ?bool {
+@@ -3988,7 +4022,7 @@ fn (mut t Transformer) clone_value_subst_scoped(id NodeId, var_name string, item
+ 	if attr_var.len > 0 {
+ 		return t.unroll_reflected_attributes_loop(clone_id, attr_var, item.raw_attribute_data(), source_type_name(item.attribute_module_id), inner_vars)
+ 	}
+-	return clone_id
++	return t.keep_comptime_method_value(id, clone_id)
+ }
+ 
+ fn (mut t Transformer) comptime_field_call_generic_args(node Node, mut children []NodeId, fm FieldMeta) (string, []u32) {
+@@ -4551,7 +4585,7 @@ fn (mut t Transformer) clone_variant_subst_with_smartcast(id NodeId, var_name st
+ 	if node.kind == .ident && t.mut_param_values[node.value] {
+ 		t.mut_value_ident_nodes[int(clone_id)] = true
+ 	}
+-	return clone_id
++	return t.keep_comptime_method_value(id, clone_id)
+ }
+ 
+ // typeof_arg_variant_member returns `typ` for `typeof(v.typ_text())` and `unaliased_typ` for
+@@ -5550,7 +5584,8 @@ fn (mut t Transformer) clone_field_subst_scoped(id NodeId, var_name string, fm F
+ 		}
+ 		return t.clone_field_subst_children_with_value(node, var_name, fm, inner_vars, cond)
+ 	}
+-	return t.clone_field_subst_children(node, var_name, fm, inner_vars)
++	clone := t.clone_field_subst_children(node, var_name, fm, inner_vars) or { return none }
++	return t.keep_comptime_method_value(id, clone)
+ }
+ 
+ fn (t &Transformer) reflected_field_value_selector(id NodeId, var_name string) bool {
+diff --git a/vlib/v/transform/comptime_string.v b/vlib/v/transform/comptime_string.v
+index 8b789c02138ea7ff251f9a73d02fa7346f2f823e..b30b5d060c92f429a1c40e22f7bab9dc334e3517 100644
+--- a/vlib/v/transform/comptime_string.v
++++ b/vlib/v/transform/comptime_string.v
+@@ -712,7 +712,7 @@ fn (mut t Transformer) clone_node_tree(id NodeId) NodeId {
+ 	}
+ 	start := t.a.children.len
+ 	t.a.children << children
+-	return t.a.add_node(Node{ ...node, children_start: start })
++	return t.keep_comptime_method_value(id, t.a.add_node(Node{ ...node, children_start: start }))
+ }
+ 
+ fn (mut t Transformer) eval_reflected_string_condition(cond string, node Node) ?bool {
+diff --git a/vlib/v/transform/monomorphize.v b/vlib/v/transform/monomorphize.v
+index f745a6e6d8882cf746b99bd4c5fb5e1524fedc34..6f8196d49739f89fbb5e5107f5e7d6d90f2b82dd 100644
+--- a/vlib/v/transform/monomorphize.v
++++ b/vlib/v/transform/monomorphize.v
+@@ -243,7 +243,7 @@ fn (mut t Transformer) monomorphize_pass() []string {
+ 			// Synthetic nodes without source context are handled by the pass that
+ 			// created them. Guessing their module here can request a duplicate
+ 			// specialization with unqualified type arguments.
+-			if t.node_file_or(i, '').len == 0 { continue }
++			if t.node_file_or(i, '').len == 0 && !t.mark_comptime_method_value(i) { continue }
+ 			decl_key, args_source_ids_3 := t.explicit_generic_fn_value_specialization(NodeId(i), node, t.node_module_or(i, ''), decls) or {
+ 				// A generic method named on a value with its type arguments.
+ 				if asked := t.bind_explicit_generic_method_value(NodeId(i), node,
+@@ -660,6 +660,18 @@ fn (mut t Transformer) explicit_generic_method_value_specialization(id NodeId, n
+ 	return decl, scoped_source_ids.clone()
+ }
+ 
++// mark_comptime_method_value gives the index `idx` the context of its source when it is the
++// copy of a generic method value in a `$for` body (see keep_comptime_method_value): such a
++// copy has no context, but keeps its position. It reports whether `idx` is one.
++fn (mut t Transformer) mark_comptime_method_value(idx int) bool {
++	if isnil(t.tc) { return false }
++	method := t.tc.resolved_call_name(NodeId(idx)) or { return false }
++	if method !in t.tc.fn_generic_params { return false }
++	file := t.a.source_files[t.a.nodes[idx].pos.id] or { return false }
++	t.mark_node_context(NodeId(idx), t.tc.file_modules[file.name] or { '' }, file.name)
++	return true
++}
++
+ struct GenericMethodValueReceiver {
+ 	typ  u32
+ 	path []FieldInfo

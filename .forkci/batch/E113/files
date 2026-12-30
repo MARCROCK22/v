@@ -1,0 +1,4 @@
+vlib/v/tests/comptime/comptime_for_generic_method_value_test.v
+vlib/v/transform/comptime.v
+vlib/v/transform/comptime_string.v
+vlib/v/transform/monomorphize.v

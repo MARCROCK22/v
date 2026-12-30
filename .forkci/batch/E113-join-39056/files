@@ -1,0 +1,10 @@
+vlib/v/tests/comptime/comptime_for_generic_method_value_test.v
+vlib/v/tests/generics/generic_method_explicit_args_on_alias_receiver_test.v
+vlib/v/tests/generics/generics_from_modules/genericmodule/equality.v
+vlib/v/tests/generics/generics_from_modules/method_value_in_generic_body_test.v
+vlib/v/tests/generics/method_value_in_generic_body_test.v
+vlib/v/transform/comptime.v
+vlib/v/transform/comptime_string.v
+vlib/v/transform/monomorphize.v
+vlib/v/transform/transform.v
+vlib/v/types/checker_tail_stmt.v

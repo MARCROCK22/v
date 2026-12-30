@@ -1,0 +1,373 @@
+diff --git a/vlib/v/tests/generics/generics_from_modules/genericmodule/holder.v b/vlib/v/tests/generics/generics_from_modules/genericmodule/holder.v
+new file mode 100644
+index 0000000000..acb37de405
+--- /dev/null
++++ b/vlib/v/tests/generics/generics_from_modules/genericmodule/holder.v
+@@ -0,0 +1,52 @@
++module genericmodule
++
++import v.tests.generics.generics_from_modules.newmodule as nm
++
++// Holder has the parameter `T` only inside of the types of its fields.
++pub struct Holder[T] {
++pub:
++	one Box[T]
++}
++
++pub struct ListHolder[T] {
++pub:
++	many []Box[T]
++}
++
++pub struct MapHolder[T] {
++pub:
++	named map[string]Box[T]
++}
++
++pub struct FixedHolder[T] {
++pub:
++	pair [2]Box[T]
++}
++
++pub struct OptionHolder[T] {
++pub:
++	maybe ?Box[T]
++}
++
++pub struct PointerHolder[T] {
++pub:
++	ref &Box[T]
++}
++
++pub struct NestedHolder[T] {
++pub:
++	nested Box[Box[T]]
++}
++
++// PairHolder has a parameter for each of its fields.
++pub struct PairHolder[A, B] {
++pub:
++	left  Box[A]
++	right Box[B]
++}
++
++// Request has a field with a type of a module that this file imports as `nm`.
++pub struct Request[T] {
++pub:
++	params nm.Params[T]
++}
+diff --git a/vlib/v/tests/generics/generics_from_modules/infer_struct_from_generic_field_homonym_test.v b/vlib/v/tests/generics/generics_from_modules/infer_struct_from_generic_field_homonym_test.v
+new file mode 100644
+index 0000000000..519901525e
+--- /dev/null
++++ b/vlib/v/tests/generics/generics_from_modules/infer_struct_from_generic_field_homonym_test.v
+@@ -0,0 +1,21 @@
++import v.tests.generics.generics_from_modules.genericmodule
++
++// Box has the name of a struct of `genericmodule`. The field `one Box[T]` of
++// `genericmodule.Holder` does not mean this one.
++struct Box[T] {
++	label T
++}
++
++fn test_a_generic_struct_of_the_caller_with_the_name_of_the_type_of_the_field() {
++	own := Box[string]{
++		label: 'own'
++	}
++	holder := genericmodule.Holder{
++		one: genericmodule.Box[int]{
++			value: 3
++		}
++	}
++	assert own.label == 'own'
++	assert typeof(holder.one.value).name == 'int'
++	assert holder.one.value == 3
++}
+diff --git a/vlib/v/tests/generics/generics_from_modules/infer_struct_from_generic_field_test.v b/vlib/v/tests/generics/generics_from_modules/infer_struct_from_generic_field_test.v
+new file mode 100644
+index 0000000000..4276d1ba25
+--- /dev/null
++++ b/vlib/v/tests/generics/generics_from_modules/infer_struct_from_generic_field_test.v
+@@ -0,0 +1,104 @@
++import v.tests.generics.generics_from_modules.genericmodule
++import v.tests.generics.generics_from_modules.newmodule
++
++// The literals below do not write the type arguments of their struct: these come
++// from fields such as `one Box[T]`. `Box` is a name of the file that declares the
++// struct, and this file does not know it.
++fn test_a_field_of_a_generic_struct_of_the_same_module() {
++	holder := genericmodule.Holder{
++		one: genericmodule.Box[int]{
++			value: 3
++		}
++	}
++	assert typeof(holder.one.value).name == 'int'
++	assert holder.one.value == 3
++	text := genericmodule.Holder{
++		one: genericmodule.Box[string]{
++			value: 'three'
++		}
++	}
++	assert text.one.value == 'three'
++}
++
++fn test_a_field_without_its_name() {
++	one := genericmodule.Box[int]{
++		value: 4
++	}
++	holder := genericmodule.Holder{one}
++	assert holder.one.value == 4
++}
++
++fn test_containers_of_a_generic_struct() {
++	one := genericmodule.Box[int]{
++		value: 5
++	}
++	many := [one, one]
++	list := genericmodule.ListHolder{
++		many: many
++	}
++	assert list.many.len == 2
++	assert list.many[1].value == 5
++	named := {
++		'five': one
++	}
++	table := genericmodule.MapHolder{
++		named: named
++	}
++	assert table.named['five'].value == 5
++	pair := [one, one]!
++	fixed := genericmodule.FixedHolder{
++		pair: pair
++	}
++	assert fixed.pair[1].value == 5
++}
++
++fn test_an_option_and_a_pointer_of_a_generic_struct() {
++	one := genericmodule.Box[int]{
++		value: 6
++	}
++	option := genericmodule.OptionHolder{
++		maybe: one
++	}
++	maybe := option.maybe or { genericmodule.Box[int]{} }
++	assert maybe.value == 6
++	pointer := genericmodule.PointerHolder{
++		ref: &one
++	}
++	assert pointer.ref.value == 6
++}
++
++fn test_a_generic_struct_in_a_generic_struct() {
++	holder := genericmodule.NestedHolder{
++		nested: genericmodule.Box[genericmodule.Box[int]]{
++			value: genericmodule.Box[int]{
++				value: 7
++			}
++		}
++	}
++	assert holder.nested.value.value == 7
++}
++
++fn test_two_type_parameters() {
++	pair := genericmodule.PairHolder{
++		left:  genericmodule.Box[int]{
++			value: 8
++		}
++		right: genericmodule.Box[string]{
++			value: 'eight'
++		}
++	}
++	assert pair.left.value == 8
++	assert pair.right.value == 'eight'
++}
++
++fn test_a_field_of_a_module_that_has_another_name_here() {
++	request := genericmodule.Request{
++		params: newmodule.Params[int]{
++			a: [9]
++			b: 1
++			c: 10
++		}
++	}
++	assert request.params.a == [9]
++	assert request.params.c == 10
++}
+diff --git a/vlib/v/tests/generics/selective_generic_arguments/holders/holders.v b/vlib/v/tests/generics/selective_generic_arguments/holders/holders.v
+new file mode 100644
+index 0000000000..b83f090dd6
+--- /dev/null
++++ b/vlib/v/tests/generics/selective_generic_arguments/holders/holders.v
+@@ -0,0 +1,33 @@
++module holders
++
++import payloads { Payload }
++
++// Item is a type argument in `Pair`.
++pub struct Item {
++pub:
++	id int
++}
++
++// Pair has two type parameters.
++pub struct Pair[A, B] {
++pub:
++	a A
++	b B
++}
++
++pub struct Holder[T] {
++pub:
++	one    Payload[T]
++	many   []Payload[T]
++	opt    ?Payload[T]
++	nested Payload[Payload[T]]
++	pair   Pair[T, Item]
++}
++
++// new_holder returns a holder of the payload `one`.
++pub fn new_holder[T](one Payload[T]) Holder[T] {
++	return Holder[T]{
++		one:  one
++		many: [one]
++	}
++}
+diff --git a/vlib/v/tests/generics/selective_generic_arguments/labels/labels.v b/vlib/v/tests/generics/selective_generic_arguments/labels/labels.v
+new file mode 100644
+index 0000000000..9515afd37e
+--- /dev/null
++++ b/vlib/v/tests/generics/selective_generic_arguments/labels/labels.v
+@@ -0,0 +1,7 @@
++module labels
++
++// Payload has the name of the struct that `holders` imports from `payloads`.
++pub struct Payload[T] {
++pub:
++	label T
++}
+diff --git a/vlib/v/tests/generics/selective_generic_arguments/selected_field_type_homonym_test.v b/vlib/v/tests/generics/selective_generic_arguments/selected_field_type_homonym_test.v
+new file mode 100644
+index 0000000000..9221052e73
+--- /dev/null
++++ b/vlib/v/tests/generics/selective_generic_arguments/selected_field_type_homonym_test.v
+@@ -0,0 +1,20 @@
++import holders
++import labels
++import payloads
++
++// `labels` has a generic struct `Payload`, too. `holders` does not import it.
++fn test_field_with_the_name_of_a_generic_struct_of_another_module() {
++	holder := holders.Holder[int]{
++		one: payloads.Payload[int]{
++			value: 1
++		}
++		opt: payloads.Payload[int]{
++			value: 2
++		}
++	}
++	assert holder.one.value == 1
++	opt := holder.opt or { payloads.Payload[int]{} }
++	assert opt.value == 2
++	assert labels.Payload[int]{ label: 3 }.label == 3
++	assert holders.new_holder(payloads.Payload[string]{ value: 'a' }).one.value == 'a'
++}
+diff --git a/vlib/v/tests/generics/selective_generic_arguments/selected_field_type_test.v b/vlib/v/tests/generics/selective_generic_arguments/selected_field_type_test.v
+new file mode 100644
+index 0000000000..f8ea151ffd
+--- /dev/null
++++ b/vlib/v/tests/generics/selective_generic_arguments/selected_field_type_test.v
+@@ -0,0 +1,39 @@
++import holders
++import payloads
++
++fn test_field_with_a_selectively_imported_generic_struct() {
++	holder := holders.Holder[int]{
++		one:    payloads.Payload[int]{
++			value: 1
++		}
++		many:   [payloads.Payload[int]{ value: 2 }]
++		opt:    payloads.Payload[int]{
++			value: 3
++		}
++		nested: payloads.Payload[payloads.Payload[int]]{
++			value: payloads.Payload[int]{
++				value: 4
++			}
++		}
++		pair:   holders.Pair[int, holders.Item]{
++			a: 5
++			b: holders.Item{
++				id: 6
++			}
++		}
++	}
++	assert holder.one.value == 1
++	assert holder.many[0].value == 2
++	opt := holder.opt or { payloads.Payload[int]{} }
++	assert opt.value == 3
++	assert holder.nested.value.value == 4
++	assert holder.pair.a == 5
++	assert holder.pair.b.id == 6
++}
++
++fn test_parameter_with_a_selectively_imported_generic_struct() {
++	holder := holders.new_holder(payloads.Payload[string]{ value: 'a' })
++	assert holder.one.value == 'a'
++	assert holder.many.len == 1
++	assert holders.Holder[int]{}.one.value == 0
++}
+diff --git a/vlib/v/types/checker_tail_stmt.v b/vlib/v/types/checker_tail_stmt.v
+index 6dd8416c15..bf8e33d4a5 100644
+--- a/vlib/v/types/checker_tail_stmt.v
++++ b/vlib/v/types/checker_tail_stmt.v
+@@ -6900,6 +6900,7 @@ fn (mut tc TypeChecker) infer_generic_struct_init_param_texts(node flat.Node, ba
+ 	init_name_id := tc.qualify_type_name(base_name_id)
+ 	fields := tc.structs[init_name_id] or { tc.structs[base_name_id] or { return map[u32]u32{} } }
+ 	source_fields := tc.source_struct_field_decls(init_name_id)
++	decl_file := tc.struct_files[init_name_id] or { tc.struct_files[base_name_id] or { '' } }
+ 	mut inferred := map[u32]u32{}
+ 	for param in params {
+ 		if param in tc.fn_context.generic_params {
+@@ -6934,7 +6935,12 @@ fn (mut tc TypeChecker) infer_generic_struct_init_param_texts(node flat.Node, ba
+ 			field_type_text = field_type.source_type_id()
+ 		}
+ 		actual := tc.resolve_type(value_id)
++		// The names in the type of the field, `Box` of `b Box[T]`, are those of the
++		// file that declares the struct, not those of the file of the literal.
++		saved_generic_decl_file := tc.generic_decl_file
++		tc.generic_decl_file = decl_file
+ 		tc.infer_generic_type_text_from_type(field_type_text, actual, params, mut inferred)
++		tc.generic_decl_file = saved_generic_decl_file
+ 	}
+ 	return inferred
+ }
+@@ -19217,9 +19223,15 @@ fn (tc &TypeChecker) parse_open_generic_struct_type(typ_id u32) ?Type {
+ 	base_id := syntax.application_base()
+ 	mut qbase := base_id
+ 	if !flat.source_type_shape(base_id).has(.dotted) {
+-		resolved := tc.qualify_type_name(base_id)
++		// `Box` can come from `import value { Box }`. The bare name is also the short name of a
++		// generic struct of any other module, so it decides only if this file knows no `Box`.
++		resolved := tc.resolve_selective_import_type_symbol_id(base_id) or {
++			tc.qualify_type_name(base_id)
++		}
+ 		if resolved in tc.structs || resolved in tc.struct_generic_params {
+ 			qbase = resolved
++		} else if resolved != base_id && tc.type_symbol_known(resolved) {
++			return none
+ 		}
+ 	}
+ 	if qbase !in tc.structs && qbase !in tc.struct_generic_params && base_id !in tc.structs && base_id !in tc.struct_generic_params {
+@@ -19232,6 +19244,12 @@ fn (tc &TypeChecker) parse_open_generic_struct_type(typ_id u32) ?Type {
+ 		arg_syntax := flat.source_type_syntax(arg_id)
+ 		preserved_parts << if arg_syntax.named_type() && flat.source_type_syntax(arg_syntax.unqualified()).bare_generic() {
+ 			arg_syntax.unqualified()
++		} else if open := tc.parse_open_generic_struct_type(arg_id) {
++			// `Box[Box[T]]`: the inner name belongs to this file, too.
++			open.source_type_id()
++		} else if !tc.type_text_has_generic_placeholder(arg_id) {
++			// `Pair[T, Item]`
++			tc.qualify_resolution_type_text(arg_id)
+ 		} else {
+ 			arg_id
+ 		}

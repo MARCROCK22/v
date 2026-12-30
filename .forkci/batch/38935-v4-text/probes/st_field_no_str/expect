@@ -1,0 +1,4 @@
+other.Item{     n: 3 }
+other.Holder{     item: other.Item{         n: 3     } }
+main any main color
+Item{     s: 'x' }
