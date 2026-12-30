@@ -1,0 +1,6 @@
+doc/ownership.md
+vlib/v/markused/markused.v
+vlib/v/tests/ownership_closure_capture_regular_string_test.v
+vlib/v/transform/fn.v
+vlib/v/types/checker_ownership_d_ownership.v
+vlib/v/types/checker_ownership_notd_ownership.v

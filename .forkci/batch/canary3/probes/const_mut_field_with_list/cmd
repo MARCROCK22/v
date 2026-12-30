@@ -1,0 +1,1 @@
+"$V" $F -o ./prog . > build.txt 2>&1; b=$?; head -20 build.txt >&2; if [ $b != 0 ]; then if grep -q 'C compil' build.txt; then echo 'C error'; else echo refused; fi; else ./prog > run.txt 2>&1; r=$?; head -20 run.txt >&2; if [ $r = 0 ]; then echo accepted; else echo "crash, exit code $r"; fi; fi

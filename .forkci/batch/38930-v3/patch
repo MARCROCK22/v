@@ -1,0 +1,570 @@
+diff --git a/doc/ownership.md b/doc/ownership.md
+index 25f7251b94..1dcc703aba 100644
+--- a/doc/ownership.md
++++ b/doc/ownership.md
+@@ -104,6 +104,9 @@ Interpolation with multiple parts copies their storage. A sole string part can p
+ unchanged, and closures retain their captured references.
+ Capturing an owned aggregate transfers its root and owned descendants together. Earlier moves
+ and active borrows still prevent capture, and the transferred source cannot be reused afterward.
++Capturing a string without an owner, such as an interpolation or a literal, shares it. Nothing
++frees it from then on, so the source, other closures and code that gets it from the closure can
++still use it. With `-gc none` it stays allocated until the program ends.
+ Lambdas may capture nested arrays and combine their elements in the same expression.
+ Escaped interpolation text stays literal through compile-time reflection and promoted defaults.
+ Literal text supplied by reflected attributes or source-location variables follows the same rule.
+diff --git a/vlib/v/markused/markused.v b/vlib/v/markused/markused.v
+index 02ce19ac08..8f915f76ba 100644
+--- a/vlib/v/markused/markused.v
++++ b/vlib/v/markused/markused.v
+@@ -986,9 +986,9 @@ fn mark_used_with_test_files(a &flat.FlatAst, tc &types.TypeChecker, test_files
+ 		}
+ 	}
+ 	$if ownership ? {
+-		// A generic instance can share string literals during autofree lowering
+-		// even if no source call names the clone helper.
+-		if seed_tc.autofree_mode {
++		// A generic instance can share string literals during autofree lowering, and a
++		// nested closure with `-ownership`, even if no source call names the clone helper.
++		if seed_tc.autofree_mode || seed_tc.ownership_mode {
+ 			enqueue('string.clone_static', mut used, mut queue)
+ 		}
+ 		// Ownership cleanup and clone lowering emits direct C references to these
+diff --git a/vlib/v/tests/ownership_closure_capture_regular_string_test.v b/vlib/v/tests/ownership_closure_capture_regular_string_test.v
+new file mode 100644
+index 0000000000..24e3ad7352
+--- /dev/null
++++ b/vlib/v/tests/ownership_closure_capture_regular_string_test.v
+@@ -0,0 +1,388 @@
++// vtest vflags: -ownership -gc none
++// A string without an owner, such as an interpolation or a literal, stays usable after a closure
++// captured it, other closures can capture it too, and a closure can give it away. So neither a
++// closure nor a later assignment may free it (#38930).
++
++type Text = string
++
++struct Item {
++	name string
++	tags []string
++}
++
++struct Holder {
++mut:
++	name string
++}
++
++fn check_loop(round int) {
++	text := 'r${round}'
++	for k in 0 .. 5 {
++		cb := fn [text, k] () int {
++			return text.len + k
++		}
++		assert cb() == 2 + k
++	}
++	assert text == 'r${round}'
++}
++
++fn test_capture_in_a_loop() {
++	for round in 0 .. 9 {
++		check_loop(round)
++	}
++}
++
++fn test_closures_share_the_string() {
++	n := 7
++	text := 'r${n}'
++	first := fn [text] () voidptr {
++		return voidptr(text.str)
++	}
++	second := fn [text] () voidptr {
++		return voidptr(text.str)
++	}
++	assert first() == voidptr(text.str)
++	assert second() == voidptr(text.str)
++	assert text == 'r7'
++}
++
++fn test_conditional_and_uncalled_closures() {
++	n := 1
++	text := 'r${n}'
++	for k in 0 .. 6 {
++		if k % 2 == 0 {
++			continue
++		}
++		cb := fn [text] () int {
++			return text.len
++		}
++		if k == 3 {
++			assert cb() == 2
++		}
++	}
++	assert text == 'r1'
++}
++
++fn param_lengths(text string) int {
++	mut n := 0
++	for _ in 0 .. 3 {
++		cb := fn [text] () int {
++			return text.len
++		}
++		n += cb()
++	}
++	return n
++}
++
++fn test_captured_parameter_stays_with_the_caller() {
++	n := 2
++	text := 'r${n}'
++	assert param_lengths(text) == 6
++	assert param_lengths(text) == 6
++	assert text == 'r2'
++}
++
++fn make_getter(n int) fn () string {
++	text := 'r${n}'
++	return fn [text] () string {
++		return 'got ${text}'
++	}
++}
++
++fn call(f fn () int) int {
++	return f()
++}
++
++fn test_closures_that_leave_the_loop() {
++	n := 3
++	text := 'r${n}'
++	mut stored := []fn () int{}
++	mut threads := []thread int{}
++	for _ in 0 .. 3 {
++		stored << fn [text] () int {
++			return text.len
++		}
++		threads << spawn fn [text] () int {
++			return text.len
++		}()
++		assert call(fn [text] () int {
++			return text.len
++		}) == 2
++		assert call(|| text.len) == 2
++	}
++	mut total := 0
++	for f in stored {
++		total += f()
++	}
++	for t in threads {
++		total += t.wait()
++	}
++	assert total == 12
++	assert text == 'r3'
++	getter := make_getter(n)
++	assert getter() == 'got r3'
++	assert getter() == 'got r3'
++}
++
++fn test_nested_closures() {
++	n := 4
++	text := 'r${n}'
++	for _ in 0 .. 2 {
++		outer := fn [text] () int {
++			inner := fn [text] () int {
++				return text.len
++			}
++			return inner() + inner()
++		}
++		assert outer() == 4
++		assert outer() == 4
++	}
++	assert text == 'r4'
++}
++
++fn test_reassigned_after_the_capture() {
++	n := 5
++	mut text := 'r${n}'
++	cb := fn [text] () string {
++		return 'kept ${text}'
++	}
++	text = 'other${n}'
++	assert cb() == 'kept r5'
++	assert text == 'other5'
++	for k in 0 .. 3 {
++		in_loop := fn [text] () int {
++			return text.len
++		}
++		text = 'q${k}'
++		assert in_loop() == if k == 0 { 6 } else { 2 }
++	}
++	assert text == 'q2'
++}
++
++fn test_mut_capture_changes_only_its_copy() {
++	n := 6
++	mut text := 'r${n}'
++	for _ in 0 .. 2 {
++		cb := fn [mut text] () int {
++			text += 'x'
++			return text.len
++		}
++		assert cb() == 3
++		assert cb() == 4
++	}
++	assert text == 'r6'
++}
++
++fn test_option_and_alias_of_a_string() {
++	n := 8
++	maybe := ?string('r${n}')
++	text := Text('t${n}')
++	for _ in 0 .. 3 {
++		cb := fn [maybe, text] () int {
++			value := maybe or { return -1 }
++			return value.len + text.len
++		}
++		assert cb() == 4
++	}
++	assert maybe or { '' } == 'r8'
++	assert text == 't8'
++}
++
++// New strings take the storage of a string that was freed too early.
++fn take_freed_storage() {
++	for i in 0 .. 20 {
++		other := 'o${i}'
++		assert other.len > 1
++	}
++}
++
++fn returned_literal() string {
++	text := 'abc'
++	cb := fn [text] () string {
++		return text
++	}
++	return cb()
++}
++
++fn returned_string(n int) string {
++	text := 'r${n}'
++	cb := fn [text] () string {
++		return if text.len > 1 { text } else { 'none' }
++	}
++	return cb()
++}
++
++fn returned_param(text string) string {
++	return fn [text] () string {
++		return text
++	}()
++}
++
++fn returned_slice(n int) string {
++	text := 'r${n}bc'
++	cb := fn [text] () string {
++		return text[1..]
++	}
++	return cb()
++}
++
++fn returned_item(n int) Item {
++	text := 'r${n}'
++	cb := fn [text] () Item {
++		return Item{
++			name: text
++			tags: [text, 'b']
++		}
++	}
++	first := cb()
++	assert first.name == 'r${n}'
++	return cb()
++}
++
++fn returned_elements(names []string) []string {
++	mut out := []string{}
++	for name in names {
++		cb := fn [name] () string {
++			return name
++		}
++		out << cb()
++		out << cb()
++	}
++	return out
++}
++
++fn returned_nested(n int) string {
++	text := 'r${n}'
++	cb := fn [text] () string {
++		inner := fn [text] () string {
++			return text
++		}
++		return inner()
++	}
++	return cb()
++}
++
++fn returned_map_results(n int) []string {
++	text := 'r${n}'
++	return [1, 2].map(fn [text] (x int) string {
++		return text
++	})
++}
++
++fn test_captured_string_is_returned() {
++	for n in 1 .. 4 {
++		literal := returned_literal()
++		text := returned_string(n)
++		param := returned_param('p${n}')
++		literal_param := returned_param('lit')
++		slice := returned_slice(n)
++		item := returned_item(n)
++		elements := returned_elements(['a', 'b'])
++		nested := returned_nested(n)
++		results := returned_map_results(n)
++		take_freed_storage()
++		assert literal == 'abc'
++		assert text == 'r${n}'
++		assert param == 'p${n}'
++		assert literal_param == 'lit'
++		assert slice == '${n}bc'
++		assert item.name == 'r${n}'
++		assert item.tags == ['r${n}', 'b']
++		assert elements == ['a', 'a', 'b', 'b']
++		assert nested == 'r${n}'
++		assert results == ['r${n}', 'r${n}']
++	}
++}
++
++fn store_name(mut holder Holder, n int) {
++	text := 'r${n}'
++	for _ in 0 .. 2 {
++		cb := fn [text, mut holder] () {
++			holder.name = text
++		}
++		cb()
++	}
++	assert text == 'r${n}'
++}
++
++fn test_captured_string_is_stored() {
++	for n in 1 .. 4 {
++		mut kept := ''
++		mut list := []string{}
++		mut names := map[string]string{}
++		ch := chan string{cap: 2}
++		if n > 0 {
++			text := 'r${n}'
++			send := fn [text, ch] () {
++				ch <- text
++			}
++			send()
++			send()
++			read := fn [text] () string {
++				return text
++			}
++			kept = read()
++			kept = read()
++			list << read()
++			list << read()
++			names['a'] = read()
++			names['b'] = read()
++		}
++		mut holder := Holder{}
++		store_name(mut holder, n)
++		take_freed_storage()
++		assert kept == 'r${n}'
++		assert list == ['r${n}', 'r${n}']
++		assert names['a'] == 'r${n}'
++		assert names['b'] == 'r${n}'
++		first := <-ch
++		second := <-ch
++		assert first == 'r${n}'
++		assert second == 'r${n}'
++	}
++}
++
++fn test_struct_that_also_holds_the_string_is_freed_first() {
++	n := 9
++	text := 'r${n}'
++	cb := fn [text] () string {
++		return text
++	}
++	if n > 0 {
++		item := Item{
++			name: text
++		}
++		assert item.name == 'r9'
++	}
++	take_freed_storage()
++	assert cb() == 'r9'
++	assert text == 'r9'
++}
++
++@[manualfree]
++fn manual_captures(n int) string {
++	text := 'r${n}'
++	for _ in 0 .. 3 {
++		cb := fn [text] () int {
++			return text.len
++		}
++		assert cb() == 2
++	}
++	first := fn [text] () int {
++		return text.len
++	}
++	second := fn [text] () u8 {
++		return text[0]
++	}
++	assert first() == 2
++	assert second() == `r`
++	return text
++}
++
++fn test_manualfree_function() {
++	for n in 1 .. 4 {
++		text := manual_captures(n)
++		take_freed_storage()
++		assert text == 'r${n}'
++	}
++}
+diff --git a/vlib/v/transform/fn.v b/vlib/v/transform/fn.v
+index 7c728e6ccc..ee88121dc0 100644
+--- a/vlib/v/transform/fn.v
++++ b/vlib/v/transform/fn.v
+@@ -13021,10 +13021,8 @@ fn (mut t Transformer) lift_fn_literal(_id NodeId, node Node) NodeId {
+ 		// storage (`-autofree`, where the local stays usable and owned).
+ 		if !is_pointer_type(context_field_type) {
+ 			if capture_id := capture_ids[capture_name] {
+-				if t.borrowed_projection_clone_required(capture_id, context_field_type) {
+-					value = t.make_compiler_default_borrowed_clone_value(value, context_field_type,
+-						true)
+-					context_fields << t.make_named_field_init(capture_name, value, context_field_type)
++				if cloned := t.clone_capture_value(capture_id, value, context_field_type) {
++					context_fields << t.make_named_field_init(capture_name, cloned, context_field_type)
+ 					continue
+ 				}
+ 			}
+@@ -13054,6 +13052,38 @@ fn (mut t Transformer) lift_fn_literal(_id NodeId, node Node) NodeId {
+ 	return t.cast_to(fn_value_type, create)
+ }
+ 
++// clone_capture_value returns the copy of the captured `value` that the context of a closure
++// needs, or none when the context takes the value as it is. With `-ownership`, the closure shares
++// a string without an owner. The local is marked as a literal, and the context copies the mark:
++// then neither the closure, nor code that gets the string from it, nor an assignment to the local
++// frees the string. The copy for a nested closure shares literals, and so this string too.
++fn (mut t Transformer) clone_capture_value(capture_id NodeId, value NodeId, typ_id u32) ?NodeId {
++	mut is_option := false
++	mut is_string := false
++	if t.tc.ownership_mode && !t.tc.autofree_mode {
++		clean_id := t.trimmed_alias_type(typ_id)
++		is_option = clean_id == source_type_id('?string')
++		is_string = is_option || clean_id == flat.source_type_string
++	}
++	if is_string && t.tc.ownership_closure_shares_string(capture_id)
++		&& t.expr_can_take_address(value) {
++		text := if is_option {
++			t.make_selector(value, 'value', flat.source_type_string)
++		} else {
++			value
++		}
++		mark := t.make_selector(text, 'is_lit', flat.source_type_int)
++		t.pending_stmts << t.make_assign_without_ownership_drop(mark, t.make_int_literal(1))
++		return none
++	}
++	if !t.borrowed_projection_clone_required(capture_id, typ_id) { return none }
++	old_shares_literals := t.clone_shares_literals
++	t.clone_shares_literals = old_shares_literals || is_string
++	cloned := t.make_compiler_default_borrowed_clone_value(value, typ_id, true)
++	t.clone_shares_literals = old_shares_literals
++	return cloned
++}
++
+ // fn_literal_return_type_in_scope resolves a lifted literal's return type. A
+ // `typeof(expr)` return type may name the literal's parameters, which shadow
+ // enclosing locals of the same name while it is resolved.
+diff --git a/vlib/v/types/checker_ownership_d_ownership.v b/vlib/v/types/checker_ownership_d_ownership.v
+index da3fc55f96..46129e85ce 100644
+--- a/vlib/v/types/checker_ownership_d_ownership.v
++++ b/vlib/v/types/checker_ownership_d_ownership.v
+@@ -404,6 +404,8 @@ mut:
+ 	// stores them. The copy shares string literals: a generic callee can return a stored string
+ 	// and then free its slot, which is safe for a literal but not for a copy of it.
+ 	literal_sharing_args map[int]bool
++	// shared_string_captures: see ownership_closure_shares_string.
++	shared_string_captures map[int]bool
+ 	// field_drop_assigns maps each assignment to a field that the ownership analysis saw to
+ 	// the type of the field, a struct with its own destructor. The bodies of generic functions
+ 	// are not analyzed.
+@@ -640,6 +642,7 @@ fn new_ownership_state() &OwnershipState {
+ 		autofree_checked_args:            map[int]OwnershipCheckedArg{}
+ 		autofree_sum_results:             map[int]OwnershipSumResult{}
+ 		literal_sharing_args:             map[int]bool{}
++		shared_string_captures:           map[int]bool{}
+ 		append_element_move_sources:      map[int]string{}
+ 		multi_return_owned_slots:         map[u64]bool{}
+ 		multi_return_clone_slots:         map[u64]bool{}
+@@ -839,6 +842,7 @@ fn ownership_fork_state_sharing_summaries(src &OwnershipState, share_params bool
+ 		autofree_checked_args:            map[int]OwnershipCheckedArg{}
+ 		autofree_sum_results:             map[int]OwnershipSumResult{}
+ 		literal_sharing_args:             map[int]bool{}
++		shared_string_captures:           map[int]bool{}
+ 		append_element_move_sources:      map[int]string{}
+ 		multi_return_owned_slots:         map[u64]bool{}
+ 		multi_return_clone_slots:         map[u64]bool{}
+@@ -1144,6 +1148,7 @@ fn ownership_clone_state_for_observation(src &OwnershipState) &OwnershipState {
+ 	result.autofree_checked_args = src.autofree_checked_args.clone()
+ 	result.autofree_sum_results = src.autofree_sum_results.clone()
+ 	result.literal_sharing_args = src.literal_sharing_args.clone()
++	result.shared_string_captures = src.shared_string_captures.clone()
+ 	result.append_element_move_sources = src.append_element_move_sources.clone()
+ 	result.multi_return_owned_slots = src.multi_return_owned_slots.clone()
+ 	result.multi_return_clone_slots = src.multi_return_clone_slots.clone()
+@@ -1706,6 +1711,9 @@ fn (mut tc TypeChecker) ownership_merge_parallel_check_worker(w &TypeChecker) {
+ 	for id, _ in src.literal_sharing_args {
+ 		dst.literal_sharing_args[id] = true
+ 	}
++	for id, shared in src.shared_string_captures {
++		dst.shared_string_captures[id] = shared
++	}
+ 	for id, source in src.append_element_move_sources {
+ 		dst.append_element_move_sources[id] = source
+ 	}
+@@ -12825,6 +12833,12 @@ fn (mut tc TypeChecker) ownership_consume_fn_literal_capture(name string, fn_nam
+ 		tc.ownership_borrowed_projection_action(pos, pos)
+ 		return captures
+ 	}
++	// A string without an owner, such as an interpolation, doesn't move: the local and other
++	// closures still use it. A capture of the enclosing closure is copied below instead.
++	if tc.ownership_mode && !tc.autofree_mode {
++		tc.ownership_state().shared_string_captures[int(pos)] = names.len == 0
++			&& !tc.ownership_name_is_closure_capture(name)
++	}
+ 	// `-autofree` keeps V's aliasing semantics: the local stays usable after the
+ 	// closure is made, and releasing the closure frees its context. Give the context
+ 	// its own copy, whether or not the local owns its value, and move nothing.
+@@ -12866,6 +12880,12 @@ fn (mut tc TypeChecker) ownership_consume_fn_literal_capture(name string, fn_nam
+ 	return captures
+ }
+ 
++// ownership_closure_shares_string reports whether the capture `id` has no owner. When it is a
++// string, the closure must not free it. Lowering ignores the captures of other types.
++pub fn (tc &TypeChecker) ownership_closure_shares_string(id flat.NodeId) bool {
++	return tc.ownership != unsafe { nil } && tc.ownership.shared_string_captures[int(id)]
++}
++
+ // ownership_autofree_clone_capture marks the capture at `pos` to be copied into the
+ // closure context. Types without a usable clone still move. A sum with a pointer variant
+ // is copied too: its clone copies the value that the variant points to when the sum owns it.
+diff --git a/vlib/v/types/checker_ownership_notd_ownership.v b/vlib/v/types/checker_ownership_notd_ownership.v
+index 14e4233136..bde4b27659 100644
+--- a/vlib/v/types/checker_ownership_notd_ownership.v
++++ b/vlib/v/types/checker_ownership_notd_ownership.v
+@@ -19,6 +19,11 @@ pub fn (tc &TypeChecker) ownership_fn_literal_cleanup_name(_ flat.NodeId, _ stri
+ 	return ''
+ }
+ 
++// ownership_closure_shares_string reports no shared strings when ownership checking is disabled.
++pub fn (tc &TypeChecker) ownership_closure_shares_string(_ flat.NodeId) bool {
++	return false
++}
++
+ pub struct OwnershipDropEntry {
+ pub:
+ 	assoc_guard      int

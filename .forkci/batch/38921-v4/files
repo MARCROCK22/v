@@ -1,0 +1,4 @@
+vlib/v/gen/c/cleanc.v
+vlib/v/gen/c/fn.v
+vlib/v/gen/c/fn_parallel_notd_v3_no_parallel.v
+vlib/v/tests/generics/generic_call_as_receiver_in_string_context_test.v
