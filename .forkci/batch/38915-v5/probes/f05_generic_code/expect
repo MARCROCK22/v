@@ -1,0 +1,9 @@
+Id,Id Id,Id Id,bool Id
+Score,Score Score,Score Score,bool Score
+Numbers,Numbers Numbers,Numbers Numbers,bool Numbers
+int,int int,int int,bool int
+Id,Id Id,Id Id,bool Id
+Score,Score Score,Score Score,bool Score
+Numbers,Numbers Numbers,Numbers Numbers,bool Numbers
+Id,Id Id,string Id,string
+string,string string,Id string,Id

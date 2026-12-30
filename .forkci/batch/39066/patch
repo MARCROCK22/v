@@ -1,0 +1,60 @@
+diff --git a/vlib/v/gen/c/cleanc.v b/vlib/v/gen/c/cleanc.v
+index 02c48e4a7c2121367326be3ad7f8f8d8c37526de..c7fe569de6a7244a7b34f52296166bcd9e7d7c32 100644
+--- a/vlib/v/gen/c/cleanc.v
++++ b/vlib/v/gen/c/cleanc.v
+@@ -30389,9 +30389,11 @@ fn (mut g FlatGen) is_const_expr_inner(id flat.NodeId, mut visiting map[int]bool
+ 		}
+ 		.struct_init {
+ 			// Sum constructors lower to struct initializers with nested payload
+-			// compound literals, which need runtime storage on GCC.
+-			if g.struct_init_is_lowered_sum_literal(node)
+-				|| cgen_unalias_type(g.tc.parse_type(node.source_value_id())) is types.SumType {
++			// compound literals, which need runtime storage on GCC. A channel is
++			// created by a call.
++			init_type := cgen_unalias_type(g.tc.parse_type(node.source_value_id()))
++			if g.struct_init_is_lowered_sum_literal(node) || init_type is types.SumType
++				|| init_type is types.Channel {
+ 				return false
+ 			}
+ 			if g.struct_needs_default_init(node.source_value_id()) {
+diff --git a/vlib/v/tests/concurrency/channels_test.v b/vlib/v/tests/concurrency/channels_test.v
+index af7c1e0b7a97d77ce24cdd6eff87675bdd7852f5..3070fc737aba2e5043abbe16b298c66fed3f4e9e 100644
+--- a/vlib/v/tests/concurrency/channels_test.v
++++ b/vlib/v/tests/concurrency/channels_test.v
+@@ -82,3 +82,36 @@ fn test_closed_channel_returns_zero_value_struct() {
+ 	assert got == time.Time{}
+ 	assert got.str() == '0000-00-00 00:00:00'
+ }
++
++struct ChannelOwner {
++	jobs chan int
++}
++
++const buffered_channel = chan int{cap: 2}
++const unbuffered_channel = chan string{}
++const channel_owner = ChannelOwner{
++	jobs: chan int{cap: 1}
++}
++const channel_list = [chan int{cap: 1}, chan int{cap: 3}]!
++
++// https://github.com/vlang/v/issues/39066
++fn test_channels_in_constants() {
++	buffered_channel <- 1
++	buffered_channel <- 2
++	assert buffered_channel.cap == 2
++	assert buffered_channel.len == 2
++	assert <-buffered_channel == 1
++	assert <-buffered_channel == 2
++
++	sender := spawn fn () {
++		unbuffered_channel <- 'text'
++	}()
++	assert <-unbuffered_channel == 'text'
++	sender.wait()
++
++	jobs := channel_owner.jobs
++	jobs <- 3
++	assert <-jobs == 3
++	assert channel_list[0].cap == 1
++	assert channel_list[1].cap == 3
++}

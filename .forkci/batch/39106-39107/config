@@ -1,0 +1,9 @@
+BASE_SHA=8b5595c7eeecc1e94fedbda81ae32bc64e9a4a28
+BASE_RUN_CFG=52624607664
+OSES='ubuntu-24.04'
+FLAGS='default|-cc gcc|-no-parallel'
+NEW_PROD=0
+NEAR='vlib/v/tests/consts vlib/v/tests/consts_with_complex_init vlib/v/tests/consts_with_or_blocks_in_different_files vlib/v/tests/closures vlib/v/transform vlib/v/compiler_tests/dump_error_and_fixed_array_codegen_test.v vlib/v/compiler_tests/dump_offsetof_test.v vlib/v/compiler_tests/const_map_range_codegen_test.v vlib/v/compiler_tests/const_or_panic_codegen_test.v vlib/v/compiler_tests/const_string_membership_codegen_test.v vlib/v/compiler_tests/fixed_array_const_materialization_codegen_test.v vlib/v/compiler_tests/generic_const_global_type_codegen_test.v vlib/v/compiler_tests/review_transform_regressions_test.v vlib/v/compiler_tests/ssa_native_codegen_test.v vlib/v/driver/meta_pipeline_test.v vlib/v/gen/amd64/native_codegen_fixtures_test.v vlib/v/gen/amd64/native_constant_test.v vlib/v/gen/c/const_deps_test.v vlib/v/gen/c/const_call_name_filter_test.v vlib/v/gen/c/multi_pointer_struct_init_test.v vlib/v/gen/fastc/constant_dependency_test.v vlib/v/gen/fastc/if_condition_test.v vlib/v/markused/decl_cache_and_const_roots_test.v'
+CDIRS='vlib/v/tests/consts vlib/v/tests/consts_with_complex_init vlib/v/tests/consts_with_or_blocks_in_different_files vlib/v/tests/comptime vlib/v/tests/enums vlib/v/tests/closures vlib/os vlib/time vlib/math vlib/net/http vlib/term vlib/strconv'
+
+NEW_PROD=0

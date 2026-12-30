@@ -1,0 +1,61 @@
+diff --git a/vlib/v/gen/c/cleanc.v b/vlib/v/gen/c/cleanc.v
+index 02c48e4a7c2121367326be3ad7f8f8d8c37526de..43ab13d39887e8db84bf4d3c931290716d7b4244 100644
+--- a/vlib/v/gen/c/cleanc.v
++++ b/vlib/v/gen/c/cleanc.v
+@@ -17854,7 +17854,7 @@ fn (mut g FlatGen) const_expr_to_string(id flat.NodeId, seen []string) string {
+ 			g.static_c_initializer = true
+ 		}
+ 	}
+-	return match node.kind {
++	text := match node.kind {
+ 		.ident, .selector {
+ 			const_name := g.const_ref_name_from_node(node)
+ 			if const_name.len > 0 && const_name !in seen {
+@@ -18149,6 +18149,10 @@ fn (mut g FlatGen) const_expr_to_string(id flat.NodeId, seen []string) string {
+ 			g.expr_to_string(id)
+ 		}
+ 	}
++	// As in a function, wrap the `int` that C computes for `u8(255) + u8(1)`. The text can
++	// become a part of the value of another constant.
++	narrow_ct := g.narrow_int_operation_c_type(id, &node)
++	return if narrow_ct == '' { text } else { '((${narrow_ct})(${text}))' }
+ }
+ 
+ // const_ident_c_name converts const ident c name data for c.
+diff --git a/vlib/v/tests/consts/const_narrow_int_wraps_test.v b/vlib/v/tests/consts/const_narrow_int_wraps_test.v
+index da0a7eba06918dde5526c1604e2d1e2100a2b026..85ac315b190bef4bdc7845212278740dd9515fa7 100644
+--- a/vlib/v/tests/consts/const_narrow_int_wraps_test.v
++++ b/vlib/v/tests/consts/const_narrow_int_wraps_test.v
+@@ -26,3 +26,32 @@ fn test_narrow_integer_constants_in_expressions() {
+ 	assert values[0] == 65534
+ 	assert '${u16_wrapped} ${i16_wrapped} ${i8_wrapped} ${i8_shifted}' == '65534 -32768 1 -32'
+ }
++
++const u8_large = u8(200)
++const u8_sum = u8_large + u8_large
++const i8_low = i8(-128)
++const from_sum = u64(u8_sum) + 1
++const from_half = (u8_large + u8_large) / 2
++const from_comparison = u8_large + u8_large == u8(144)
++const from_complement = int(~u8(0)) - 1
++const from_negation = int(-i8_low)
++const from_difference = u64(u8(1) - u8(2))
++const from_product = int(u8(16) * u8(17))
++const from_shift = int(u8(255) << 4)
++const from_u16 = u64(u16(40000) + u16(40000))
++const in_fixed_array = [u64(u8_sum), u64(~u8(1))]!
++
++// The wrapped value is also the one that another constant reads.
++fn test_narrow_integer_constants_inside_other_constants() {
++	assert u8_sum == 144
++	assert from_sum == 145
++	assert from_half == 72
++	assert from_comparison
++	assert from_complement == 254
++	assert from_negation == -128
++	assert from_difference == 255
++	assert from_product == 16
++	assert from_shift == 240
++	assert from_u16 == 14464
++	assert in_fixed_array == [u64(144), 254]!
++}

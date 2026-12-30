@@ -1,0 +1,16 @@
+fn main() {
+	a := i8(100)
+	add := int(a + a)
+	sub := int(-a - a)
+	mul := int(a * a)
+	shl := int(a << 1)
+	not := int(~a)
+	low := i8(-128)
+	neg := int(-low)
+	println(add)
+	println(sub)
+	println(mul)
+	println(shl)
+	println(not)
+	println(neg)
+}

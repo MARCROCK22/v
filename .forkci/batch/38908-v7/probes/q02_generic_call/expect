@@ -1,0 +1,31 @@
+guard Call,Call
+mapm Call,Call
+mapn Call
+closure Call,Call
+var Call,Call
+mutvar Call
+pair Call
+refvar Call
+iff Call,Call
+ifor Call
+take Call,Call
+typed Call,Call
+two Call,[]Call
+mapit Call
+first Call
+slice Call
+dictidx Call
+held Call
+heldnew Call
+heldinit Call
+assoc Call,Call
+decl Call,Call
+assign Call,Call
+append Call,Call
+derefcall Call
+mkif Call,Call
+many Call 2Call 1
+manyif Call 2
+anym true
+filterm 1
+orm Call,Call
