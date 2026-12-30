@@ -1,0 +1,2 @@
+vlib/v/tests/generics/generics_return_generics_struct_test.v
+vlib/v/transform/monomorphize.v
