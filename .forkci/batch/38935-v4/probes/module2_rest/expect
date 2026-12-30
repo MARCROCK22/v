@@ -1,0 +1,11 @@
+[other(1)]
+{'k': other(2)} [other(3), other(4)]
+[other(1)] {'k': other(2)} [other(3), other(4)]
+[other(1)]
+{'k': other(2)}
+[main(5)]
+[other(1)]
+{'k': other(2)}
+[other(3), other(4)]
+[other(1)]
+done

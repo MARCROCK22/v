@@ -1,0 +1,196 @@
+diff --git a/vlib/v/parser/parser.v b/vlib/v/parser/parser.v
+index 5e80618ce75b3006bfdf8b1af1a8a1458fe18f35..ba48ba354748f56bf9e5af39ecd7f4839271f08a 100644
+--- a/vlib/v/parser/parser.v
++++ b/vlib/v/parser/parser.v
+@@ -9218,10 +9218,11 @@ fn (mut p Parser) parse_comptime_expr() flat.NodeId {
+ 		p.next()
+ 		type_expr := p.parse_comptime_type_arg()
+ 		p.check(.rpar)
++		// The marker has the type of its operand, so it gets no `typ`: a clone of a generic
++		// function would take that as the type of `item := $zero(Item)`.
+ 		return p.a.add_node(flat.Node{
+ 			kind:           .string_literal
+ 			value:          '__v_comptime_${name}'
+-			typ:            flat.source_type_string
+ 			children_start: p.add_child(type_expr)
+ 			children_count: 1
+ 		})
+@@ -9459,6 +9460,9 @@ fn (mut p Parser) parse_comptime_type_arg() flat.NodeId {
+ 				source_value: typ
+ 			})
+ 		}
++		if p.comptime_type_arg_is_qualified() {
++			return p.parse_qualified_comptime_type_arg()
++		}
+ 		id := p.expr(.lowest)
+ 		node := p.a.node(id)
+ 		if node.kind == .ident && is_builtin_type(node.value_text())
+@@ -9495,6 +9499,37 @@ fn (mut p Parser) parse_comptime_type_arg() flat.NodeId {
+ 	})
+ }
+ 
++// comptime_type_arg_is_qualified reports whether the operand of `$zero` or `$new` starts with
++// the name of an imported module or `C`, as in `shapes.Value`, and not with a value.
++fn (mut p Parser) comptime_type_arg_is_qualified() bool {
++	if p.tok != .name || (p.lit != 'C' && !p.imported_module_names[p.lit])
++		|| p.is_local_binding(p.lit) || p.peek() != .dot {
++		return false
++	}
++	mut lookahead := p.s
++	return lookahead.scan() == .name
++}
++
++// parse_qualified_comptime_type_arg keeps `shapes.Value` as one type name. As an expression it
++// would be a selector, whose base `shapes` is no type. The type can have accessors after it, as
++// in `shapes.Value.unaliased_typ`.
++fn (mut p Parser) parse_qualified_comptime_type_arg() flat.NodeId {
++	mut name := p.lit
++	p.next()
++	p.next() // skip `.`
++	name += '.' + p.lit
++	p.next()
++	name += p.parse_type_generic_suffix()
++	mut id := p.add_node(flat.Node{
++		kind:         .ident
++		source_value: flat.source_type_id(name)
++	})
++	for p.tok == .dot {
++		id = p.selector_or_method(id)
++	}
++	return id
++}
++
+ fn (mut p Parser) comptime_type_arg_has_empty_literal_suffix() bool {
+ 	mut look := scanner.new_scanner(p.prefs, .normal)
+ 	look.init(p.s.current_file(), p.s.src)
+@@ -13001,7 +13036,6 @@ fn (mut p Parser) expr_with_lhs_context(first flat.NodeId, min_bp token.BindingP
+ 				lhs = p.add_node_from(flat.Node{
+ 					kind:           .string_literal
+ 					value:          '__v_comptime_zero'
+-					typ:            flat.source_type_string
+ 					children_start: p.add_child(lhs)
+ 					children_count: 1
+ 				}, lhs)
+diff --git a/vlib/v/parser/source_value_test.v b/vlib/v/parser/source_value_test.v
+index d36402af464aa7362f8b068f980c94fc9acace71..f5c1a34afaa50466cb0560ebd8dc0f66bcb4419d 100644
+--- a/vlib/v/parser/source_value_test.v
++++ b/vlib/v/parser/source_value_test.v
+@@ -58,6 +58,40 @@ fn test_parser_type_only_generic_arguments_keep_their_original_ids() {
+ 	}
+ }
+ 
++fn test_parser_qualified_comptime_type_argument_is_one_type() {
++	name := 'argument.v'
++	mut p := Parser.new(pref.new_preferences())
++	mut files := token.FileSet.new()
++	for spelling in ['shapes.Value', 'shapes.Box[int]', 'C.tm'] {
++		file := files.add_file(name, spelling.len)
++		p.reset_file_state(name)
++		p.imported_module_names['shapes'] = true
++		p.s.init(file, spelling)
++		p.next()
++		node := p.a.node(p.parse_comptime_type_arg())
++		assert node.kind == .ident
++		assert node.source_value_id() == flat.source_type_id(spelling)
++		assert p.diagnostics.len == 0, p.diagnostics.str()
++	}
++	// The accessors after a type and the fields of a value with the name of a module.
++	for spelling in ['shapes.Value.unaliased_typ', 'field.typ'] {
++		file := files.add_file(name, spelling.len)
++		p.reset_file_state(name)
++		p.imported_module_names['shapes'] = true
++		p.imported_module_names['field'] = true
++		p.begin_local_binding_scope()
++		p.declare_local_binding('field')
++		p.s.init(file, spelling)
++		p.next()
++		node := p.a.node(p.parse_comptime_type_arg())
++		p.end_local_binding_scope()
++		assert node.kind == .selector
++		assert node.value_text() == spelling.all_after_last('.')
++		assert p.a.child_node(node, 0).value_text() == spelling.all_before_last('.')
++		assert p.diagnostics.len == 0, p.diagnostics.str()
++	}
++}
++
+ fn test_parser_sum_variants_store_original_type_ids() {
+ 	for formatter in [false, true] {
+ 		mut prefs := pref.new_preferences()
+diff --git a/vlib/v/tests/comptime/comptime_accessor_helper/helper.v b/vlib/v/tests/comptime/comptime_accessor_helper/helper.v
+index 74000026288bb3f79221c802b4bd9bf069592ff9..2ffe9ab5835c98211dd5345430d7b765af548a25 100644
+--- a/vlib/v/tests/comptime/comptime_accessor_helper/helper.v
++++ b/vlib/v/tests/comptime/comptime_accessor_helper/helper.v
+@@ -3,3 +3,26 @@ module comptime_accessor_helper
+ pub fn zero_option_payload[T](x ?T) {
+ 	_ := '__v_comptime_zero'
+ }
++
++pub type Value = int | string
++
++pub struct Item {
++pub:
++	n int = 7
++}
++
++pub struct Pair[T] {
++pub:
++	first  T
++	second int = 9
++}
++
++pub fn zero_item_n[T](_ T) int {
++	item := $zero(Item)
++	return item.n
++}
++
++pub fn new_item_n[T](_ T) int {
++	item := $new(Item)
++	return item.n
++}
+diff --git a/vlib/v/tests/comptime/comptime_type_accessors_zero_new_test.v b/vlib/v/tests/comptime/comptime_type_accessors_zero_new_test.v
+index e061e6f88f435d74e2a05b77b2b6de2248cb6b2c..b8edeaeeb8d0a4346b4254fd810804f2f7914684 100644
+--- a/vlib/v/tests/comptime/comptime_type_accessors_zero_new_test.v
++++ b/vlib/v/tests/comptime/comptime_type_accessors_zero_new_test.v
+@@ -188,3 +188,42 @@ fn test_inline_type_accessor_zero_init_can_cross_module_privacy() {
+ 	opt := maybe_private_payload()
+ 	comptime_accessor_helper.zero_option_payload(opt)
+ }
++
++struct Issue39047Item {
++	n int = 3
++}
++
++fn issue39047_zero_n[T](_ T) int {
++	item := $zero(Issue39047Item)
++	return item.n
++}
++
++fn issue39047_new_n[T](_ T) int {
++	item := $new(Issue39047Item)
++	return item.n
++}
++
++fn issue39047_zero_is_int[T](_ T) bool {
++	value := $zero(comptime_accessor_helper.Value)
++	return value is int
++}
++
++fn test_zero_and_new_of_a_concrete_type_in_a_generic_function() {
++	assert issue39047_zero_n('a') == 3
++	assert issue39047_new_n('a') == 3
++	assert issue39047_zero_is_int('a')
++	assert comptime_accessor_helper.zero_item_n('a') == 7
++	assert comptime_accessor_helper.new_item_n(1.5) == 7
++}
++
++fn test_zero_and_new_of_an_imported_type() {
++	value := $zero(comptime_accessor_helper.Value)
++	assert value is int
++	item := $zero(comptime_accessor_helper.Item)
++	assert item.n == 7
++	new_item := $new(comptime_accessor_helper.Item)
++	assert new_item.n == 7
++	pair := $zero(comptime_accessor_helper.Pair[string])
++	assert pair.first == ''
++	assert pair.second == 9
++}
