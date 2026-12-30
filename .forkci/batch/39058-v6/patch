@@ -1,0 +1,664 @@
+diff --git a/vlib/v/tests/options/option_none_guard_return_unwrap_test.v b/vlib/v/tests/options/option_none_guard_return_unwrap_test.v
+index 51f16d42a14b1204d0cc19234157cd0f9ac8322f..74217b0639bf05bcff1b283fd666236b38eb2833 100644
+--- a/vlib/v/tests/options/option_none_guard_return_unwrap_test.v
++++ b/vlib/v/tests/options/option_none_guard_return_unwrap_test.v
+@@ -77,3 +77,190 @@ fn test_option_none_guard_return_unwrap_for_args_and_casts() {
+ 	assert guarded_cat_closure_arg_state() == 1
+ 	assert guarded_cat_generic_closure_arg_state() == 1
+ }
++
++type NoneGuardValue = NoneGuardCat | int
++
++struct NoneGuardCounter {
++mut:
++	left ?int
++}
++
++fn none_guard_next(n int) int {
++	return n + 1
++}
++
++fn test_guard_unwraps_in_fn_literal() {
++	show := fn (o ?int) string {
++		if o == none {
++			return 'none'
++		}
++		y := o
++		return '${o + 1} ${none_guard_next(o)} ${y * 2}'
++	}
++	assert show(3) == '4 4 6'
++	assert show(none) == 'none'
++	field := fn (o ?NoneGuardCat) int {
++		if o != none {
++		} else {
++			return -1
++		}
++		return o.state + none_guard_cat_state(o)
++	}
++	assert field(NoneGuardCat{ state: 2 }) == 4
++	assert field(none) == -1
++	variant := fn (v NoneGuardValue) int {
++		if v !is NoneGuardCat {
++			return -1
++		}
++		return [v, NoneGuardValue(7)].len
++	}
++	assert variant(NoneGuardCat{ state: 5 }) == 2
++	assert variant(7) == -1
++}
++
++fn test_mut_option_param_of_fn_literal_stays_option_after_guard() {
++	state := fn (mut o ?NoneGuardCat) int {
++		if o == none {
++			return -1
++		}
++		cat := o or { return -2 }
++		o = none
++		if left := o {
++			return left.state
++		}
++		return cat.state
++	}
++	mut cat := ?NoneGuardCat(NoneGuardCat{ state: 3 })
++	assert state(mut cat) == 3
++	assert state(mut cat) == -1
++}
++
++fn test_guard_in_fn_literal_ends_with_it() {
++	o := ?int(none)
++	first := fn (o ?int) int {
++		if o == none {
++			return 0
++		}
++		return o
++	}
++	assert first(3) == 3
++	assert o or { 8 } == 8
++	redundant := fn (o ?int) int {
++		if o == none {
++			return 0
++		}
++		return o or { 9 }
++	}
++	assert redundant(4) == 4
++	assert redundant(none) == 0
++	redundant_guard := fn (o ?int) int {
++		if o == none {
++			return 0
++		}
++		if v := o {
++			return v
++		}
++		return 9
++	}
++	assert redundant_guard(5) == 5
++	assert redundant_guard(none) == 0
++}
++
++fn none_guard_or_minus_one(o ?int) int {
++	return o or { -1 }
++}
++
++fn none_guard_maybe(n int) ?int {
++	if n < 0 {
++		return none
++	}
++	return n
++}
++
++fn test_guard_in_fn_literal_does_not_narrow_names_of_inner_fn_literal() {
++	texts := fn (o ?int) string {
++		if o == none {
++			return 'none'
++		}
++		text_param := fn (o string) int {
++			return o.len
++		}
++		option_param := fn (o ?int) int {
++			return none_guard_or_minus_one(o)
++		}
++		option_or := fn (o ?int) int {
++			return o or { 7 }
++		}
++		variable := fn () int {
++			o := 'four'
++			return o.len
++		}
++		lambda := ['a', 'bc'].map(|o| o.len)
++		return '${text_param('abc')} ${option_param(none)} ${option_or(none)} ${variable()} ${lambda} ${o + 1}'
++	}
++	assert texts(3) == '3 -1 7 4 [1, 2] 4'
++	assert texts(none) == 'none'
++}
++
++fn test_guard_in_fn_literal_after_guard_of_enclosing_function() {
++	mut o := none_guard_maybe(3)
++	if o == none {
++		assert false
++		return
++	}
++	o = none_guard_maybe(4)
++	or_block := fn [o] () int {
++		if o == none {
++			return -5
++		}
++		return o or { 0 }
++	}
++	assert or_block() == 4
++	if_guard := fn (o ?int) int {
++		if o == none {
++			return -5
++		}
++		if v := o {
++			return v
++		}
++		return 0
++	}
++	assert if_guard(6) == 6
++	assert if_guard(none) == -5
++}
++
++fn test_copy_in_loop_of_fn_literal_stays_option() {
++	sum := fn (start ?int) int {
++		mut cur := start
++		if cur == none {
++			return -5
++		}
++		mut n := 0
++		for _ in 0 .. 5 {
++			y := cur
++			n += none_guard_or_minus_one(y)
++			cur = none_guard_maybe(none_guard_or_minus_one(cur) - 1)
++		}
++		return n
++	}
++	assert sum(3) == 5
++	assert sum(none) == -5
++	sum_field := fn (start ?int) int {
++		mut counter := NoneGuardCounter{
++			left: start
++		}
++		if counter.left == none {
++			return -5
++		}
++		first := counter.left
++		mut n := first * 100
++		for _ in 0 .. 5 {
++			left := counter.left
++			n += none_guard_or_minus_one(left)
++			counter.left = none_guard_maybe(none_guard_or_minus_one(left) - 1)
++		}
++		return n
++	}
++	assert sum_field(3) == 305
++	assert sum_field(none) == -5
++}
+diff --git a/vlib/v/transform/fn.v b/vlib/v/transform/fn.v
+index 7c728e6cccb5b4268a9e8d88ec749cfc7de8adde..542fc9165939e2e9a2914b0ba3b6e0470b342049 100644
+--- a/vlib/v/transform/fn.v
++++ b/vlib/v/transform/fn.v
+@@ -12802,6 +12802,7 @@ fn (mut t Transformer) lift_fn_literal(_id NodeId, node Node) NodeId {
+ 	saved_fn_name := t.cur_fn_name
+ 	saved_ret_type := t.cur_fn_ret_type
+ 
++	outer_smartcasts := t.enter_fn_literal_smartcasts(capture_names, param_names)
+ 	saved_locals := t.detach_function_local_state()
+ 	t.cur_fn_name = name
+ 	t.set_cur_fn_ret_type(ret_type)
+@@ -12925,6 +12926,7 @@ fn (mut t Transformer) lift_fn_literal(_id NodeId, node Node) NodeId {
+ 	t.pending_stmts = outer_pending
+ 	t.fn_body_locals_in_scope = outer_locals_in_scope
+ 	t.restore_function_local_state(saved_locals)
++	t.leave_fn_literal_smartcasts(outer_smartcasts)
+ 	t.cur_fn_name = saved_fn_name
+ 	t.set_cur_fn_ret_type(saved_ret_type)
+ 	mut all_ids := []NodeId{cap: param_ids.len + entry_decls.len + new_body.len}
+diff --git a/vlib/v/transform/transform.v b/vlib/v/transform/transform.v
+index f2536fff8d4d71e8fe44d39617ccbd64452ee718..b802185d5d7adaab53fbc95214e55fced7ce5459 100644
+--- a/vlib/v/transform/transform.v
++++ b/vlib/v/transform/transform.v
+@@ -24002,6 +24002,69 @@ fn (mut t Transformer) restore_shadowed_smartcast_state(name string, base_smartc
+ 	t.smartcast_stack = t.non_invalidated_smartcasts(base_smartcasts)
+ }
+ 
++// FnLiteralSmartcasts keeps what the enclosing function has narrowed, while the body of a
++// function literal is transformed.
++struct FnLiteralSmartcasts {
++	is_saved    bool
++	captures    []string
++	params      []string
++	contexts    []SmartcastContext
++	invalidated map[string]bool
++	event_ids   map[string]int
++	event_start int
++}
++
++// hides_from_fn_literal reports whether the variable of `key` is a variable of the enclosing
++// function that the literal does not capture. The body can declare another one with its name.
++fn (t &Transformer) hides_from_fn_literal(key string, saved FnLiteralSmartcasts) bool {
++	name := key.all_before('.').all_before('[')
++	return name in saved.params || (name !in saved.captures && t.var_type(name) != 0)
++}
++
++// enter_fn_literal_smartcasts leaves only what is narrowed of the captures of a function
++// literal and of the globals. Call it with the variables of the enclosing function.
++fn (mut t Transformer) enter_fn_literal_smartcasts(captures []string, params []string) FnLiteralSmartcasts {
++	if t.smartcast_stack.len == 0 && t.invalidated_smartcasts.len == 0 {
++		return FnLiteralSmartcasts{}
++	}
++	saved := FnLiteralSmartcasts{
++		is_saved:    true
++		captures:    captures
++		params:      params
++		contexts:    t.smartcast_stack
++		invalidated: t.invalidated_smartcasts.clone()
++		event_ids:   t.smartcast_invalidation_event_ids.clone()
++		event_start: t.smartcast_event_id
++	}
++	mut visible := []SmartcastContext{cap: saved.contexts.len}
++	for sc in saved.contexts {
++		if !t.hides_from_fn_literal(sc.expr_name, saved) {
++			visible << sc
++		}
++	}
++	t.clear_node_type_memo()
++	t.smartcast_stack = visible
++	return saved
++}
++
++// leave_fn_literal_smartcasts restores what the enclosing function had narrowed. A write to a
++// captured variable in the body ends its narrowing, also if the body narrows it again.
++fn (mut t Transformer) leave_fn_literal_smartcasts(saved FnLiteralSmartcasts) {
++	if !saved.is_saved { return }
++	mut invalidated := saved.invalidated.clone()
++	mut event_ids := saved.event_ids.clone()
++	for key, event_id in t.smartcast_invalidation_event_ids {
++		if event_id > saved.event_start && !t.hides_from_fn_literal(key, saved) {
++			invalidated[key] = true
++			event_ids[key] = event_id
++		}
++	}
++	t.clear_node_type_memo()
++	t.invalidated_smartcasts = invalidated.move()
++	t.smartcast_invalidation_event_ids = event_ids.move()
++	t.smartcast_stack = t.non_invalidated_smartcasts(saved.contexts)
++}
++
+ // transform_assert_stmt lowers a value `if`/`match` used as the assert
+ // condition into a temp value (with its guard/branch prelude) before the
+ // assert. Without this, cgen calls `gen_expr` on the bare `if`-expression,
+diff --git a/vlib/v/types/checker.v b/vlib/v/types/checker.v
+index c2f90368a2aa491c8c6a672b4494d0acbeabe767..b0a797b9d5967f6e5b4a800d77c7f005b0e19dac 100644
+--- a/vlib/v/types/checker.v
++++ b/vlib/v/types/checker.v
+@@ -887,6 +887,7 @@ mut:
+ 	pointer_alias_goto_states                map[string][]map[string][]string
+ 	pointer_alias_backward_goto_targets      map[string]bool
+ 	closure_forbidden_captures               map[string]bool
++	closure_unwrapped_captures               map[string]bool // options the enclosing function had unwrapped, see legacy_option_unwrap_covers
+ 	local_decl_rhs_by_name                   map[string][]LocalDeclRhs
+ 	// prealloc/arena scope epoch lint state
+ 	scope_alloc_locals               map[string]int // local name -> allocation epoch
+@@ -964,6 +965,7 @@ fn (mut ctx FunctionCheckContext) reset_for_sibling_check() {
+ 	ctx.pointer_alias_goto_states.clear()
+ 	ctx.pointer_alias_backward_goto_targets.clear()
+ 	ctx.closure_forbidden_captures.clear()
++	ctx.closure_unwrapped_captures.clear()
+ 	ctx.local_decl_rhs_by_name.clear()
+ 	ctx.scope_alloc_locals.clear()
+ 	ctx.scope_epoch_stack = []int{}
+@@ -1029,6 +1031,7 @@ fn clone_function_check_context(src FunctionCheckContext) FunctionCheckContext {
+ 		pointer_alias_goto_states:                clone_pointer_alias_goto_states(src.pointer_alias_goto_states)
+ 		pointer_alias_backward_goto_targets:      src.pointer_alias_backward_goto_targets.clone()
+ 		closure_forbidden_captures:               src.closure_forbidden_captures.clone()
++		closure_unwrapped_captures:               src.closure_unwrapped_captures.clone()
+ 		local_decl_rhs_by_name:                   src.local_decl_rhs_by_name.clone()
+ 		scope_alloc_locals:                       src.scope_alloc_locals.clone()
+ 		scope_epoch_stack:                        src.scope_epoch_stack.clone()
+diff --git a/vlib/v/types/checker_comptime.v b/vlib/v/types/checker_comptime.v
+index f8c084071bb3a230ee16ffdb986935de48bfb5ff..6fa7e140b3b8e1284e4c899dcf81c516f0b28083 100644
+--- a/vlib/v/types/checker_comptime.v
++++ b/vlib/v/types/checker_comptime.v
+@@ -11093,13 +11093,18 @@ fn (mut tc TypeChecker) check_or_expr(id flat.NodeId, node flat.Node) {
+ // branch of a two-branch `if x == none {} else {}`, and after an `if x == none { return }`
+ // guard. V3 also narrows in `for x != none` loops, in the right operand of `&&`/`||`,
+ // and after compound guards, where code written for 0.5.2 still had to use `x or {}`.
+-// There the unwrap is accepted; its fallback is unreachable.
++// There the unwrap is accepted; its fallback is unreachable. So it is after a guard in the
++// body of a function literal, which V3 did not use to narrow `x`.
+ fn (tc &TypeChecker) is_legacy_redundant_option_unwrap(id flat.NodeId, node flat.Node) bool {
+ 	declared := tc.cur_scope.lookup_id(node.name_id()) or { return true }
+ 	if unalias_type(declared) !is OptionType {
+ 		return true
+ 	}
+-	name := node.value
++	return tc.legacy_option_unwrap_covers(id, node.value)
++}
++
++// legacy_option_unwrap_covers reports whether V 0.5.2 unwrapped the option `name` at `id`.
++fn (tc &TypeChecker) legacy_option_unwrap_covers(id flat.NodeId, name string) bool {
+ 	mut current := id
+ 	mut parent_id := tc.direct_parent_id(current)
+ 	for tc.valid_node_id(parent_id) {
+@@ -11115,6 +11120,10 @@ fn (tc &TypeChecker) is_legacy_redundant_option_unwrap(id flat.NodeId, node flat
+ 				&& tc.is_none_eq_check_of(cond_id, name) {
+ 				return true
+ 			}
++		} else if parent.kind == .fn_literal {
++			// A guard in the body itself does not count. What the enclosing function
++			// unwraps does, if it still did where the literal is written.
++			return tc.fn_context.closure_unwrapped_captures[name]
+ 		} else {
+ 			for sibling_id in tc.a.children_of(parent) {
+ 				if sibling_id == current {
+@@ -14566,7 +14575,11 @@ fn (mut tc TypeChecker) check_fn_literal(id flat.NodeId, node flat.Node) {
+ 	saved_fn_context := tc.fn_context
+ 	// Keep the pattern before the closure switches to its own condition bindings.
+ 	mut captured_interface_value_patterns := map[string]bool{}
++	mut unwrapped_captures := map[string]bool{}
+ 	for name, _ in explicit_captures {
++		if name in tc.smartcasts && tc.legacy_option_unwrap_covers(id, name) {
++			unwrapped_captures[name] = true
++		}
+ 		for key, _ in tc.smartcasts {
+ 			if key == name || key.starts_with('${name}.') || key.starts_with('${name}[') {
+ 				captured_interface_value_patterns[key] = tc.interface_smartcast_uses_value_pattern_for_key(id, key)
+@@ -14616,6 +14629,7 @@ fn (mut tc TypeChecker) check_fn_literal(id flat.NodeId, node flat.Node) {
+ 	tc.fn_context.closure_copy_owners = closure_copy_owners.clone()
+ 	tc.fn_context.captured_interface_value_patterns = captured_interface_value_patterns
+ 	tc.fn_context.closure_forbidden_captures = forbidden_captures.clone()
++	tc.fn_context.closure_unwrapped_captures = unwrapped_captures.move()
+ 	tc.fn_context.method_value_stack_mut_owners =
+ 		saved_fn_context.method_value_stack_mut_owners.clone()
+ 	tc.fn_context.pointer_binding_value_keys =
+@@ -14661,13 +14675,50 @@ fn (mut tc TypeChecker) check_fn_literal(id flat.NodeId, node flat.Node) {
+ 	// bound, so `fn (x string) typeof(x)` names the parameter, not an outer `x`.
+ 	tc.check_inferred_type_witnesses(node.typ)
+ 	tc.fn_context.return_type = tc.parse_type(node.typ)
++	// The body starts with what the enclosing function narrowed, without the variables that it
++	// does not capture: its own parameters and variables can have the same names.
++	mut hidden_smartcasts := map[string]Type{}
++	for key, typ in tc.smartcasts {
++		name := smartcast_key_variable(key)
++		if forbidden_captures[name] || name in param_names {
++			hidden_smartcasts[key] = typ
++		}
++	}
++	for key, _ in hidden_smartcasts {
++		tc.smartcasts.delete(key)
++	}
++	// The transformer reads a `mut o ?T` parameter of a literal always as the option.
++	mut mut_option_params := []string{}
++	for name, typ in tc.fn_context.mut_param_base_types {
++		if name in param_names && unalias_type(typ) is OptionType {
++			mut_option_params << name
++		}
++	}
++	mut outer_smartcasts := clone_smartcasts(tc.smartcasts)
+ 	for child_id in tc.a.children_of(&node) {
+ 		child := tc.a.nodes[int(child_id)]
+ 		if child.kind == .param || child.kind == .ident {
+ 			continue
+ 		}
+ 		tc.check_stmt_node(child_id)
++		if outer_smartcasts.len > 0 {
++			// What a write in the body ends stays ended, also if a later guard narrows again.
++			for key in outer_smartcasts.keys() {
++				if key !in tc.smartcasts {
++					outer_smartcasts.delete(key)
++				}
++			}
++		}
++		tc.apply_fn_literal_guard_smartcasts(child_id)
++		for name in mut_option_params {
++			tc.smartcasts.delete(name)
++		}
+ 	}
++	// What a statement of the body narrows (`if o == none { return }`) holds up to its end.
++	for key, typ in hidden_smartcasts {
++		outer_smartcasts[key] = typ
++	}
++	tc.smartcasts = outer_smartcasts.move()
+ 	return_type := unalias_type(tc.parse_type(node.typ))
+ 	if !type_allows_implicit_return(return_type) && !missing_capture_generic {
+ 		mut body_start := 0
+@@ -14973,16 +15024,27 @@ fn (mut tc TypeChecker) check_lambda_expr(id flat.NodeId, node flat.Node) {
+ 	tc.fn_context.method_value_stack_mut_owners =
+ 		saved_fn_context.method_value_stack_mut_owners.clone()
+ 	tc.fn_context.closure_forbidden_captures = forbidden_captures.clone()
++	tc.fn_context.closure_unwrapped_captures = saved_fn_context.closure_unwrapped_captures.clone()
+ 	tc.fn_context.lambda_no_captures = tc.checker_fixture_mode
+ 	$if ownership ? {
+ 		tc.ownership_begin_lambda_expr(id, node)
+ 	}
+ 	tc.push_scope()
++	// A parameter is not narrowed by what the enclosing function did with its name.
++	mut hidden_smartcasts := map[string]Type{}
+ 	for i in 0 .. node.children_count - 1 {
+ 		child_id := tc.a.child(&node, i)
+ 		child := tc.a.node(child_id)
+ 		if child.kind == .ident && child.value.len > 0 {
+ 			tc.check_local_binding_global_shadowing(child_id)
++			if tc.smartcasts.len > 0 {
++				for key in tc.smartcasts.keys() {
++					if smartcast_key_variable(key) == child.value {
++						hidden_smartcasts[key] = tc.smartcasts[key] or { continue }
++						tc.smartcasts.delete(key)
++					}
++				}
++			}
+ 			param_type := if i < expected_fn.params.len {
+ 				fn_compatible_param_type(expected_fn, i)
+ 			} else {
+@@ -15030,6 +15092,9 @@ fn (mut tc TypeChecker) check_lambda_expr(id flat.NodeId, node flat.Node) {
+ 		&& !tc.type_compatible(body_type, expected_fn.return_type) {
+ 		tc.record_error_at(.return_mismatch, 'cannot use `${body_type.name()}` as type `${expected_fn.return_type.name()}` in return argument', body_id, tc.a.node(body_id).pos)
+ 	}
++	for key, typ in hidden_smartcasts {
++		tc.smartcasts[key] = typ
++	}
+ 	tc.pop_scope()
+ 	$if ownership ? {
+ 		tc.ownership_end_fn()
+@@ -18470,7 +18535,8 @@ fn (mut tc TypeChecker) decl_assign_inferred_type(rhs_id flat.NodeId) Type {
+ 	}
+ 	if smartcast := tc.smartcast_type(rhs_id) {
+ 		if rhs.kind == .ident && tc.lexical_smartcast_type(rhs_id, rhs.value) == none
+-			&& !tc.none_guard_fallthrough_unwraps(rhs_id, rhs.value)
++			&& (!tc.none_guard_fallthrough_unwraps(rhs_id, rhs.value)
++				|| tc.fn_literal_guard_may_end(rhs_id, rhs.value))
+ 			&& !(tc.comptime_static_depth > 0 && tc.cur_comptime_variant_loop_vars.len > 0) {
+ 			// A guard/assert fallthrough narrows reads of the original binding, but V1
+ 			// infers a new declaration from its declared type. Lexical branch and loop
+@@ -18478,6 +18544,16 @@ fn (mut tc TypeChecker) decl_assign_inferred_type(rhs_id flat.NodeId) Type {
+ 			// narrowed type.
+ 			return tc.cur_scope.lookup_id(rhs.name_id()) or { return smartcast }
+ 		}
++		if rhs.kind in [.selector, .index] {
++			key := tc.expr_key(rhs_id)
++			if tc.fn_literal_guard_may_end(rhs_id, key)
++				&& tc.lexical_smartcast_type(rhs_id, key) == none {
++				if declared := tc.declared_receiver_expr_type(rhs_id) {
++					tc.register_synth_type(rhs_id, declared)
++					return declared
++				}
++			}
++		}
+ 		return smartcast
+ 	}
+ 	ident_id := tc.unwrap_value_expr_id(rhs_id)
+diff --git a/vlib/v/types/checker_tail.v b/vlib/v/types/checker_tail.v
+index fafbec7a3b4e733df8ceae9f0895e8ab8700207e..b44d8b006db34c76d6ea2eebb44d494057a07ba0 100644
+--- a/vlib/v/types/checker_tail.v
++++ b/vlib/v/types/checker_tail.v
+@@ -20657,6 +20657,13 @@ fn clone_unsafe_alias_owners(src map[string]bool) map[string]bool {
+ 	return src.clone()
+ }
+ 
++// smartcast_key_variable returns the variable that a narrowed expression starts with: `b` for
++// `b`, `b.v` and `b[0]`.
++fn smartcast_key_variable(key string) string {
++	end := key.index_any('.[')
++	return if end < 0 { key } else { key[..end] }
++}
++
+ // clone_smartcasts supports clone smartcasts handling for types.
+ fn clone_smartcasts(src map[string]Type) map[string]Type {
+ 	mut dst := map[string]Type{}
+diff --git a/vlib/v/types/checker_tail_stmt.v b/vlib/v/types/checker_tail_stmt.v
+index 6dd8416c15be7ae6814c208821d0bb46750b5f99..cc663621a1218dc1960816d0f14a360029cea96a 100644
+--- a/vlib/v/types/checker_tail_stmt.v
++++ b/vlib/v/types/checker_tail_stmt.v
+@@ -830,16 +830,7 @@ fn (mut tc TypeChecker) apply_post_statement_smartcasts(id flat.NodeId) {
+ 		return
+ 	}
+ 	condition_id := tc.a.child(node, 0)
+-	bindings := if node.kind == .if_expr {
+-		tc.post_if_exit_smartcasts(node, condition_id)
+-	} else {
+-		condition := tc.a.node(condition_id)
+-		if condition.kind == .infix && condition.op in [.eq, .ne]
+-			&& tc.option_none_cmp_binding(condition) != none {
+-			return
+-		}
+-		tc.extract_smartcasts(condition_id)
+-	}
++	bindings := tc.post_statement_smartcasts(node, condition_id)
+ 	if tc.comptime_static_depth > 0 && tc.cur_comptime_variant_loop_vars.len > 0 {
+ 		tc.record_preflight_option_layer(id, condition_id, bindings)
+ 	}
+@@ -850,6 +841,106 @@ fn (mut tc TypeChecker) apply_post_statement_smartcasts(id flat.NodeId) {
+ 	}
+ }
+ 
++// apply_fn_literal_guard_smartcasts applies what a guard of the body of a function literal
++// unwraps, `if x == none { return }`. A value that `is` tests keeps its declared type there, as
++// V3 always did: `[v, Value(3)]` is valid after `if v !is Cat { return }`.
++fn (mut tc TypeChecker) apply_fn_literal_guard_smartcasts(id flat.NodeId) {
++	node := tc.checked_node(id) or { return }
++	if node.kind != .if_expr || node.children_count == 0 {
++		return
++	}
++	condition_id := tc.a.child(node, 0)
++	for binding in tc.post_if_exit_smartcasts(node, condition_id) {
++		if valid_string_data(binding.name)
++			&& !tc.condition_refines_type_of_key(condition_id, binding.name, 0) {
++			tc.smartcasts[binding.name] = binding.typ
++		}
++	}
++}
++
++// post_statement_smartcasts returns what the `if` or `assert` statement `node` narrows for the
++// statements after it.
++fn (tc &TypeChecker) post_statement_smartcasts(node &flat.Node, condition_id flat.NodeId) []LocalBinding {
++	if node.kind == .if_expr {
++		return tc.post_if_exit_smartcasts(node, condition_id)
++	}
++	condition := tc.a.node(condition_id)
++	if condition.kind == .infix && condition.op in [.eq, .ne]
++		&& tc.option_none_cmp_binding(condition) != none {
++		return []LocalBinding{}
++	}
++	return tc.extract_smartcasts(condition_id)
++}
++
++// fn_literal_guard_may_end reports whether what a statement in the body of a function literal
++// narrows, like `if h.o == none { return }`, can end before `key` is read again at `id`: in a
++// loop that writes `key`, in a `defer` block with a later write, and after a label. V3 did not
++// use to apply these guards, so a copy keeps the declared type there.
++fn (tc &TypeChecker) fn_literal_guard_may_end(id flat.NodeId, key string) bool {
++	if isnil(tc.fn_context.closure_scope) || key.len == 0 || !valid_string_data(key) {
++		return false
++	}
++	mut may_end := false
++	mut is_deferred := false
++	mut current := id
++	mut parent_id := tc.direct_parent_id(current)
++	for _ in 0 .. 1024 {
++		parent := tc.checked_node(parent_id) or { return false }
++		if parent.kind in [.block, .fn_literal, .match_branch, .for_stmt, .for_in_stmt, .lock_expr,
++			.defer_stmt, .select_branch] {
++			first := if parent.kind == .for_stmt {
++				3
++			} else if parent.kind == .for_in_stmt {
++				parent.value.int()
++			} else {
++				0
++			}
++			mut index := first
++			for index < parent.children_count && tc.a.child(parent, index) != current {
++				index++
++			}
++			if is_deferred && !may_end {
++				for i in index + 1 .. parent.children_count {
++					if tc.subtree_assigns_key(tc.a.child(parent, i), key) {
++						may_end = true
++						break
++					}
++				}
++			}
++			for i := index - 1; i >= first; i-- {
++				sibling_id := tc.a.child(parent, i)
++				sibling := tc.a.node(sibling_id)
++				if sibling.kind in [.if_expr, .assert_stmt] && sibling.children_count > 0 {
++					condition_id := tc.a.child(sibling, 0)
++					if tc.condition_may_smartcast_key(condition_id, key)
++						&& tc.post_statement_smartcasts(sibling, condition_id).any(it.name == key) {
++						// V3 always applied the guards of the blocks inside the body.
++						return may_end && parent.kind == .fn_literal
++							&& !tc.condition_refines_type_of_key(condition_id, key, 0)
++					}
++				}
++				if tc.has_goto_nodes && sibling.kind == .label_stmt {
++					may_end = true
++				}
++				if tc.subtree_assigns_key(sibling_id, key) {
++					return false
++				}
++			}
++			if parent.kind == .defer_stmt {
++				is_deferred = true
++			} else if parent.kind in [.for_stmt, .for_in_stmt] && !may_end {
++				may_end = tc.subtree_assigns_key(parent_id, key)
++			}
++		}
++		if parent.kind in [.fn_decl, .fn_literal, .lambda_expr] {
++			return false
++		}
++		current = parent_id
++		parent_id = tc.direct_parent_id(current)
++	}
++	return false
++}
++
+ // none_guard_fallthrough_unwraps reports whether the option `key` read at `id`
+ // is unwrapped by an earlier `if key == none { return }` statement. V1 exposes
+ // that unwrap to new declarations (`y := key` gets the option's base type), unlike
+@@ -910,8 +1001,8 @@ fn (tc &TypeChecker) none_guard_fallthrough_unwraps_in_layer(id flat.NodeId, key
+ 	mut parent_id := tc.direct_parent_id(current)
+ 	for _ in 0 .. 1024 {
+ 		parent := tc.checked_node(parent_id) or { return false }
+-		if parent.kind in [.block, .fn_decl, .match_branch, .for_stmt, .for_in_stmt, .lock_expr,
+-			.defer_stmt, .select_branch] {
++		if parent.kind in [.block, .fn_decl, .fn_literal, .match_branch, .for_stmt, .for_in_stmt,
++			.lock_expr, .defer_stmt, .select_branch] {
+ 			mut index := -1
+ 			for i in 0 .. parent.children_count {
+ 				if tc.a.child(parent, i) == current {
+@@ -1308,11 +1399,12 @@ fn (mut tc TypeChecker) check_if_guard(id flat.NodeId, node flat.Node) []LocalBi
+ 		}
+ 		// `if x == none {} else if y := x {`: as in V 0.5.2, the none check does
+ 		// not narrow `x` in the condition of the `else if`, so the guard unwraps
+-		// the declared option.
+-		if rhs_type !is OptionType && rhs_type !is ResultType
+-			&& tc.if_guard_follows_none_check(id, rhs_node.value) {
++		// the declared option. So it does where `x or {}` is accepted on a narrowed `x`.
++		if rhs_type !is OptionType && rhs_type !is ResultType {
+ 			if declared := tc.cur_scope.lookup_id(rhs_node.name_id()) {
+-				if declared is OptionType {
++				if declared is OptionType
++					&& (tc.if_guard_follows_none_check(id, rhs_node.value)
++						|| !tc.is_legacy_redundant_option_unwrap(rhs_id, *rhs_node)) {
+ 					rhs_type = declared
+ 				}
+ 			}

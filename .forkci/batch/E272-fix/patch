@@ -1,0 +1,192 @@
+diff --git a/vlib/v/compiler_tests/option_arg_codegen_test.v b/vlib/v/compiler_tests/option_arg_codegen_test.v
+index d42ec90139841a7f9dbde836368add09004f8034..e3ff607f7a96d21187fb599626ef075f61097ea3 100644
+--- a/vlib/v/compiler_tests/option_arg_codegen_test.v
++++ b/vlib/v/compiler_tests/option_arg_codegen_test.v
+@@ -257,3 +257,51 @@ fn main() {
+ 	assert typedef_pos >= 0, c_code
+ 	assert use_pos > typedef_pos, c_code
+ }
++
++fn test_option_type_of_a_generic_body_is_declared() {
++	source := 'struct Vec {
++	x int
++}
++
++fn count[T](list []T) int {
++	o := ?[]T(list)
++	if o != none {
++		return o.len
++	}
++	return -1
++}
++
++fn has[T](list []T) bool {
++	o := ?map[string]T({
++		"a": list[0]
++	})
++	return o != none
++}
++
++struct Box[T] {
++	list []T
++}
++
++fn (b Box[T]) size() int {
++	mut o := ?[]T(b.list)
++	if o != none {
++		return o.len
++	}
++	return -1
++}
++
++fn main() {
++	println(count([1, 2]))
++	println(count([Vec{1}]))
++	println(has(["x"]))
++	println(Box[string]{
++		list: ["a", "b", "c"]
++	}.size())
++}
++'
++	out, c_code := option_arg_compile_and_run('option_type_of_generic_body', source)
++	assert out == '2\n1\ntrue\n3'
++	typedef_pos := c_code.index('typedef struct __Vo_Array {') or { -1 }
++	assert typedef_pos >= 0, c_code
++	assert c_code.count('typedef struct __Vo_Array {') == 1, c_code
++}
+diff --git a/vlib/v/gen/c/cleanc.v b/vlib/v/gen/c/cleanc.v
+index 02c48e4a7c2121367326be3ad7f8f8d8c37526de..222ec301d0b6958f52854a18553b13ee26861a5c 100644
+--- a/vlib/v/gen/c/cleanc.v
++++ b/vlib/v/gen/c/cleanc.v
+@@ -1209,6 +1209,7 @@ mut:
+ 	used_fn_ptr_types              map[string]bool   // signatures referenced by emitted C
+ 	decl_fn_ptr_types              map[string]bool   // the declaration-side ones, see split_body_fn_ptr_types_from_decls
+ 	split_body_fn_ptr_types        bool
++	decl_optional_types            flat.TypeTextBindings
+ 	multi_return_types             []types.Type
+ 	multi_return_type_names        map[string]bool
+ 	multi_return_types_ready       bool
+@@ -4534,6 +4535,7 @@ pub fn (mut g FlatGen) gen_with_used_options(a &flat.FlatAst, used_fns map[strin
+ 	g.fn_ptr_types.clear()
+ 	g.used_fn_ptr_types.clear()
+ 	g.decl_fn_ptr_types.clear()
++	g.decl_optional_types.clear()
+ 	g.split_body_fn_ptr_types = false
+ 	g.multi_return_types = []types.Type{}
+ 	g.multi_return_type_names.clear()
+@@ -5677,7 +5679,7 @@ fn (mut g FlatGen) gen_type_declaration_block() {
+ }
+ 
+ // write_type_declaration_block writes the precomputed parallel block when available,
+-// then supplements it with function-pointer types discovered by body workers.
++// then supplements it with function-pointer and option types discovered by body workers.
+ // `fn_code` and `const_code` are the generated bodies, which tell which anonymous members of
+ // C structs the block declares as the C member types; see write_c_anon_member_defines.
+ fn (mut g FlatGen) write_type_declaration_block(fn_code string, const_code string) {
+@@ -5689,10 +5691,17 @@ fn (mut g FlatGen) write_type_declaration_block(fn_code string, const_code strin
+ 		}
+ 		// Bodies were generated first, but emit what the parallel declaration
+ 		// task would: the block sees only the declaration-side function-pointer
+-		// types, and the ones that only bodies use follow it.
++		// and option types, and the ones that only bodies use follow it.
+ 		mut all_used := g.used_fn_ptr_types.move()
+ 		g.used_fn_ptr_types = g.decl_fn_ptr_types.move()
++		all_optional := g.needed_optional_types.move()
++		g.needed_optional_types = g.decl_optional_types.move()
+ 		g.gen_type_declaration_block()
++		for opt_name, payload_id in all_optional.ids {
++			if !g.needed_optional_types.contains(opt_name) {
++				g.needed_optional_types.set_id(opt_name, payload_id)
++			}
++		}
+ 		for encoded, used in g.used_fn_ptr_types {
+ 			if used {
+ 				all_used[encoded] = true
+@@ -5701,14 +5710,16 @@ fn (mut g FlatGen) write_type_declaration_block(fn_code string, const_code strin
+ 		g.used_fn_ptr_types = all_used.move()
+ 		g.split_body_fn_ptr_types = false
+ 		g.fn_ptr_typedefs()
++		g.late_optional_typedefs()
+ 		return
+ 	}
+ 	g.sb.write_string(g.parallel_type_decls)
+ 	unsafe { g.parallel_type_decls.free() }
+ 	g.parallel_type_decls = ''
+ 	// The parallel declaration task finishes before body-worker state is merged.
+-	// fn_ptr_typedefs deduplicates the precomputed set and emits only late types.
++	// Both deduplicate the precomputed set and emit only late types.
+ 	g.fn_ptr_typedefs()
++	g.late_optional_typedefs()
+ }
+ 
+ fn (mut g FlatGen) gen_vgc_global_array_roots() {
+diff --git a/vlib/v/gen/c/fn_parallel_notd_v3_no_parallel.v b/vlib/v/gen/c/fn_parallel_notd_v3_no_parallel.v
+index 6bb9f303b54c7da840b1761727c2f5e2e201b8f2..9e8a36656c4bc6047af7c820401eb86f0ef450b5 100644
+--- a/vlib/v/gen/c/fn_parallel_notd_v3_no_parallel.v
++++ b/vlib/v/gen/c/fn_parallel_notd_v3_no_parallel.v
+@@ -3128,7 +3128,7 @@ fn (g &FlatGen) parallel_decl_task_planned() bool {
+ // split_body_fn_ptr_types_from_decls is called right before function bodies
+ // are generated when fewer jobs keep the declaration task from running. That
+ // task emits the type declaration block beside the body workers, so it sees
+-// only the function-pointer types used before them; types that only bodies
++// only the function-pointer and option types used before them; types that only bodies
+ // use follow the block. Recording the same set here lets
+ // write_type_declaration_block place every typedef as the task would, making
+ // the generated C independent of the job count.
+@@ -3137,6 +3137,7 @@ fn (mut g FlatGen) split_body_fn_ptr_types_from_decls(n_items int) {
+ 		return
+ 	}
+ 	g.decl_fn_ptr_types = g.used_fn_ptr_types.clone()
++	g.decl_optional_types = g.needed_optional_types.clone()
+ 	g.split_body_fn_ptr_types = true
+ }
+ 
+diff --git a/vlib/v/gen/c/types.v b/vlib/v/gen/c/types.v
+index 9a80e06d8a7324d0a27e4062e107b1fa5a5c2a4b..eda4be0aa099f9f99a41857d17579b80cdba89d2 100644
+--- a/vlib/v/gen/c/types.v
++++ b/vlib/v/gen/c/types.v
+@@ -1177,7 +1177,20 @@ fn (mut g FlatGen) optional_typedefs() {
+ 	// list is available. Revisit that concrete list immediately before emission so
+ 	// every wrapper used by forward_decls() is already defined.
+ 	g.collect_selected_declaration_signature_types()
+-	g.optional_pointer_struct_forward_decls()
++	g.write_optional_typedefs(g.needed_optional_types.keys())
++}
++
++// late_optional_typedefs declares the option and result types that only function bodies
++// use. The parallel declaration task finishes before the body workers report them.
++fn (mut g FlatGen) late_optional_typedefs() {
++	late_names := g.needed_optional_types.keys().filter(it !in g.emitted_optional_types)
++	if late_names.len > 0 {
++		g.write_optional_typedefs(late_names)
++	}
++}
++
++fn (mut g FlatGen) write_optional_typedefs(opt_names []string) {
++	g.optional_pointer_struct_forward_decls(opt_names)
+ 	// An unused generic callback can mention !Payload[T] even though Payload[T]
+ 	// was never materialized. Its function pointer only needs the opaque Result
+ 	// declaration; defining a Result with an incomplete by-value payload would
+@@ -1193,7 +1206,7 @@ fn (mut g FlatGen) optional_typedefs() {
+ 		}
+ 	}
+ 	mut wrote := false
+-	mut names := g.needed_optional_types.keys()
++	mut names := opt_names.clone()
+ 	names.sort()
+ 	for opt_name in names {
+ 		val_type := flat.source_type_name(g.needed_optional_types.value_id(opt_name))
+@@ -1221,10 +1234,10 @@ fn (mut g FlatGen) optional_typedefs() {
+ 
+ // A signature can retain a pointer Result/Option after its unused generic
+ // specialization is discarded. Its pointee needs only an opaque declaration.
+-fn (mut g FlatGen) optional_pointer_struct_forward_decls() {
++fn (mut g FlatGen) optional_pointer_struct_forward_decls(opt_names []string) {
+ 	mut needed := map[string]bool{}
+-	for _, payload_id in g.needed_optional_types.ids {
+-		mut base_id := payload_id
++	for opt_name in opt_names {
++		mut base_id := g.needed_optional_types.value_id(opt_name)
+ 		for flat.source_type_query(base_id).has(.c_pointer_suffix) {
+ 			base_id = flat.source_type_syntax(base_id).c_pointer_base()
+ 		}

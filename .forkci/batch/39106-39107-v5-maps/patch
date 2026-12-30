@@ -1,0 +1,336 @@
+diff --git a/vlib/v/compiler_tests/dump_error_and_fixed_array_codegen_test.v b/vlib/v/compiler_tests/dump_error_and_fixed_array_codegen_test.v
+index abcbcdff80d7c926ba7a06ba94078c67b41421e1..98a00ac41affe19866383bfcc8d2c02a3cd4871f 100644
+--- a/vlib/v/compiler_tests/dump_error_and_fixed_array_codegen_test.v
++++ b/vlib/v/compiler_tests/dump_error_and_fixed_array_codegen_test.v
+@@ -152,6 +152,34 @@ fn test_dump_expr_respects_nop_dump_and_preserves_evaluation() {
+ 	assert dump_expr_compact_c(generated).count('bump(&calls)') == 1, generated
+ }
+ 
++// https://github.com/vlang/v/issues/39106
++fn test_dump_in_the_value_of_a_constant() {
++	dir := os.join_path(os.vtmp_dir(), 'v_dump_const_${tempname.unique_token()}')
++	os.mkdir(dir)!
++	defer {
++		os.rmdir_all(dir) or {}
++	}
++	bin := os.join_path(dir, 'v_dump_const')
++	src := bin + '.v'
++	os.write_file(src, "const size = dump(2 + 2)
++const twice = dump(size * 2)
++const name = unsafe { dump('a' + 'b') }
++
++fn main() {
++	println('\${size} \${twice} \${name}')
++}
++")!
++	compile := os.exec([@VEXE, '-nocache', '-b', 'c', '-o', bin, src])
++	assert compile.exit_code == 0, compile.output
++	stdout, stderr := dump_expr_run(bin, [])
++	assert stdout == '4 8 ab', stdout
++	lines := stderr.split_into_lines()
++	assert lines.len == 3, stderr
++	assert lines[0].ends_with(':1] 2 + 2: 4'), stderr
++	assert lines[1].ends_with(':2] size * 2: 8'), stderr
++	assert lines[2].ends_with(': ab'), stderr
++}
++
+ fn test_ierror_str_uses_builtin_formatter() {
+ 	root := os.join_path(os.vtmp_dir(), 'v_ierror_str_codegen_${tempname.unique_token()}')
+ 	os.mkdir(root)!
+diff --git a/vlib/v/gen/c/stmt.v b/vlib/v/gen/c/stmt.v
+index 468666ecea1b3f63c022f7939ee04e06caa4eb69..f06738ae8e0bb269bd02754430788d69e69988de 100644
+--- a/vlib/v/gen/c/stmt.v
++++ b/vlib/v/gen/c/stmt.v
+@@ -10902,7 +10902,8 @@ fn (mut g FlatGen) gen_assign(node flat.Node) {
+ 			}
+ 		} else {
+ 			rhs_node := g.a.nodes[int(rhs_id)]
+-			if rhs_node.kind == .or_expr {
++			// The code below writes the operator of `n += f() or { 1 }`.
++			if rhs_node.kind == .or_expr && node.op == .assign {
+ 				g.gen_assign_or_expr(node, i, rhs_node)
+ 				i += 2
+ 				continue
+@@ -12080,6 +12081,16 @@ fn (mut g FlatGen) gen_assign_or_expr(node flat.Node, lhs_idx int, or_node flat.
+ 	or_body_id := g.a.child(&or_node, 1)
+ 	or_body := g.a.nodes[int(or_body_id)]
+ 	expr_node := g.a.nodes[int(expr_id)]
++	if expr_node.kind == .index {
++		clean := types.unwrap_pointer(g.tc.resolve_type(g.a.child(&expr_node, 0)))
++		if clean is types.Map {
++			g.gen_expr(g.a.child(&node, lhs_idx))
++			g.write(' = ')
++			g.gen_or_map_index(expr_node, clean, or_body)
++			g.writeln(';')
++			return
++		}
++	}
+ 	tmp := g.tmp_name()
+ 	expr_type := g.optional_source_type_for_expr(expr_id, g.or_expr_source_type(expr_id, expr_node))
+ 	if !type_is_optional_result(expr_type) {
+@@ -12105,10 +12116,8 @@ fn (mut g FlatGen) gen_assign_or_expr(node flat.Node, lhs_idx int, or_node flat.
+ 	if or_node.value in ['!', '?'] {
+ 		g.gen_propagation_failure(or_node, expr_type)
+ 	} else {
+-		for j in 0 .. or_body.children_count {
+-			child_id := g.a.child(&or_body, j)
+-			g.gen_node(child_id)
+-		}
++		_, value_type := g.optional_value_info(expr_type, opt_ct)
++		g.gen_or_body_value(or_body, g.expr_to_string(g.a.child(&node, lhs_idx)), value_type)
+ 		g.gen_scope_ownership_drops()
+ 	}
+ 	g.indent--
+diff --git a/vlib/v/tests/consts/const_if_guard_test.v b/vlib/v/tests/consts/const_if_guard_test.v
+index bc331ca42a259c7eb0469651e410a2e5e2ae4fba..8aff4cfb3d477cce3c540d71927d48c32c0f11be 100644
+--- a/vlib/v/tests/consts/const_if_guard_test.v
++++ b/vlib/v/tests/consts/const_if_guard_test.v
+@@ -117,6 +117,84 @@ const in_call = add_one(if v := res_int(true) { v } else { 0 })
+ const in_interpolation = 'v=${if v := opt_str('x') { v } else { 'none' }}'
+ const depends_on_guard_const = opt_some + '/' + env_value
+ 
++// Values without a guard are lowered as in a function too:
++// https://github.com/vlang/v/issues/39107
++struct Version {
++	number int
++	build  int
++}
++
++fn (a Version) == (b Version) bool {
++	return a.number == b.number
++}
++
++type Setting = int | string
++
++const version_first = Version{1, 0}
++const versions = [Version{1, 5}, Version{2, 6}]
++const version_found = Version{1, 0} in [Version{1, 5}, Version{2, 6}]
++const version_missing = Version{3, 0} !in versions
++const version_if = if Version{1, 0} == Version{1, 5} { 'same' } else { 'different' }
++const version_match = match true {
++	versions[0] == versions[1] { 'second' }
++	versions[0] == version_first { 'first' }
++	else { 'none' }
++}
++const version_unsafe = unsafe {
++	if Version{1, 0} == Version{1, 5} { 1 } else { 2 }
++}
++const length_match = match opt_some.len {
++	3 { res_ok + 1 }
++	else { 0 }
++}
++const guard_with_or = if v := opt_str('abc') { opt_str('') or { v } } else { 'none' }
++const if_with_or = if res_ok == 42 { res_int(false) or { 7 } } else { 0 }
++const if_with_map_or = if res_ok == 42 { lookup['missing'] or { 8 } } else { 0 }
++const match_with_or = match opt_some.len {
++	3 { opt_str('') or { 'empty' } }
++	else { 'none' }
++}
++const nothing_added = if res_ok == 42 {
++	mut n := 5
++	n += res_int(false) or { 0 }
++	n
++} else {
++	0
++}
++const added_and_subtracted = if res_ok == 42 {
++	mut n := 5
++	n += res_int(true) or { 1 }
++	n += res_int(false) or { 1 }
++	n += lookup['missing'] or { 10 }
++	n -= res_int(false) or { 8 }
++	n
++} else {
++	0
++}
++const setting = Setting('text')
++const setting_is_string = setting is string
++const setting_text = setting as string
++
++// The map holds how often the function was called.
++fn load_table() map[string]int {
++	loads := os.getenv('V_TEST_LOADED_CONST_TABLE').int() + 1
++	os.setenv('V_TEST_LOADED_CONST_TABLE', loads.str(), true)
++	return {
++		'k': loads
++	}
++}
++
++const loaded_table = load_table()
++const table_value = loaded_table['k']
++const table_sum = loaded_table['k'] + loaded_table.len
++const table_has_key = 'k' in loaded_table
++const table_misses_key = 'missing' !in loaded_table && res_ok == 42
++const table_if = if loaded_table['k'] == 1 { 'first' } else { 'again' }
++const table_match = match loaded_table['k'] {
++	1 { 'first' }
++	else { 'again' }
++}
++
+ fn test_issue_repro() {
+ 	assert env_value == 'zzz'
+ }
+@@ -175,3 +253,39 @@ fn test_module_consts() {
+ 	assert if_guard_mod.env_value == 'module default'
+ 	assert if_guard_mod.doubled == 22
+ }
++
++fn test_overloaded_operators_without_a_guard() {
++	assert version_found
++	assert version_missing
++	assert version_if == 'same'
++	assert version_match == 'first'
++	assert version_unsafe == 1
++}
++
++fn test_or_blocks_inside_a_branch() {
++	assert guard_with_or == 'abc'
++	assert if_with_or == 7
++	assert if_with_map_or == 8
++	assert match_with_or == 'empty'
++}
++
++fn test_compound_assignments_of_or_blocks() {
++	assert nothing_added == 5
++	assert added_and_subtracted == 50
++}
++
++fn test_match_and_sum_type_values() {
++	assert length_match == 43
++	assert setting_is_string
++	assert setting_text == 'text'
++}
++
++fn test_constants_read_the_map_of_another_constant() {
++	assert table_value == 1
++	assert table_sum == 2
++	assert table_has_key
++	assert table_misses_key
++	assert table_if == 'first'
++	assert table_match == 'first'
++	assert os.getenv('V_TEST_LOADED_CONST_TABLE') == '1'
++}
+diff --git a/vlib/v/transform/map.v b/vlib/v/transform/map.v
+index b9a859c4259f45f73438a8f333632227ad504808..ca225e1c3f222d68178e1b12d8c2159922685120 100644
+--- a/vlib/v/transform/map.v
++++ b/vlib/v/transform/map.v
+@@ -645,20 +645,6 @@ fn (t &Transformer) const_expr_for_ident(id NodeId) ?NodeId {
+ 	return none
+ }
+ 
+-// const_map_source_for_ident picks the container a `const` map identifier should
+-// lower to. Constants are emitted once into a module-scope C global, so an
+-// ordinary reference to the identifier reuses that map; substituting the
+-// initializer instead would rebuild the whole literal (a `new_map` plus one
+-// `map__set`, hash and key clone per entry) at every lookup. Inside a constant's
+-// own initializer the global is not assigned yet, so the initializer expression
+-// is still the only valid source there.
+-fn (t &Transformer) const_map_source_for_ident(id NodeId) NodeId {
+-	if t.in_const_init {
+-		return t.const_expr_for_ident(id) or { id }
+-	}
+-	return id
+-}
+-
+ // lower_map_membership_expr builds lower map membership expr data for transform.
+ fn (mut t Transformer) lower_map_membership_expr(map_id NodeId, key_id NodeId, map_type_id u32) ?NodeId {
+ 	clean_type := t.clean_map_type(map_type_id)
+@@ -677,7 +663,6 @@ fn (mut t Transformer) lower_map_membership_expr(map_id NodeId, key_id NodeId, m
+ 		}
+ 	}
+ 	if key_type == 0 { return none }
+-	map_source_id := t.const_map_source_for_ident(map_id)
+ 	// Spill the typed key before materializing the container so a side-effecting key
+ 	// evaluates before a value-branch map's hoisted propagation prelude, preserving
+ 	// source order, e.g. `tr.key() in (match node { First { tr.map_first(node)! } ... })`.
+@@ -685,10 +670,10 @@ fn (mut t Transformer) lower_map_membership_expr(map_id NodeId, key_id NodeId, m
+ 	t.pending_stmts << t.make_decl_assign_typed(key_name, t.transform_expr_for_type(key_id, key_type), t.map_key_storage_type(key_type))
+ 	// Route a value `match`/`if` map container through value lowering so a propagating
+ 	// arm tail is materialized as a value (no-op for the common non-branch containers).
+-	map_expr := if t.is_value_match_or_if_operand(map_source_id) {
+-		t.transform_value_operand(map_source_id)
++	map_expr := if t.is_value_match_or_if_operand(map_id) {
++		t.transform_value_operand(map_id)
+ 	} else {
+-		t.stable_expr_for_reuse(map_source_id)
++		t.stable_expr_for_reuse(map_id)
+ 	}
+ 	exists := t.make_map_exists_expr(map_expr, map_type_id, key_name)
+ 	cleanup_key := !isnil(t.tc) && t.map_key_expr_creates_owned_value(key_id, key_type)
+@@ -707,8 +692,8 @@ fn (mut t Transformer) lower_map_membership_expr(map_id NodeId, key_id NodeId, m
+ // try_lower_map_index_expr supports try lower map index expr handling for Transformer.
+ fn (mut t Transformer) try_lower_map_index_expr(id NodeId, node Node) ?NodeId {
+ 	if node.kind != .index || node.children_count < 2 || node.value == 'range' { return none }
+-	base_id, key_id := t.operands(node)
+-	base_type := t.node_type(base_id)
++	map_id, key_id := t.operands(node)
++	base_type := t.node_type(map_id)
+ 	base_type_shape_3 := source_type_shape(base_type)
+ 	map_type_id := t.clean_map_type(base_type)
+ 	map_type_shape_3 := source_type_shape(map_type_id)
+@@ -716,7 +701,6 @@ fn (mut t Transformer) try_lower_map_index_expr(id NodeId, node Node) ?NodeId {
+ 	key_type_source_id_9, value_type := t.map_type_parts(map_type_id)
+ 
+ 	if key_type_source_id_9 == 0 || value_type == 0 { return none }
+-	map_id := t.const_map_source_for_ident(base_id)
+ 	source_is_owned_temporary := !isnil(t.tc)
+ 		&& t.tc.ownership_type_requires_destruction(t.tc.parse_type(map_type_id))
+ 		&& !base_type_shape_3.has(.pointer) && t.expr_is_owned_temporary(map_id)
+diff --git a/vlib/v/transform/transform.v b/vlib/v/transform/transform.v
+index f2536fff8d4d71e8fe44d39617ccbd64452ee718..7df8ace5d70013cc45c9ecc077d717e31b161ac9 100644
+--- a/vlib/v/transform/transform.v
++++ b/vlib/v/transform/transform.v
+@@ -8047,9 +8047,12 @@ fn (mut t Transformer) transform_const_decl(node Node) {
+ 				// Overwrite the field's value slot in place (each const_field owns
+ 				// its own single-element child range, so this is safe).
+ 				t.a.set_child_slot(cf_id, int(cf.children_start), new_val)
+-			} else if t.expr_has_if_guard(val_id) {
+-				// `if x := opt { x } else { y }` must unwrap `opt` into `x` in a
+-				// statement; it has no plain C expression form.
++			} else if val.kind in [.if_expr, .match_stmt, .block, .in_expr, .is_expr, .as_expr,
++				.dump_expr, .typeof_expr, .lock_expr, .spawn_expr, .sql_expr]
++				|| t.expr_has_if_guard(val_id) {
++				// As in a function body, the lowering calls overloaded operators, prints
++				// for `dump`, and gives statements to a value without a plain C form, such
++				// as `if x := opt { x } else { y }`.
+ 				new_val := t.transform_const_expr_no_pending(val_id)
+ 				t.a.set_child_slot(cf_id, int(cf.children_start), new_val)
+ 			}
+@@ -8092,10 +8095,10 @@ fn (mut t Transformer) transform_const_expr_no_pending(id NodeId) NodeId {
+ 	old_pending := t.take_pending()
+ 	mut pending := []NodeId{}
+ 	transformed := if t.has_fn_entry {
+-		t.transform_expr(id)
++		t.transform_const_initializer(id)
+ 	} else {
+ 		outer_entry := t.begin_fn_entry()
+-		value := t.transform_expr(id)
++		value := t.transform_const_initializer(id)
+ 		pending << t.end_fn_entry(outer_entry)
+ 		value
+ 	}
+@@ -8116,6 +8119,15 @@ fn (mut t Transformer) transform_const_expr_no_pending(id NodeId) NodeId {
+ 	})
+ }
+ 
++// transform_const_initializer lowers the value `id` of an initializer. A `match`, alone or at
++// the end of a block, needs the type of its value: without it, it is lowered as a statement.
++fn (mut t Transformer) transform_const_initializer(id NodeId) NodeId {
++	if t.node_value(t.unwrap_parens(id)).kind in [.match_stmt, .block] {
++		return t.transform_value_operand(id)
++	}
++	return t.transform_expr(id)
++}
++
+ // transform_const_or_expr transforms transform const or expr data for transform.
+ fn (mut t Transformer) transform_const_or_expr(_id NodeId, node Node, const_typ_id u32) NodeId {
+ 	if node.children_count < 2 { return _id }
+@@ -8228,7 +8240,7 @@ fn (mut t Transformer) transform_const_value(id NodeId) NodeId {
+ 	node := t.node_value(id)
+ 	if block_val := t.const_block_value(node) { return t.transform_const_value(block_val) }
+ 	if node.kind == .map_init { return id }
+-	return t.transform_expr(id)
++	return t.transform_const_expr_no_pending(id)
+ }
+ 
+ // const_block_value supports const block value handling for Transformer.

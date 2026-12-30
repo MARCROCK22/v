@@ -1,0 +1,17 @@
+@[params]
+struct Config[T] {
+	list []T
+	size int
+}
+
+fn with[T](x T, c Config[T]) string {
+	return '${T.name} ${c.list.len}'
+}
+
+fn run[T](o ?T, l []?T) {
+	println(with(o, Config{ list: l }))
+}
+
+fn main() {
+	run(?int(3), [?int(1), none])
+}

@@ -1,0 +1,22 @@
+fn part(n int) !int {
+	if n % 2 == 0 {
+		return n / 2
+	}
+	return error('odd')
+}
+
+fn yes() bool {
+	return true
+}
+
+const x = if yes() {
+	mut n := 5
+	n -= part(4)!
+	n
+} else {
+	0
+}
+
+fn main() {
+	println(x)
+}

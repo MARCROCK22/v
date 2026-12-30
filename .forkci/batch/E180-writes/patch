@@ -1,0 +1,362 @@
+diff --git a/vlib/v/compiler_tests/generic_body_check_test.v b/vlib/v/compiler_tests/generic_body_check_test.v
+index 8624a46c64fe562c49bf5b798caedca9e608c023..cd93b6c786ec9b5da4579431c092fb15c0d96fe9 100644
+--- a/vlib/v/compiler_tests/generic_body_check_test.v
++++ b/vlib/v/compiler_tests/generic_body_check_test.v
+@@ -901,3 +901,153 @@ fn test_generic_body_instance_diagnostics() {
+ 	], errors.str()
+ 	assert diagnostics['dependent'] == []string{}
+ }
++
++// Every argument of `show` is a field of an option that a condition narrowed.
++const narrowed_arguments_source = "fn show[T](x T) string {
++	return '\${T.name} \${x}'
++}
++
++fn is_long[T](n T) bool {
++	return n > 1
++}
++
++fn in_block[T](o ?[]T) {
++	if o != none {
++		println(show(o.len))
++	}
++}
++
++fn in_else[T](o ?[]T) {
++	if o == none {
++		println('none')
++	} else {
++		println(show(o.len))
++	}
++}
++
++fn in_condition[T](o ?[]T) {
++	if o != none && is_long(o.len) {
++		println('long')
++	}
++}
++
++fn after_guard[T](o ?[]T) {
++	if o == none {
++		return
++	}
++	println(show(o.len))
++}
++
++fn in_loop_after_guard[T](o ?[]T) {
++	if o == none {
++		return
++	}
++	for _ in 0 .. 1 {
++		println(show(o.len))
++	}
++}
++
++fn before_write[T](o ?[]T, other ?[]T) {
++	mut p := o
++	if p == none {
++		return
++	}
++	println(show(p.len))
++	p = other
++}
++
++fn in_comptime_if[T](o ?[]T) {
++	\$if T is int {
++		if o != none {
++			println(show(o.len))
++		}
++	}
++}
++
++fn main() {
++	in_block(?[]int([1, 2]))
++	in_else(?[]int([1, 2, 3]))
++	in_condition(?[]int([1, 2]))
++	after_guard(?[]int([1]))
++	in_loop_after_guard(?[]int([1, 2, 3, 4]))
++	before_write(?[]int([1, 2, 3, 4, 5]), ?[]int(none))
++	in_comptime_if(?[]int([1, 2, 3, 4, 5, 6]))
++}
++"
++
++const not_narrowed_arguments_source = 'fn show[T](x T) {
++	println(x)
++}
++
++fn before[T](o ?[]T) {
++	show(o.len)
++}
++
++fn when_none[T](o ?[]T) {
++	if o == none {
++		show(o.len)
++	}
++}
++
++fn in_comptime_if[T](_ T, o ?[]T) {
++	\$if T is int {
++		show(o.len)
++	}
++}
++
++fn after_write[T](o ?[]T, other ?[]T) {
++	mut p := o
++	if p != none {
++		p = other
++		show(p.len)
++	}
++}
++
++fn after_guard_and_write[T](o ?[]T, other ?[]T) {
++	mut p := o
++	if p == none {
++		return
++	}
++	p = other
++	show(p.len)
++}
++
++fn main() {
++	before(?[]int([1]))
++	when_none(?[]int([1]))
++	in_comptime_if(1, ?[]int([1]))
++	after_write(?[]int([1]), ?[]int(none))
++	after_guard_and_write(?[]int([1]), ?[]int(none))
++}
++'
++
++fn test_an_argument_in_a_generic_body_follows_what_a_condition_narrows() {
++	// After the transform the build types the open body again and checks the
++	// arguments of its generic calls. Without threads it could not see that
++	// `o` is no option there, and after a guard it never could.
++	dir := os.join_path(work_dir, 'narrowed_arguments')
++	os.mkdir_all(dir) or { panic(err) }
++	os.write_file(os.join_path(dir, 'narrowed.v'), narrowed_arguments_source) or { panic(err) }
++	os.write_file(os.join_path(dir, 'not_narrowed.v'), not_narrowed_arguments_source) or {
++		panic(err)
++	}
++	modes := [['-nocolor'], ['-nocolor', '-no-parallel']]
++	mut narrowed := []thread os.Result{}
++	mut not_narrowed := []thread os.Result{}
++	for mode in modes {
++		narrowed << spawn cmdexec.run_in(@VEXE, [...mode, 'run', 'narrowed.v'], dir)
++		not_narrowed << spawn cmdexec.run_in(@VEXE, [...mode, 'run', 'not_narrowed.v'], dir)
++	}
++	for i, result in narrowed.wait() {
++		assert result.exit_code == 0, '${modes[i]}: ${result.output}'
++		assert result.output.trim_space().split_into_lines() == ['int 2', 'int 3', 'long', 'int 1',
++			'int 4', 'int 5', 'int 6'], '${modes[i]}: ${result.output}'
++	}
++	for i, result in not_narrowed.wait() {
++		errors := result.output.split_into_lines().filter(it.contains(': error: '))
++		message := 'error: cannot access fields of an Option, handle the error with `or {...}` or propagate it with `?`'
++		assert errors == ['not_narrowed.v:6:9: ${message}', 'not_narrowed.v:11:10: ${message}',
++			'not_narrowed.v:17:10: ${message}', 'not_narrowed.v:25:10: ${message}',
++			'not_narrowed.v:35:9: ${message}'], '${modes[i]}: ${result.output}'
++	}
++}
+diff --git a/vlib/v/types/checker.v b/vlib/v/types/checker.v
+index c2f90368a2aa491c8c6a672b4494d0acbeabe767..7900e0e2b7cb78cf3fc05acc662f97375dfb0c0e 100644
+--- a/vlib/v/types/checker.v
++++ b/vlib/v/types/checker.v
+@@ -1250,6 +1250,7 @@ pub mut:
+ 	vls_open_types                   map[int]Type // the types, with its type parameters, that a generic body gives the nodes that depend on them (see vls_type_generic_body)
+ 	vls_typed_bodies                 map[int]bool // the generic functions whose bodies were typed so
+ 	keep_placeholder_types           bool         // a fork keeps the types that are a type parameter itself, which the cache of types leaves out
++	unconfirmed_error_nodes          map[int]bool // nodes with an error of an open body; a fork that checks the body sets those that read a value only as a condition narrowed it
+ 	placeholder_types                map[int]Type // those types
+ 	incremental                      &IncrementalCheck = unsafe { nil } // what an incremental check keeps (see start_incremental_check)
+ 	capture_items                    bool                  // each body checked notes where its diagnostics end (see incremental_capture)
+@@ -10205,6 +10206,7 @@ fn (mut tc TypeChecker) annotate_fn_node(id flat.NodeId, node flat.Node) {
+ 		// values of a type parameter have no type yet: `x.attrs['k']` of `x T` is not
+ 		// known to index a map. The instances are checked with the concrete types.
+ 		tc.defer_open_collection_errors(node, error_count)
++		tc.drop_unconfirmed_open_errors(node, int(id), error_count)
+ 	}
+ 	tc.pop_scope()
+ 	tc.fn_context = saved_fn_context
+diff --git a/vlib/v/types/checker_comptime.v b/vlib/v/types/checker_comptime.v
+index f8c084071bb3a230ee16ffdb986935de48bfb5ff..aeaf488373db772d74c1645a06f70aad1cd6c407 100644
+--- a/vlib/v/types/checker_comptime.v
++++ b/vlib/v/types/checker_comptime.v
+@@ -2213,6 +2213,9 @@ fn (mut tc TypeChecker) check_nonliteral_node(id flat.NodeId) {
+ 			}
+ 		}
+ 	}
++	if tc.unconfirmed_error_nodes.len > 0 && idx in tc.unconfirmed_error_nodes {
++		tc.unconfirmed_error_nodes[idx] = tc.reads_only_held_narrowings(id)
++	}
+ 	node := tc.a.nodes[idx]
+ 	if node.kind == .paren && node.value in ['__v_comptime', '__v_comptime_value', '__v_comptime_type'] {
+ 		// Check every source expression normally, including its call arguments and
+@@ -7732,7 +7735,8 @@ fn (mut tc TypeChecker) check_comptime_if(id flat.NodeId, node flat.Node) {
+ 	take_then := tc.comptime_type_condition_value(node.value) or {
+ 		// Keep the existing all-branches check when a preserved platform
+ 		// condition cannot be resolved (for example, without target preferences).
+-		if comptime_cond_has_target_flag(node.value) {
++		// Annotation visits all branches too, so confirm the errors in each of them.
++		if comptime_cond_has_target_flag(node.value) || tc.unconfirmed_error_nodes.len > 0 {
+ 			tc.comptime_static_depth++
+ 			for i in 0 .. node.children_count {
+ 				prealloc_before := tc.begin_prealloc_scope_paths()
+diff --git a/vlib/v/types/checker_generic_bodies.v b/vlib/v/types/checker_generic_bodies.v
+index cf808fe578854737089dae3c259497739405edc3..3057c912cbd9d675bb157f7df09f22f76f3da15c 100644
+--- a/vlib/v/types/checker_generic_bodies.v
++++ b/vlib/v/types/checker_generic_bodies.v
+@@ -332,6 +332,7 @@ fn (tc &TypeChecker) checked_generic_fn_body(node flat.Node, fn_idx int, texts m
+ 	// before it records a fact there.
+ 	mut w := tc.fork_for_parallel_check_sharing_summaries()
+ 	w.keep_placeholder_types = keep_placeholders
++	w.unconfirmed_error_nodes = tc.unconfirmed_error_nodes.clone()
+ 	w.fn_context.node_id = fn_idx
+ 	w.fn_context.concrete_generic_receiver_specialization =
+ 		tc.fn_context.concrete_generic_receiver_specialization
+@@ -1281,6 +1282,132 @@ fn (mut tc TypeChecker) defer_open_collection_errors(fn_node flat.Node, first in
+ 	tc.errors.trim(kept)
+ }
+ 
++// drop_unconfirmed_open_errors drops, of the errors that annotating the open body of
++// the generic function `fn_node` found, those that only come from a narrowing.
++// Annotation does not follow what a condition narrows: `o` in `show(o.len)` is still
++// an option for it after `if o != none {`. The check of that body does. An error goes
++// if that check finds none at the same expression, and the expression reads a value
++// that is still narrowed there (see narrowing_holds_at).
++fn (mut tc TypeChecker) drop_unconfirmed_open_errors(fn_node flat.Node, fn_idx int, first int) {
++	if tc.fn_context.generic_params.len == 0 || tc.errors.len == first {
++		return
++	}
++	for err in tc.errors[first..] {
++		tc.unconfirmed_error_nodes[int(err.node)] = false
++	}
++	saved_return_type := tc.cur_fn_ret_type
++	tc.cur_fn_ret_type = tc.fn_context.return_type
++	checked := tc.checked_generic_fn_body(fn_node, fn_idx, map[u32]u32{}, true)
++	tc.cur_fn_ret_type = saved_return_type
++	tc.unconfirmed_error_nodes.clear()
++	mut confirmed := map[int]bool{}
++	for err in checked.errors {
++		confirmed[int(err.node)] = true
++	}
++	mut kept := first
++	for i in first .. tc.errors.len {
++		err := tc.errors[i]
++		if confirmed[int(err.node)] || !checked.unconfirmed_error_nodes[int(err.node)] {
++			tc.errors[kept] = err
++			kept++
++		}
++	}
++	tc.errors.trim(kept)
++}
++
++// reads_only_held_narrowings reports whether the expression `id` reads narrowed values,
++// and each of them is still narrowed there (see narrowing_holds_at).
++fn (tc &TypeChecker) reads_only_held_narrowings(id flat.NodeId) bool {
++	mut reads := []flat.NodeId{}
++	tc.collect_narrowed_reads(id, mut reads)
++	return reads.len > 0 && reads.all(tc.narrowing_holds_at(it))
++}
++
++fn (tc &TypeChecker) collect_narrowed_reads(id flat.NodeId, mut reads []flat.NodeId) {
++	node := tc.checked_node(id) or { return }
++	if tc.smartcast_type(id) != none {
++		reads << id
++	}
++	for child_id in tc.a.children_of(node) {
++		tc.collect_narrowed_reads(child_id, mut reads)
++	}
++}
++
++// narrowing_holds_at reports whether a condition before `id` narrows the value read
++// there and nothing in between can write it, going by the source alone. The types of
++// an open body do not tell it: the one of `other` in `p = other` fits any other type.
++// An element, whose index can change, and a read in a function literal or a `defer`,
++// which can come later than the code around it, do not count.
++fn (tc &TypeChecker) narrowing_holds_at(id flat.NodeId) bool {
++	key := tc.expr_key(id)
++	if key.len == 0 || key.contains('[') {
++		return false
++	}
++	mut current := id
++	for _ in 0 .. 1024 {
++		parent_id := tc.direct_parent_id(current)
++		parent := tc.checked_node(parent_id) or { return false }
++		if parent.kind in [.fn_literal, .lambda_expr, .spawn_expr, .defer_stmt] {
++			return false
++		}
++		mut index := 0
++		for index < parent.children_count && tc.a.child(parent, index) != current {
++			index++
++		}
++		// What runs before the read, from the last to the first. Only the condition of
++		// an `if` or `match` runs before one of its branches.
++		last := if parent.kind in [.if_expr, .match_stmt] && index > 0 { 0 } else { index - 1 }
++		first := if parent.kind == .for_stmt { 3 } else { 0 }
++		for i := last; i >= first; i-- {
++			previous_id := tc.a.child(parent, i)
++			if tc.subtree_assigns_key(previous_id, key) {
++				return false
++			}
++			previous := tc.a.node(previous_id)
++			if previous.kind == .if_expr {
++				guard := tc.post_if_exit_smartcasts(previous, tc.a.child(previous, 0))
++				if guard.any(it.name == key) {
++					return true
++				}
++			}
++		}
++		if tc.condition_of_parent_narrows(parent, index, key) {
++			return true
++		}
++		// The condition is before the loop: a write after the read comes before the next one.
++		if parent.kind in [.for_stmt, .for_in_stmt, .comptime_for]
++			&& tc.subtree_assigns_key(parent_id, key) {
++			return false
++		}
++		if parent.kind == .fn_decl {
++			return false
++		}
++		current = parent_id
++	}
++	return false
++}
++
++// condition_of_parent_narrows reports whether the condition of `parent` narrows `key`
++// in its child `index`.
++fn (tc &TypeChecker) condition_of_parent_narrows(parent &flat.Node, index int, key string) bool {
++	if parent.kind == .match_stmt && index > 0 {
++		branch := tc.a.child_node(parent, index)
++		return tc.lexical_match_branch_smartcast_type(parent, branch, key) != none
++	}
++	bindings := if (parent.kind == .if_expr && index == 1)
++		|| (parent.kind == .infix && parent.op == .logical_and && index == 1) {
++		tc.extract_smartcasts(tc.a.child(parent, 0))
++	} else if (parent.kind == .if_expr && index == 2)
++		|| (parent.kind == .infix && parent.op == .logical_or && index == 1) {
++		tc.extract_else_branch_smartcasts(tc.a.child(parent, 0))
++	} else if parent.kind == .for_stmt && index >= 3 {
++		tc.extract_smartcasts(tc.a.child(parent, 1))
++	} else {
++		return false
++	}
++	return bindings.any(it.name == key)
++}
++
+ fn (tc &TypeChecker) open_collection_error(err TypeError, names map[string]bool, params map[u32]bool) bool {
+ 	if !tc.valid_node_id(err.node) {
+ 		return false
+diff --git a/vlib/v/types/checker_tail_stmt.v b/vlib/v/types/checker_tail_stmt.v
+index 6dd8416c15be7ae6814c208821d0bb46750b5f99..4fa38922e3274e8c054fc4f5df8b54ed25e06933 100644
+--- a/vlib/v/types/checker_tail_stmt.v
++++ b/vlib/v/types/checker_tail_stmt.v
+@@ -4548,7 +4548,9 @@ fn (tc &TypeChecker) option_none_cmp_binding(cond flat.Node) ?LocalBinding {
+ 	}
+ 	if opt_type is OptionType {
+ 		base := *opt_type.base_type
+-		if base !is Void && base !is Unknown {
++		// The payload of `o ?T` in an open generic body is the type parameter itself.
++		is_type_param := base is Unknown && base.placeholder != 0 && tc.keep_placeholder_types
++		if base !is Void && (base !is Unknown || is_type_param) {
+ 			return LocalBinding{
+ 				name: key
+ 				typ:  base

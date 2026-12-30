@@ -1,0 +1,1 @@
+"$V" -b native -o prog . >o 2>&1 && ./prog || { head -5 o; echo refused; }
