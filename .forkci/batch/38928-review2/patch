@@ -1,0 +1,518 @@
+diff --git a/vlib/v/gen/c/struct.v b/vlib/v/gen/c/struct.v
+index 8fb5e8d193..4d1bc65074 100644
+--- a/vlib/v/gen/c/struct.v
++++ b/vlib/v/gen/c/struct.v
+@@ -862,6 +862,12 @@ fn (mut g FlatGen) gen_struct_init(id flat.NodeId) {
+ 		g.write('(${name})${initializer}')
+ 		return
+ 	}
++	if effective_type is types.SumType && node.children_count == 0 {
++		// The transformer lowers `Sum{}` to its first variant in a function body, but a field
++		// default that is emitted from its declaration still has the literal as it was written.
++		g.gen_default_value_for_type(effective_type)
++		return
++	}
+ 	if init_semantic_type !is types.OptionType && init_semantic_type !is types.ResultType
+ 		&& (effective_type !is types.Struct || g.struct_init_is_lowered_sum_literal(node))
+ 		&& g.gen_lowered_sum_init(node) {
+@@ -2060,6 +2066,13 @@ fn (mut g FlatGen) gen_heap_struct_init(node flat.Node) {
+ 	// for the program's own, and dropped the tag and variant as unknown fields.
+ 	if clean_init_type is types.SumType {
+ 		sum_ct := g.value_c_type(clean_init_type)
++		if node.children_count == 0 {
++			// `&Sum{}` in a field default, see gen_struct_init.
++			g.write('(${sum_ct}*)${g.heap_copy_fn(clean_init_type)}((${sum_ct}[]){')
++			g.gen_default_value_for_type(clean_init_type)
++			g.write('}, sizeof(${sum_ct}))')
++			return
++		}
+ 		sum_name := g.resolve_sum_name(clean_init_type.source_type_id())
+ 		g.write('(${sum_ct}*)${g.heap_copy_fn(clean_init_type)}(&(${sum_ct}){')
+ 		for i in 0 .. node.children_count {
+@@ -3095,7 +3108,7 @@ fn (mut g FlatGen) gen_default_value_for_clean_type(clean_typ types.Type) {
+ 		variants := g.tc.sum_types.type_ids(sum_name_id) or { []u32{} }
+ 		if variants.len > 0 {
+ 			variant := variants[0]
+-			variant_type := unalias_type(g.tc.parse_type(variant))
++			variant_type := unalias_type(g.tc.parse_canonical_type(variant))
+ 			ct := g.value_c_type(clean_typ)
+ 			variant_field := string(sum_field_name(flat.source_type_name(variant)))
+ 			g.write(g.sum_initializer_prefix(sum_name_id, ct, g.sum_type_index(sum_name_id, variant), variant_field, false))
+@@ -7299,13 +7312,24 @@ fn (mut g FlatGen) precompute_fixed_array_map_key_types() {
+ 			if field.typ !is types.Map && field.typ !is types.Alias {
+ 				continue
+ 			}
+-			clean := unalias_type(field.typ)
+-			if clean is types.Map {
+-				key := unalias_type(clean.key_type)
+-				if key is types.ArrayFixed && !g.type_contains_generic_placeholder(key) {
+-					g.register_fixed_array_map_key_type(key)
+-				}
+-			}
++			g.register_default_map_key_type(field.typ)
++		}
++	}
++	// The default value of a sum type is its first variant, which can be a map too.
++	for _, variants in g.tc.sum_types.ids {
++		if variants.len > 0 {
++			g.register_default_map_key_type(g.tc.parse_canonical_type(variants[0]))
++		}
++	}
++}
++
++// register_default_map_key_type registers the key of the empty map that is the default of `typ`.
++fn (mut g FlatGen) register_default_map_key_type(typ types.Type) {
++	clean := unalias_type(typ)
++	if clean is types.Map {
++		key := unalias_type(clean.key_type)
++		if key is types.ArrayFixed && !g.type_contains_generic_placeholder(key) {
++			g.register_fixed_array_map_key_type(key)
+ 		}
+ 	}
+ }
+diff --git a/vlib/v/gen/c/sumtype.v b/vlib/v/gen/c/sumtype.v
+index cd1aea5f2c..fd8310363d 100644
+--- a/vlib/v/gen/c/sumtype.v
++++ b/vlib/v/gen/c/sumtype.v
+@@ -573,7 +573,7 @@ fn (mut g FlatGen) gen_recursive_default_sum_value(sum_type types.SumType, mut s
+ 		seen.delete(sum_name)
+ 	}
+ 	variant := variants[0]
+-	variant_type := unalias_type(g.tc.parse_type(variant))
++	variant_type := unalias_type(g.tc.parse_canonical_type(variant))
+ 	variant_field := string(sum_field_name(flat.source_type_name(variant)))
+ 	g.write(g.sum_initializer_prefix(sum_name, ct, g.sum_type_index(sum_name, variant), variant_field, false))
+ 	if variant_type is types.Pointer {
+diff --git a/vlib/v/markused/markused.v b/vlib/v/markused/markused.v
+index 02ce19ac08..c90d8a6bc2 100644
+--- a/vlib/v/markused/markused.v
++++ b/vlib/v/markused/markused.v
+@@ -11708,6 +11708,11 @@ fn (c &CallCollector) collect_struct_default_calls(init &flat.Node, cur_module s
+ 		c.collect_array_default_calls(init, cur_module, imports, mut calls)
+ 		return
+ 	}
++	if init_type is types.SumType {
++		mut active_defaults := map[u64]bool{}
++		c.collect_value_struct_default_calls(init_type, cur_module, imports, mut active_defaults, mut calls)
++		return
++	}
+ 	info := c.value_struct_decl_info(init_type, cur_module, imports) or { return }
+ 	mut set_fields := map[string]bool{}
+ 	for i in 0 .. init.children_count {
+@@ -11919,6 +11924,9 @@ fn (c &CallCollector) collect_struct_default_calls_from_info_guarded(info Struct
+ 		default := c.a.child_node(field, 0)
+ 		if default.kind == .struct_init {
+ 			default_type := c.specialized_struct_default_type(default.source_value_id(), c.a.child(field, 0), info.module, imports, generic_args, generic_params)
++			if default_type is types.SumType {
++				c.collect_value_struct_default_calls(default_type, info.module, imports, mut active_defaults, mut calls)
++			}
+ 			if default_type is types.Struct {
+ 				if default_info := c.value_struct_decl_info(default_type, info.module, imports) {
+ 					mut nested_provided := map[string]bool{}
+@@ -12051,11 +12059,40 @@ fn value_struct_default_type_name(typ types.Type) u32 {
+ 	return value_type.source_type_id()
+ }
+ 
++// default_sum_value_type returns the type of the default value of a type. For a sum type that is
++// the first variant, which can be a sum type too.
++fn (c &CallCollector) default_sum_value_type(typ types.Type) types.Type {
++	mut value_type := types.unalias_type(typ)
++	for _ in 0 .. 16 {
++		if value_type is types.SumType {
++			variant_id := c.default_sum_variant(value_type.source_type_id())
++			if variant_id == 0 { break }
++			value_type = types.unalias_type(c.tc.parse_canonical_type(variant_id))
++			continue
++		}
++		break
++	}
++	return *value_type
++}
++
++// default_sum_variant returns the first variant of a sum type.
++fn (c &CallCollector) default_sum_variant(sum_name_id u32) u32 {
++	variants := markused_sum_variants(sum_name_id, c.tc)
++	if variants.len > 0 { return variants[0] }
++	base_id, args, is_generic := markused_generic_app_parts(sum_name_id)
++	if !is_generic { return 0 }
++	params := c.tc.sum_generic_params[base_id] or { return 0 }
++	declared := markused_sum_variants(base_id, c.tc)
++	if declared.len == 0 || params.len != args.len { return 0 }
++	return types.subst_generic_text(declared[0], args, params)
++}
++
+ // collect_value_struct_default_calls collects field defaults for struct values.
+ // References, options, dynamic containers and function types have no implicit struct defaults.
+ fn (c &CallCollector) collect_value_struct_default_calls(typ types.Type, cur_module string, imports map[string]string, mut active_defaults map[u64]bool, mut calls []string) {
+-	info := c.value_struct_decl_info(typ, cur_module, imports) or { return }
+-	struct_name_id := value_struct_default_type_name(typ)
++	value_type := c.default_sum_value_type(typ)
++	info := c.value_struct_decl_info(value_type, cur_module, imports) or { return }
++	struct_name_id := value_struct_default_type_name(value_type)
+ 	// A default can create more values of its own struct (`next []Node = []Node{len: 1}`),
+ 	// so expand each specialization once per collected body. `@` starts no symbol name.
+ 	expanded_marker := '@markused.struct_defaults:${int(info.node_id)}:${struct_name_id}'
+diff --git a/vlib/v/tests/structs/imported_defaults_dep/imported_defaults_dep.v b/vlib/v/tests/structs/imported_defaults_dep/imported_defaults_dep.v
+index dba935de84..1ec03920fc 100644
+--- a/vlib/v/tests/structs/imported_defaults_dep/imported_defaults_dep.v
++++ b/vlib/v/tests/structs/imported_defaults_dep/imported_defaults_dep.v
+@@ -31,3 +31,59 @@ pub struct StyleValue {
+ pub:
+ 	n int
+ }
++
++pub struct Circle {
++pub:
++	radius int = 7
++}
++
++pub struct Square {}
++
++pub type Shape = Circle | Square
++
++pub type Group = []Shape | Shape
++
++// default_width and twice are only called by defaults of the first variant of `Frame`.
++fn default_width() int {
++	return 5
++}
++
++fn twice(n int) int {
++	return n * 2
++}
++
++pub struct Border {
++pub:
++	width int = default_width()
++	outer int = twice(5)
++}
++
++pub type Frame = Border | Square
++
++pub struct Button {
++pub:
++	label fn () string = fn () string {
++		return 'ok'
++	}
++}
++
++pub type Control = Button | Square
++
++pub type Labels = map[[2]int]string | Square
++
++fn find(n int) ?int {
++	if n > 0 {
++		return n
++	}
++	return none
++}
++
++// Summary has defaults that have to be lowered.
++pub struct Summary {
++pub:
++	mapped  []int  = [1, 2].map(it + 1)
++	guarded int    = if n := find(3) { n } else { 0 }
++	text    string = '${[1, 2]}'
++}
++
++pub type Report = Summary | Square
+diff --git a/vlib/v/tests/structs/imported_defaults_mod/imported_defaults_mod.v b/vlib/v/tests/structs/imported_defaults_mod/imported_defaults_mod.v
+index b730bdaa69..7dbfac9239 100644
+--- a/vlib/v/tests/structs/imported_defaults_mod/imported_defaults_mod.v
++++ b/vlib/v/tests/structs/imported_defaults_mod/imported_defaults_mod.v
+@@ -1,6 +1,6 @@
+ module imported_defaults_mod
+ 
+-import imported_defaults_dep
++import imported_defaults_dep { Group }
+ 
+ pub struct LengthOrAuto {
+ pub mut:
+@@ -41,3 +41,43 @@ pub mut:
+ 	horizontal imported_defaults_dep.Scrollbar = imported_defaults_dep.Scrollbar.create(.horizontal)
+ 	vertical   imported_defaults_dep.Scrollbar = imported_defaults_dep.Scrollbar.create(.vertical)
+ }
++
++pub struct Figure {
++pub:
++	width     int
++	shape     imported_defaults_dep.Shape   = imported_defaults_dep.Shape{}
++	reference &imported_defaults_dep.Shape  = &imported_defaults_dep.Shape{}
++	optional  ?imported_defaults_dep.Shape  = imported_defaults_dep.Shape{}
++	list      []imported_defaults_dep.Shape = [imported_defaults_dep.Shape{}]
++	group     Group                         = Group{}
++}
++
++pub struct Window {
++pub:
++	width int
++	frame imported_defaults_dep.Frame = imported_defaults_dep.Frame{}
++}
++
++pub struct Form {
++pub:
++	width   int
++	control imported_defaults_dep.Control = imported_defaults_dep.Control{}
++}
++
++pub struct Handle {
++pub:
++	width   int
++	control &imported_defaults_dep.Control = &imported_defaults_dep.Control{}
++}
++
++pub struct Atlas {
++pub:
++	width  int
++	labels imported_defaults_dep.Labels = imported_defaults_dep.Labels{}
++}
++
++pub struct Paper {
++pub:
++	width  int
++	report imported_defaults_dep.Report = imported_defaults_dep.Report{}
++}
+diff --git a/vlib/v/tests/structs/imported_struct_none_defaults_test.v b/vlib/v/tests/structs/imported_struct_none_defaults_test.v
+index 6a620a623e..9f260f4d00 100644
+--- a/vlib/v/tests/structs/imported_struct_none_defaults_test.v
++++ b/vlib/v/tests/structs/imported_struct_none_defaults_test.v
+@@ -74,3 +74,96 @@ fn test_nested_struct_none_defaults_in_main() {
+ 	assert value.edges.top.value or { 0.0 } == 2.5
+ 	assert value.edges.bottom.value == none
+ }
++
++// `Shape{}` in a default of another module is the `Shape` of that module.
++type Shape = int | string
++
++struct Drawing {
++	figure imported_defaults_mod.Figure
++	shape  Shape = Shape{}
++}
++
++struct Page {
++	drawing Drawing
++}
++
++fn radius(shape imported_defaults_dep.Shape) int {
++	return if shape is imported_defaults_dep.Circle { shape.radius } else { -1 }
++}
++
++fn test_imported_struct_sum_type_defaults() {
++	figure := imported_defaults_mod.Figure{}
++	assert radius(figure.shape) == 7
++	assert radius(*figure.reference) == 7
++	assert radius(figure.optional or { imported_defaults_dep.Square{} }) == 7
++	assert radius(figure.list[0]) == 7
++	assert figure.group is []imported_defaults_dep.Shape
++	assert radius(imported_defaults_mod.Figure{ width: 1 }.shape) == 7
++	assert radius([]imported_defaults_mod.Figure{len: 2}[1].shape) == 7
++}
++
++fn test_nested_struct_sum_type_defaults_in_main() {
++	page := Page{}
++	assert page.drawing.shape is int
++	assert radius(page.drawing.figure.shape) == 7
++}
++
++// twice has the name of another function that a default of `Border` calls.
++fn twice(s string) string {
++	return s + s
++}
++
++fn frame_width(frame imported_defaults_dep.Frame) int {
++	return if frame is imported_defaults_dep.Border { frame.width + frame.outer } else { -1 }
++}
++
++fn control_label(control imported_defaults_dep.Control) string {
++	return if control is imported_defaults_dep.Button { control.label() } else { '' }
++}
++
++fn test_imported_struct_sum_type_defaults_with_functions() {
++	assert frame_width(imported_defaults_mod.Window{}.frame) == 15
++	assert twice('a') == 'aa'
++	assert control_label(imported_defaults_mod.Form{}.control) == 'ok'
++	assert control_label(*imported_defaults_mod.Handle{}.control) == 'ok'
++}
++
++fn test_imported_struct_sum_type_default_with_fixed_array_keys() {
++	labels := imported_defaults_mod.Atlas{}.labels
++	assert labels is map[[2]int]string
++}
++
++fn test_imported_struct_sum_type_default_with_lowered_defaults() {
++	report := imported_defaults_mod.Paper{}.report
++	if report is imported_defaults_dep.Summary {
++		assert report.mapped == [2, 3]
++		assert report.guarded == 3
++		assert report.text == '[1, 2]'
++	} else {
++		assert false
++	}
++}
++
++// ring_size is only called by a default of the first variant of `Band`.
++fn ring_size() int {
++	return 9
++}
++
++struct Ring {
++	size int = ring_size()
++}
++
++type Band = Ring | int
++
++struct Hand {
++	band Band
++}
++
++fn test_struct_sum_type_field_without_default() {
++	band := Hand{}.band
++	if band is Ring {
++		assert band.size == 9
++	} else {
++		assert false
++	}
++}
+diff --git a/vlib/v/transform/struct.v b/vlib/v/transform/struct.v
+index e5cab0c436..946e8e7110 100644
+--- a/vlib/v/transform/struct.v
++++ b/vlib/v/transform/struct.v
+@@ -796,9 +796,138 @@ fn (t &Transformer) struct_default_expr_needs_lowering_with_seen(id NodeId, mut
+ 			return true
+ 		}
+ 	}
++	if node.kind == .struct_init && node.children_count == 0 && !isnil(t.tc) {
++		literal_type := types.unalias_type(t.default_literal_type(id, node))
++		if literal_type is types.SumType {
++			mut seen := map[u32]bool{}
++			return !t.default_value_is_plain(literal_type.source_type_id(), mut seen)
++		}
++	}
+ 	return false
+ }
+ 
++// default_literal_type returns the type of a literal in a field default. The checker records only
++// the type of the whole expression for `&Sum{}`, so the name is then read in its own file.
++fn (t &Transformer) default_literal_type(id NodeId, node &Node) types.Type {
++	if checker_type := t.tc.expr_type_reference(id) { return *checker_type }
++	file := t.a.source_files[node.pos.id] or { return *t.tc.parse_type(node.source_value_id()) }
++	return t.tc.parse_resolution_type_in_file(node.source_value_id(), file.name)
++}
++
++// default_value_is_plain reports whether C generation can write the default value of a type from
++// the declarations of its fields. A sum type starts as its first variant.
++fn (t &Transformer) default_value_is_plain(type_id u32, mut seen map[u32]bool) bool {
++	value_id := t.normalize_type_alias(type_id)
++	shape := source_type_shape(value_id)
++	if value_id == 0 || shape.has(.pointer) || shape.has(.option_type) || shape.has(.result_type)
++		|| shape.has(.map_type) || shape.has(.array_type) || value_id in seen {
++		return true
++	}
++	seen[value_id] = true
++	if t.is_fixed_array_type(value_id) {
++		return t.default_value_is_plain(fixed_array_elem_type(value_id), mut seen)
++	}
++	if t.resolve_sum_name(value_id) != 0 {
++		_, variants := t.concrete_sum_name_and_variants(value_id)
++		return variants.len == 0 || t.default_value_is_plain(variants[0], mut seen)
++	}
++	info := t.lookup_struct_info(value_id) or { return true }
++	syntax := source_type_syntax(value_id)
++	is_generic := syntax.generic_app_valid() && syntax.generic_app_args().len > 0
++	for field in info.fields {
++		if field.default_expr >= 0 {
++			if is_generic || !t.default_expr_is_plain(field.default_expr, mut seen) { return false }
++			continue
++		}
++		field_type := t.lookup_struct_field_type(value_id, field.name) or { field.typ }
++		if !t.default_value_is_plain(field_type, mut seen) { return false }
++	}
++	return true
++}
++
++// default_expr_is_plain reports whether C generation can write a field default as it is in the
++// source. Other expressions, such as `match` or `[1, 2].map(it + 1)`, have to be lowered. The
++// plain ones are not, because a lowered name is looked up in the module of the literal first.
++fn (t &Transformer) default_expr_is_plain(id NodeId, mut seen map[u32]bool) bool {
++	node := t.checked_node(id) or { return true }
++	match node.kind {
++		.int_literal, .float_literal, .bool_literal, .char_literal, .string_literal, .nil_literal,
++		.none_expr, .enum_val, .ident {
++			return true
++		}
++		.selector, .paren, .cast_expr, .array_literal, .map_init, .field_init, .expr_stmt {}
++		.prefix {
++			// `<-ch` and `{...base}`
++			if node.op == .arrow || node.value == '...' { return false }
++		}
++		.postfix {
++			// `[1, 2]!`
++			if t.first_child_node(node).kind != .array_literal { return false }
++		}
++		.block {
++			// `unsafe { nil }`, or the value of a branch
++			if node.children_count != 1 { return false }
++		}
++		.if_expr {
++			// `if x := f() { x } else { 0 }`
++			if t.first_child_node(node).kind == .decl_assign { return false }
++		}
++		.or_expr {
++			if !is_call(t.first_child_node(node)) { return false }
++		}
++		.infix, .string_interp {
++			for i in 0 .. node.children_count {
++				if !t.default_operand_is_plain(t.child(node, i), node.op) { return false }
++			}
++		}
++		.array_init {
++			array_type := t.default_literal_type(id, node)
++			elem_type := if array_type is types.Array { *array_type.elem_type } else { array_type }
++			// `[2]int{init: 1}`
++			if node.children_count > 0 && array_type !is types.Array { return false }
++			if !t.default_value_is_plain(elem_type.source_type_id(), mut seen) { return false }
++		}
++		.struct_init {
++			literal_type := t.default_literal_type(id, node)
++			if !t.default_value_is_plain(literal_type.source_type_id(), mut seen) { return false }
++		}
++		.call {
++			// A constant can hold a function too, and array methods can take `it`.
++			name := t.tc.resolved_call_name(id) or { return false }
++			if name.starts_with('array.') && name != 'array.clone' { return false }
++			params := t.tc.fn_param_types[name] or {
++				// the `str` method that every enum has
++				return name.ends_with('.str')
++					&& source_type_id(name.all_before_last('.')) in t.tc.enum_names
++			}
++			for param in params {
++				if !t.default_value_is_plain(param.source_type_id(), mut seen) { return false }
++			}
++		}
++		else {
++			return false
++		}
++	}
++	for i in 0 .. node.children_count {
++		if !t.default_expr_is_plain(t.child(node, i), mut seen) { return false }
++	}
++	return true
++}
++
++// default_operand_is_plain reports whether C has the operator `op`, or a `str` function of
++// builtin for an interpolation, for an operand. Structs and aliases can have their own.
++fn (t &Transformer) default_operand_is_plain(id NodeId, op Op) bool {
++	node := t.checked_node(id) or { return false }
++	if node.kind in [.int_literal, .float_literal, .bool_literal, .char_literal, .string_literal] {
++		return true
++	}
++	typ := t.tc.expr_type_reference(id) or { return false }
++	base_type := types.unalias_type(typ)
++	if base_type !is types.Primitive && base_type !is types.String { return false }
++	if typ !is types.Alias { return true }
++	return op != .none && t.struct_operator_call_info_any(typ.source_type_id(), op) == none
++}
++
+ // struct_defaults_need_lowering finds omitted value fields whose defaults need
+ // specialization or intrinsic lowering before the backend emits their values.
+ fn (t &Transformer) struct_defaults_need_lowering(type_name_id u32, mut visited map[u32]bool) bool {

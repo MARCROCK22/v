@@ -1,0 +1,6 @@
+Shape(shapes.Circle{
+    radius: 7
+})
+Shape(other.Circle{
+    radius: 9
+})

@@ -1,0 +1,9 @@
+import shapes
+
+fn main() {
+	mut s := shapes.Shape{}
+	if mut s is map[[2]int]string {
+		s[[1, 2]!] = 'x'
+		println(s.len)
+	}
+}
