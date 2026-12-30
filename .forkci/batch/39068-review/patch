@@ -1,0 +1,414 @@
+diff --git a/vlib/v/tests/generics/generics_return_generics_struct_test.v b/vlib/v/tests/generics/generics_return_generics_struct_test.v
+index 04e3018cfab8d4753e38d6986e41e57f777206f2..6f7545a5e3f69561eb973e2a80e72127059847f4 100644
+--- a/vlib/v/tests/generics/generics_return_generics_struct_test.v
++++ b/vlib/v/tests/generics/generics_return_generics_struct_test.v
+@@ -231,3 +231,101 @@ fn test_generics_return_reference_generics_struct() {
+ 	println(f3)
+ 	assert f3.data == [0.0, 0.0, 0.0, 0.0]
+ }
++
++struct Span[T] {
++	from T
++	to   T
++}
++
++fn span[T](from T, to T) Span[T] {
++	return Span[T]{from, to}
++}
++
++fn try_span[T](from T, to T) !Span[T] {
++	return Span[T]{from, to}
++}
++
++fn span_of[T](ends ...T) Span[T] {
++	return Span[T]{ends[0], ends[1]}
++}
++
++fn half_of[T](x T) T {
++	return x / 2
++}
++
++fn span_list[T]() []Span[T] {
++	return [span(1.0, 2.5), span(-3, 1.0 / 4.0), span_of(5, 6.5)]
++}
++
++fn span_fixed[T]() [2]Span[T] {
++	return [span(1.0, 2.5), span(3.0, 4.5)]!
++}
++
++fn span_map[T]() map[string]Span[T] {
++	return {
++		'a': span(1.0, 2.5)
++	}
++}
++
++fn span_unwrapped[T]() !Span[T] {
++	return try_span(1.0, 2.5)!
++}
++
++fn span_chosen[T](first bool) []Span[T] {
++	return if first { [span(1, 200)] } else { [span(3, 4)] }
++}
++
++fn span_up_to[T](to T) []Span[T] {
++	return [span(1, to), span(to, 1)]
++}
++
++fn result_of_literal(f fn () []Span[f64]) []Span[f64] {
++	return f()
++}
++
++fn span_beside_wide[T]() []Span[T] {
++	wide := result_of_literal(fn () []Span[f64] {
++		return [span(1.0, 2.5)]
++	})
++	assert wide[0].to == 2.5
++	return [span(3.0, 4.5)]
++}
++
++fn half_of_five[T]() T {
++	return half_of(5.0)
++}
++
++fn check_float_spans[T]() {
++	list := span_list[T]()
++	assert list[0].from == 1.0 && list[0].to == 2.5
++	assert list[1].from == -3.0 && list[1].to == 0.25
++	assert list[2].from == 5.0 && list[2].to == 6.5
++	fixed := span_fixed[T]()
++	assert fixed[1].from == 3.0 && fixed[1].to == 4.5
++	mapped := span_map[T]()
++	assert mapped['a'].from == 1.0 && mapped['a'].to == 2.5
++	unwrapped := span_unwrapped[T]() or { panic(err) }
++	assert unwrapped.from == 1.0 && unwrapped.to == 2.5
++	assert span_beside_wide[T]()[0].to == 4.5
++	assert half_of_five[T]() == 2.5
++}
++
++fn check_number_spans[T]() {
++	assert span_chosen[T](true)[0].to == 200
++	assert span_chosen[T](false)[0].from == 3
++	ends := span_up_to[T](7)
++	assert ends[0].from == 1 && ends[0].to == 7
++	assert ends[1].from == 7 && ends[1].to == 1
++}
++
++// A number literal has the type that the result of the call must give to the type parameter.
++fn test_literal_arguments_take_the_type_of_the_returned_struct() {
++	check_float_spans[f32]()
++	check_float_spans[f64]()
++	check_number_spans[f32]()
++	check_number_spans[f64]()
++	check_number_spans[int]()
++	check_number_spans[i64]()
++	check_number_spans[u8]()
++	check_number_spans[u16]()
++}
+diff --git a/vlib/v/transform/monomorphize.v b/vlib/v/transform/monomorphize.v
+index f745a6e6d8882cf746b99bd4c5fb5e1524fedc34..7a3df461a5f1fe2d364cd20e436d0f3549b270a8 100644
+--- a/vlib/v/transform/monomorphize.v
++++ b/vlib/v/transform/monomorphize.v
+@@ -11609,6 +11609,9 @@ fn (mut t Transformer) generic_clone_child_return_context(node Node, child_index
+ 			return t.variadic_parameter_base_type(last)
+ 		}
+ 	}
++	if return_context_id != 0 && node.kind in [.array_literal, .map_init] {
++		return t.generic_clone_item_context(node, child_index, return_context_id)
++	}
+ 	return if t.generic_clone_child_is_return_value(node, child_index, return_context_id) {
+ 		return_context_id
+ 	} else {
+@@ -11616,6 +11619,27 @@ fn (mut t Transformer) generic_clone_child_return_context(node Node, child_index
+ 	}
+ }
+ 
++// generic_clone_item_context returns the type wanted for the child `child_index` of an array or
++// map literal where a `context_id` is wanted, or 0.
++fn (mut t Transformer) generic_clone_item_context(node Node, child_index int, context_id u32) u32 {
++	mut container := t.generic_inference_expected_type(context_id)
++	for has_shape(container, .option_type) || has_shape(container, .result_type) {
++		container = t.trimmed_type_id(raw_base(container))
++	}
++	if node.kind == .map_init {
++		// Keys and values alternate.
++		if child_index % 2 == 0 { return 0 }
++		_, value_type := t.map_type_parts(container)
++		return value_type
++	}
++	if !is_array_type(container) && !t.is_fixed_array_type(container) {
++		container = t.normalize_type_alias(container)
++	}
++	if is_array_type(container) { return raw_base(container) }
++	if t.is_fixed_array_type(container) { return t.for_in_fixed_array_elem_type(container) }
++	return 0
++}
++
+ fn (t &Transformer) variadic_parameter_base_type(type_id u32) u32 {
+ 	if !has_shape(type_id, .variadic) { return type_id }
+ 	return raw_base(type_id)
+@@ -11643,6 +11667,73 @@ fn (mut t Transformer) generic_clone_argument_type(id NodeId, args_ids []u32) u3
+ 	return t.resolve_substituted_type_text(t.subst_type(t.generic_call_arg_type_for_inference(id), args_ids))
+ }
+ 
++// GenericLiteralArg is a number literal passed for the type parameter `param` of a call.
++struct GenericLiteralArg {
++	param  u32
++	own    u32 // the default type of the literal
++	wanted u32 // the type that the wanted result of the call gives to `param`
++}
++
++// generic_literal_arg_context returns the type that the wanted result of a call of `decl` gives to
++// the type parameter `param_type_id`, for which the argument `arg_id` is a number literal, or 0.
++// The literal has no type of its own: in `[vec(1.0, 1.0)]` for a `[]Vec[f32]` it is an `f32`.
++// A result that is the parameter itself, as the one of `half(1.0)`, is converted after the call.
++fn (mut t Transformer) generic_literal_arg_context(decl GenericFnDecl, is_receiver bool, param_type_id u32, arg_id NodeId, return_context_id u32) u32 {
++	if return_context_id == 0 || isnil(t.tc)
++		|| !flat.source_type_query(param_type_id).has(.generic_fn_name) {
++		return 0
++	}
++	is_literal, is_float := t.number_literal_info(arg_id)
++	if !is_literal { return 0 }
++	declared_return := source_type_syntax(decl.node.typ).source_wrapper_base()
++	if flat.source_type_query(declared_return).has(.generic_fn_name) { return 0 }
++	context := t.generic_return_context_args(decl, is_receiver, return_context_id)
++	wanted_id := context[source_type_name(param_type_id)] or { return 0 }
++	wanted := unalias_type(t.tc.parse_resolution_type(wanted_id))
++	return if wanted.is_float() || (!is_float && wanted.is_integer()) { wanted_id } else { u32(0) }
++}
++
++// number_literal_info reports whether `id` is built only from number literals, with signs,
++// parentheses and arithmetic, and whether one of them is a float. A constant has a type.
++fn (t &Transformer) number_literal_info(id NodeId) (bool, bool) {
++	node := t.checked_node(id) or { return false, false }
++	if node.kind in [.int_literal, .float_literal] { return true, node.kind == .float_literal }
++	is_operation := node.kind == .paren
++		|| (node.kind in [.prefix, .infix] && node.op in [.plus, .minus, .mul, .div])
++	if !is_operation || node.children_count == 0 { return false, false }
++	mut has_float := false
++	for i in 0 .. node.children_count {
++		is_literal, is_float := t.number_literal_info(t.child(node, i))
++		if !is_literal { return false, false }
++		has_float = has_float || is_float
++	}
++	return true, has_float
++}
++
++// add_generic_literal_arg keeps the first literal argument of a type parameter that no earlier
++// argument binds.
++fn add_generic_literal_arg(literal GenericLiteralArg, inferred map[string]u32, mut literals []GenericLiteralArg) {
++	if source_type_name(literal.param) in inferred || literals.any(it.param == literal.param) {
++		return
++	}
++	literals << literal
++}
++
++// bind_generic_literal_args binds the type parameters of `literals`, once the other arguments of
++// the call are read. If one of these gives a type that is not the wanted one, the literal has its
++// default type, as in a call without a wanted type.
++fn bind_generic_literal_args(literals []GenericLiteralArg, mut inferred map[string]u32) {
++	for literal in literals {
++		name := source_type_name(literal.param)
++		typed := inferred[name] or { literal.wanted }
++		inferred[name] = if typed == literal.wanted || literal.own == 0 {
++			typed
++		} else {
++			literal.own
++		}
++	}
++}
++
+ fn (mut t Transformer) generic_clone_call_type_args(node Node, decl GenericFnDecl, args_ids []u32, return_context_id u32) []u32 {
+ 	param_names := t.generic_fn_param_names(decl.node, decl.module)
+ 	is_receiver := t.generic_decl_is_receiver_method(decl.node)
+@@ -11666,6 +11757,7 @@ fn (mut t Transformer) generic_clone_call_type_args(node Node, decl GenericFnDec
+ 	}
+ 	receiver_params := if is_receiver { t.generic_receiver_param_names(decl) } else { []string{} }
+ 	mut inferred := map[string]u32{}
++	mut literals := []GenericLiteralArg{}
+ 	mut param_idx := 0
+ 	param_count := t.generic_decl_param_count(decl.node)
+ 	for i in 0 .. decl.node.children_count {
+@@ -11680,7 +11772,13 @@ fn (mut t Transformer) generic_clone_call_type_args(node Node, decl GenericFnDec
+ 				param_type, value_id := t.generic_variadic_arg_for_inference(param.typ, elem_param_type, arg_id)
+ 				arg_type := t.generic_clone_argument_type(value_id, args_ids)
+ 				if decl_type_is_usable(arg_type) && !t.generic_arg_is_unresolved(arg_type) {
+-					t.infer_generic_type_args(param_type, generic_arg_type_for_param(param_type, arg_type), mut inferred)
++					bound_type := generic_arg_type_for_param(param_type, arg_type)
++					wanted := t.generic_literal_arg_context(decl, is_receiver, param_type, value_id, return_context_id)
++					if wanted != 0 {
++						add_generic_literal_arg(GenericLiteralArg{param_type, bound_type, wanted}, inferred, mut literals)
++						continue
++					}
++					t.infer_generic_type_args(param_type, bound_type, mut inferred)
+ 				}
+ 			}
+ 			param_idx++
+@@ -11697,10 +11795,17 @@ fn (mut t Transformer) generic_clone_call_type_args(node Node, decl GenericFnDec
+ 				&& is_pointer_type(arg_type) {
+ 				arg_type = t.trim_pointer_type(arg_type)
+ 			}
+-			t.infer_generic_type_args(param_type, generic_arg_type_for_param(param_type, arg_type), mut inferred)
++			bound_type := generic_arg_type_for_param(param_type, arg_type)
++			wanted := t.generic_literal_arg_context(decl, is_receiver, param_type, arg_id, return_context_id)
++			if wanted != 0 {
++				add_generic_literal_arg(GenericLiteralArg{param_type, bound_type, wanted}, inferred, mut literals)
++			} else {
++				t.infer_generic_type_args(param_type, bound_type, mut inferred)
++			}
+ 		}
+ 		param_idx++
+ 	}
++	bind_generic_literal_args(literals, mut inferred)
+ 	if explicit_source_ids := t.explicit_generic_call_args(node, t.cur_module) {
+ 		names := if explicit_source_ids.len == param_names.len {
+ 			param_names
+@@ -11924,6 +12029,11 @@ fn (mut t Transformer) clone_generic_node_from(node Node, args_ids []u32, is_roo
+ 	}
+ 	argument_types_source_ids := t.generic_clone_call_param_types(node, args_ids, return_context_id)
+ 
++	enclosing_ret_type := t.cur_fn_ret_type
++	if node.kind == .fn_literal {
++		// A `return` in its body gives the result of the literal.
++		t.set_cur_fn_ret_type(t.subst_type(node.typ, args_ids))
++	}
+ 	scratch_start := t.generic_clone_children.len
+ 	for _ in 0 .. node.children_count {
+ 		t.generic_clone_children << flat.empty_node
+@@ -11967,6 +12077,7 @@ fn (mut t Transformer) clone_generic_node_from(node Node, args_ids []u32, is_roo
+ 			t.seed_cloned_generic_for_in_bindings(node, t.generic_clone_children[scratch_start], t.generic_clone_children[scratch_start + 1], child)
+ 		}
+ 	}
++	t.set_cur_fn_ret_type(enclosing_ret_type)
+ 	mut children := t.generic_clone_children[scratch_start..scratch_start + node.children_count].clone()
+ 	if is_comptime_for {
+ 		t.cloning_comptime_for_vars = t.cloning_comptime_for_vars[..t.cloning_comptime_for_vars.len - 1]
+@@ -13146,6 +13257,41 @@ fn (mut t Transformer) receiver_fixed_type_args(decl GenericFnDecl, receiver_typ
+ 	return fixed
+ }
+ 
++// generic_return_context_args returns the type arguments that `return_context_id`, the type wanted
++// for the result of a call, gives to the type parameters of `decl`.
++fn (mut t Transformer) generic_return_context_args(decl GenericFnDecl, is_receiver bool, return_context_id u32) map[string]u32 {
++	mut return_inferred := map[string]u32{}
++	mut expected_return := t.generic_inference_expected_type(return_context_id)
++	for has_shape(expected_return, .option_type) || has_shape(expected_return, .result_type) {
++		expected_return = t.trimmed_type_id(raw_base(expected_return))
++	}
++	declared_raw := t.trimmed_type_id(decl.node.typ)
++	mut declared_return := declared_raw
++	for has_shape(declared_return, .optional) {
++		declared_return = t.trimmed_type_id(raw_base(declared_return))
++	}
++	// An enclosing tuple result cannot infer a scalar method's receiver.
++	// A scalar contextual result may infer method-level parameters, but a
++	// receiver parameter must come from the actual receiver type.
++	if !source_type_syntax(expected_return).paren_prefix() || source_type_syntax(declared_return).paren_prefix() {
++		inference_return := if has_shape(declared_raw, .result_type) {
++			result_of(expected_return)
++		} else if has_shape(declared_raw, .option_type) {
++			option_of(expected_return)
++		} else {
++			expected_return
++		}
++		receiver_params := if is_receiver {
++			t.generic_receiver_param_names(decl)
++		} else {
++			[]string{}
++		}
++		t.infer_generic_return_type_args(decl, inference_return, mut return_inferred,
++			receiver_params)
++	}
++	return return_inferred
++}
++
+ fn (mut t Transformer) retarget_cloned_generic_call(node Node, mut children []NodeId, args_ids []u32, return_context_id u32) u32 {
+ 	if node.kind != .call || children.len == 0 || t.skip_generics { return 0 }
+ 	decls := t.cached_generic_fn_decls()
+@@ -13175,14 +13321,16 @@ fn (mut t Transformer) retarget_cloned_generic_call(node Node, mut children []No
+ 		callee_id := children[0]
+ 		callee := t.checked_node(callee_id) or { return 0 }
+ 		mut receiver_id := flat.empty_node
++		is_qualified_call := !is_receiver && is_selector(callee)
+ 		if is_receiver {
+ 			if !is_selector(callee) { return 0 }
+ 			receiver_id = t.first_child(callee)
+-		} else {
++		} else if !is_qualified_call {
+ 			if callee.kind != .ident || callee.value_text().contains('[') { return 0 }
+ 			if t.plain_concrete_callee_shadows_decl(callee.value_text(), decl) { return 0 }
+ 		}
+ 		mut inferred := map[string]u32{}
++		mut literals := []GenericLiteralArg{}
+ 		mut param_idx := 0
+ 		param_count := t.generic_decl_param_count(decl.node)
+ 		for i in 0 .. decl.node.children_count {
+@@ -13204,6 +13352,12 @@ fn (mut t Transformer) retarget_cloned_generic_call(node Node, mut children []No
+ 			if generic_param_text_is_variadic(child.typ) && param_idx == param_count - 1 {
+ 				elem_param_type := generic_variadic_elem_param_text(child.typ)
+ 				for tail_id in children[arg_pos..] {
++					wanted := t.generic_literal_arg_context(decl, is_receiver, elem_param_type, tail_id, return_context_id)
++					if wanted != 0 {
++						own := t.generic_call_arg_type_for_inference(tail_id)
++						add_generic_literal_arg(GenericLiteralArg{elem_param_type, own, wanted}, inferred, mut literals)
++						continue
++					}
+ 					t.infer_generic_variadic_call_arg(child.typ, elem_param_type, tail_id, mut inferred)
+ 				}
+ 				param_idx++
+@@ -13243,11 +13397,18 @@ fn (mut t Transformer) retarget_cloned_generic_call(node Node, mut children []No
+ 				raw_arg_type = t.generic_composite_inference_alias_type(raw_arg_type, t.cur_module)
+ 			}
+ 			arg_type := generic_arg_type_for_param(inference_param_type, raw_arg_type)
+-			if arg_type != 0 {
++			wanted := t.generic_literal_arg_context(decl, is_receiver, inference_param_type, arg_id, return_context_id)
++			if wanted != 0 {
++				add_generic_literal_arg(GenericLiteralArg{inference_param_type, arg_type, wanted}, inferred, mut literals)
++			} else if arg_type != 0 {
+ 				t.infer_generic_type_args(inference_param_type, arg_type, mut inferred)
+ 			}
+ 			param_idx++
+ 		}
++		bind_generic_literal_args(literals, mut inferred)
++		// The arguments of `mod.f(...)` decide later, when the call is lowered. Only a literal
++		// that takes the type of the wanted result has to decide here.
++		if is_qualified_call && literals.len == 0 { return 0 }
+ 		if preserved_source_ids := t.generic_call_args_preserving_explicit(callee, decl, inferred) {
+ 
+ 			// The callee already names the specialization picked by an explicit
+@@ -13257,35 +13418,7 @@ fn (mut t Transformer) retarget_cloned_generic_call(node Node, mut children []No
+ 			call_args = preserved_source_ids.clone()
+ 		} else {
+ 			if inferred.len < param_names.len && return_context_id != 0 {
+-				mut return_inferred := map[string]u32{}
+-				mut expected_return := t.generic_inference_expected_type(return_context_id)
+-				for has_shape(expected_return, .option_type) || has_shape(expected_return, .result_type) {
+-					expected_return = t.trimmed_type_id(raw_base(expected_return))
+-				}
+-				declared_raw := t.trimmed_type_id(decl.node.typ)
+-				mut declared_return := declared_raw
+-				for has_shape(declared_return, .optional) {
+-					declared_return = t.trimmed_type_id(raw_base(declared_return))
+-				}
+-				// An enclosing tuple result cannot infer a scalar method's receiver.
+-				// A scalar contextual result may infer method-level parameters, but a
+-				// receiver parameter must come from the actual receiver type.
+-				if !source_type_syntax(expected_return).paren_prefix() || source_type_syntax(declared_return).paren_prefix() {
+-					inference_return := if has_shape(declared_raw, .result_type) {
+-						result_of(expected_return)
+-					} else if has_shape(declared_raw, .option_type) {
+-						option_of(expected_return)
+-					} else {
+-						expected_return
+-					}
+-					receiver_params := if is_receiver {
+-						t.generic_receiver_param_names(decl)
+-					} else {
+-						[]string{}
+-					}
+-					t.infer_generic_return_type_args(decl, inference_return, mut return_inferred,
+-						receiver_params)
+-				}
++				return_inferred := t.generic_return_context_args(decl, is_receiver, return_context_id)
+ 				for name, inferred_type_source_id in return_inferred {
+ 					if name !in inferred {
+ 						inferred[name] = inferred_type_source_id

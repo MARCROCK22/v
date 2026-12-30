@@ -1,0 +1,105 @@
+diff --git a/vlib/v/checker/tests/generics_struct_init_err.out b/vlib/v/checker/tests/generics_struct_init_err.out
+index fedc7fa631440fa778cbbbe6aee721dcb4bb98c0..34123af671d7a42103e12fe9e29823b2f3088325 100644
+--- a/vlib/v/checker/tests/generics_struct_init_err.out
++++ b/vlib/v/checker/tests/generics_struct_init_err.out
+@@ -19,13 +19,6 @@ vlib/v/checker/tests/generics_struct_init_err.vv:67:23: error: could not infer g
+       |                          ~~~~~~~
+    68 |     assert ret == -6
+    69 | }
+-vlib/v/checker/tests/generics_struct_init_err.vv:44:25: error: could not infer generic type `T` in call to `call`
+-   42 | 
+-   43 | fn holder_call_12[T](func T, a int) int {
+-   44 |     return FnHolder1{func}.call(a)
+-      |                            ~~~~~~~
+-   45 | }
+-   46 |
+ vlib/v/checker/tests/generics_struct_init_err.vv:48:25: error: could not infer generic type `T` in call to `call`
+    46 | 
+    47 | fn holder_call_22[T](func T, a int) int {
+diff --git a/vlib/v/tests/generics/generic_struct_literal_type_args_from_fields_test.v b/vlib/v/tests/generics/generic_struct_literal_type_args_from_fields_test.v
+index 8bec7aa2c0aae656462a950c6c5dbc7f9d80a946..b634f7b156282a72ecc1d968c97287dc90ee3b4b 100644
+--- a/vlib/v/tests/generics/generic_struct_literal_type_args_from_fields_test.v
++++ b/vlib/v/tests/generics/generic_struct_literal_type_args_from_fields_test.v
+@@ -41,3 +41,35 @@ fn test_a_generic_struct_literal_takes_its_type_arguments_from_its_fields_in_an_
+ 		item: 2
+ 	}.item == 2
+ }
++
++fn (b Box[T]) with(x T) Box[T] {
++	return Box[T]{
++		item: x
++	}
++}
++
++fn chained[A](a A, b A) string {
++	made := Box{
++		item: a
++	}.with(b)
++	return '${made.item} ${typeof(made).name}'
++}
++
++fn chained_with_the_name_of_the_struct_parameter[T](x T) Box[T] {
++	return Box{
++		item: x
++	}.with(x)
++}
++
++fn chained_list[T](x T) int {
++	return Box{
++		item: [x]
++	}.with([x, x]).item.len
++}
++
++fn test_a_method_can_be_called_on_a_generic_struct_literal_in_a_generic_body() {
++	assert chained(1, 2) == '2 Box[int]'
++	assert chained('x', 'y') == 'y Box[string]'
++	assert chained_with_the_name_of_the_struct_parameter(2.5).item == 2.5
++	assert chained_list('a') == 2
++}
+diff --git a/vlib/v/types/checker_tail.v b/vlib/v/types/checker_tail.v
+index fafbec7a3b4e733df8ceae9f0895e8ab8700207e..c1e18a0afdd3e52072e01a1c7e0feae9e5d964d5 100644
+--- a/vlib/v/types/checker_tail.v
++++ b/vlib/v/types/checker_tail.v
+@@ -6396,7 +6396,8 @@ fn (mut tc TypeChecker) record_chained_bare_generic_struct_method_inference_erro
+ 			break
+ 		}
+ 
+-		if tc.type_text_has_generic_placeholder(arg_source_id_2) {
++		if tc.type_text_has_generic_placeholder(arg_source_id_2)
++			&& !tc.struct_init_value_fixes_param(*receiver, base_id, param, arg_source_id_2) {
+ 			missing = param
+ 			break
+ 		}
+@@ -6408,6 +6409,32 @@ fn (mut tc TypeChecker) record_chained_bare_generic_struct_method_inference_erro
+ 	tc.record_error_at(.unsupported_generic, 'could not infer generic type `${flat.source_type_name(missing)}` in call to `${callee.value}`', id, token.new_span(name_pos.id, name_pos.offset, node.pos.end))
+ }
+ 
++// struct_init_value_fixes_param reports whether `arg`, inferred for the type parameter `param`
++// of the struct of the literal `node`, is as known as the type parameters of the generic
++// function around it: `T` of `Box{ v: x }` with `x T`, which each instance of the function
++// makes concrete. A value has to give it. The name of the parameter does not, so
++// `Holder{ func }`, where no field has the type `T`, stays without its type argument.
++fn (tc &TypeChecker) struct_init_value_fixes_param(node flat.Node, base_name_id u32, param u32, arg u32) bool {
++	if tc.type_text_has_unbound_generic_placeholder_ids(arg, tc.fn_context.generic_params) {
++		return false
++	}
++	fields := tc.source_struct_field_decls(tc.qualify_type_name(base_name_id))
++	for i in 0 .. node.children_count {
++		field_node := tc.nonempty_child_of_kind(&node, i, .field_init) or { continue }
++		for field_idx, field in fields {
++			is_set := if field_node.value.len > 0 {
++				field.name == field_node.value
++			} else {
++				field_idx == i
++			}
++			if is_set && param in flat.source_type_syntax(field.typ).symbols() {
++				return true
++			}
++		}
++	}
++	return false
++}
++
+ fn (mut tc TypeChecker) check_generic_fn_chained_bare_struct_method_inference(node flat.Node) {
+ 	mut stack := tc.a.children_of(&node).filter(tc.a.node(it).kind != .param)
+ 	for stack.len > 0 {

@@ -1,0 +1,2 @@
+boxes int, main []int
+boxes string, main []string
