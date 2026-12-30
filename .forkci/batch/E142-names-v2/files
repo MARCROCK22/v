@@ -1,0 +1,4 @@
+vlib/v/tests/structs/fn_literal_defaults_mod/fn_literal_defaults_mod.v
+vlib/v/tests/structs/fn_literal_defaults_test.v
+vlib/v/transform/fn.v
+vlib/v/transform/transform.v

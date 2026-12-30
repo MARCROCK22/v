@@ -1,0 +1,1 @@
+for f in *.v; do for i in $(seq 1200); do echo "// this line only makes the file larger"; done >> "$f"; done; "$V" $F run .

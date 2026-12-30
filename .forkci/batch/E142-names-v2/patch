@@ -1,0 +1,148 @@
+diff --git a/vlib/v/tests/structs/fn_literal_defaults_mod/fn_literal_defaults_mod.v b/vlib/v/tests/structs/fn_literal_defaults_mod/fn_literal_defaults_mod.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..6400a4804dcb78169955d97861e750930a897a81
+--- /dev/null
++++ b/vlib/v/tests/structs/fn_literal_defaults_mod/fn_literal_defaults_mod.v
+@@ -0,0 +1,29 @@
++module fn_literal_defaults_mod
++
++pub struct First {
++pub:
++	call fn (int) int = fn (n int) int {
++		return n + 100
++	}
++}
++
++pub struct Second {
++pub:
++	call fn (int) int = fn (n int) int {
++		return n + 200
++	}
++}
++
++pub struct Third {
++pub:
++	call fn (int) int = fn (n int) int {
++		return n + 300
++	}
++}
++
++pub struct Fourth {
++pub:
++	call fn (int) int = fn (n int) int {
++		return n + 400
++	}
++}
+diff --git a/vlib/v/tests/structs/fn_literal_defaults_test.v b/vlib/v/tests/structs/fn_literal_defaults_test.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..729401ba36fe788533b794862a3237ce0f6190ac
+--- /dev/null
++++ b/vlib/v/tests/structs/fn_literal_defaults_test.v
+@@ -0,0 +1,67 @@
++import fn_literal_defaults_mod
++
++// Each struct is created in only one function: the functions are lowered in parallel, and the
++// literals of the defaults must not get the same name.
++struct OwnFirst {
++	call fn (int) int = fn (n int) int {
++		return n + 10
++	}
++}
++
++struct OwnSecond {
++	call fn (int) int = fn (n int) int {
++		return n + 20
++	}
++}
++
++struct OwnThird {
++	call fn (int) int = fn (n int) int {
++		return n + 30
++	}
++}
++
++struct OwnFourth {
++	call fn (int) int = fn (n int) int {
++		return n + 40
++	}
++}
++
++fn test_literal_in_default_of_first_own_struct() {
++	value := OwnFirst{}
++	assert value.call(1) == 11
++}
++
++fn test_literal_in_default_of_second_own_struct() {
++	value := OwnSecond{}
++	assert value.call(1) == 21
++}
++
++fn test_literal_in_default_of_third_own_struct() {
++	value := OwnThird{}
++	assert value.call(1) == 31
++}
++
++fn test_literal_in_default_of_fourth_own_struct() {
++	value := OwnFourth{}
++	assert value.call(1) == 41
++}
++
++fn test_literal_in_default_of_first_imported_struct() {
++	value := fn_literal_defaults_mod.First{}
++	assert value.call(1) == 101
++}
++
++fn test_literal_in_default_of_second_imported_struct() {
++	value := fn_literal_defaults_mod.Second{}
++	assert value.call(1) == 201
++}
++
++fn test_literal_in_default_of_third_imported_struct() {
++	value := fn_literal_defaults_mod.Third{}
++	assert value.call(1) == 301
++}
++
++fn test_literal_in_default_of_fourth_imported_struct() {
++	value := fn_literal_defaults_mod.Fourth{}
++	assert value.call(1) == 401
++}
+diff --git a/vlib/v/transform/fn.v b/vlib/v/transform/fn.v
+index 7c728e6cccb5b4268a9e8d88ec749cfc7de8adde..50fe0dcfdb08c546e617ca03a4bdf794b3cc6538 100644
+--- a/vlib/v/transform/fn.v
++++ b/vlib/v/transform/fn.v
+@@ -13093,11 +13093,13 @@ fn (t &Transformer) current_source_module() string {
+ 
+ // new_fn_literal_name returns the name of the function that a literal becomes. In a function of an
+ // imported module, it counts the literals of that function: a number that depended on the rest of
+-// the program gave the module another C text, and object, in every program. A specialization of a
+-// generic belongs to the program, and so do the functions of its own code.
++// the program gave the module another C text, and object, in every program. So does a function of
++// the program that a helper of the parallel transform can lower. A specialization of a generic and
++// the other functions of the program share one count.
+ fn (mut t Transformer) new_fn_literal_name() string {
+ 	if t.fn_literal_owner.len > 0 && t.active_specialization_args.ids.len == 0 {
+-		owner := fn_literal_owner_hash(t.cur_file, t.fn_literal_owner)
++		// `cur_file` is the file of the struct while a default of its fields is lowered.
++		owner := fn_literal_owner_hash(t.cur_fn_source_file, t.fn_literal_owner)
+ 		for {
+ 			name := '__anon_fn_${owner}_${t.fn_literal_count}'
+ 			t.fn_literal_count++
+diff --git a/vlib/v/transform/transform.v b/vlib/v/transform/transform.v
+index f2536fff8d4d71e8fe44d39617ccbd64452ee718..6293bd5d7ddcb2c3015ed4ea920cab6ee147cc6d 100644
+--- a/vlib/v/transform/transform.v
++++ b/vlib/v/transform/transform.v
+@@ -13328,7 +13328,13 @@ fn (mut t Transformer) transform_fn_body(fn_idx int) {
+ 	defer { t.cur_fn_decl_idx = outer_fn_decl_idx }
+ 	old_fn_literal_owner := t.fn_literal_owner
+ 	old_fn_literal_count := t.fn_literal_count
+-	t.fn_literal_owner = if t.cur_module in ['', 'main'] { '' } else { fn_node.value }
++	// The literals of its field defaults are lifted in a function without literals of its own. It
++	// can be lowered by a helper, which does not see the names that other helpers give.
++	t.fn_literal_owner = if t.cur_module in ['', 'main'] && !t.literal_free_fn_body {
++		''
++	} else {
++		fn_node.value
++	}
+ 	t.fn_literal_count = 0
+ 	old_source_file := t.cur_fn_source_file
+ 	old_source_module := t.cur_fn_source_module
