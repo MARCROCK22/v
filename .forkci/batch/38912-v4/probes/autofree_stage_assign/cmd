@@ -1,0 +1,1 @@
+"$V" -autofree -gc none -g -cc clang -cflags "-fsanitize=address" -o prog . ; echo "compiler rc=$?"; for i in 1 2 3; do ASAN_OPTIONS=detect_leaks=1 timeout 10 ./prog > out.txt 2> log.txt; r=$?; echo "run rc=$r leaks: $(grep -c "leak of" log.txt) $(grep -m1 -o "DEADLYSIGNAL" log.txt)"; done; cat out.txt

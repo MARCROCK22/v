@@ -1,0 +1,236 @@
+diff --git a/vlib/v/gen/c/cleanc.v b/vlib/v/gen/c/cleanc.v
+index 02c48e4a7c2121367326be3ad7f8f8d8c37526de..01f69ae0a9d1c7cb99d77489a52e753cd70c3175 100644
+--- a/vlib/v/gen/c/cleanc.v
++++ b/vlib/v/gen/c/cleanc.v
+@@ -1390,7 +1390,8 @@ mut:
+ 	comptime_for_iteration_depth   int
+ 	cur_return_drops               []types.OwnershipDropEntry
+ 	pending_return_scope_drops     []types.OwnershipDropEntry
+-	expected_expr_type             types.Type = cgen_void_type
++	expected_expr_type             types.Type  = cgen_void_type
++	expected_expr_node             flat.NodeId = flat.empty_node
+ 	expected_enum                  u32
+ 	known_expr_type_id             int        = -1
+ 	known_expr_type                types.Type = cgen_void_type
+@@ -15232,12 +15233,15 @@ fn (mut g FlatGen) gen_expr_with_expected_type_inner(id flat.NodeId, expected_ty
+ 	}
+ 	semantic_expected := unalias_type(expected)
+ 	old_expected := g.expected_expr_type
++	old_expected_node := g.expected_expr_node
+ 	old_expected_enum := g.expected_enum
+ 	defer {
+ 		g.expected_expr_type = old_expected
++		g.expected_expr_node = old_expected_node
+ 		g.expected_enum = old_expected_enum
+ 	}
+ 	g.expected_expr_type = expected
++	g.expected_expr_node = id
+ 	if expected is types.Enum {
+ 		g.expected_enum = expected.name_id
+ 	}
+diff --git a/vlib/v/gen/c/fn.v b/vlib/v/gen/c/fn.v
+index 8dd34187e40f12e157b486d2630626cc87982c02..2270bf5ebc7a1c5286da8721efc837bd695b8834 100644
+--- a/vlib/v/gen/c/fn.v
++++ b/vlib/v/gen/c/fn.v
+@@ -2432,6 +2432,16 @@ fn (mut g FlatGen) direct_call_name_for_call_node(id flat.NodeId, node &flat.Nod
+ 			if node.call_type_args().len > 0 {
+ 				return g.direct_call_name(specialized)
+ 			}
++			// The type that the context expects can be the one of an outer expression: in
++			// `println(same(x).str())`, `same(x)` is not a `string`. In `return vec(1.0, 1.0)`
++			// it is the type of the call, and the literals alone do not give it.
++			old_expected := g.expected_expr_type
++			if !g.expr_gives_value_of(g.expected_expr_node, id) {
++				g.expected_expr_type = cgen_void_type
++			}
++			defer {
++				g.expected_expr_type = old_expected
++			}
+ 			call_ret := g.call_default_return_type(id)
+ 			if declared_ret := g.tc.fn_ret_types[specialized] {
+ 				// Transformed explicit generic calls already carry the correct concrete
+@@ -2462,6 +2472,22 @@ fn (mut g FlatGen) direct_call_name_for_call_node(id flat.NodeId, node &flat.Nod
+ 	return g.direct_call_name_for_call(id, name)
+ }
+ 
++// expr_gives_value_of reports whether the value of the expression `outer` is the value of `id`:
++// they are the same node, or `id` is inside `( )` or the last expression of an `unsafe` block.
++fn (g &FlatGen) expr_gives_value_of(outer flat.NodeId, id flat.NodeId) bool {
++	if outer == id {
++		return true
++	}
++	if !g.valid_node_id(outer) {
++		return false
++	}
++	node := unsafe { &g.a.nodes[int(outer)] }
++	if node.kind !in [.paren, .block, .expr_stmt] || node.children_count == 0 {
++		return false
++	}
++	return g.expr_gives_value_of(g.a.child(node, int(node.children_count) - 1), id)
++}
++
+ fn (g &FlatGen) exact_specialized_generic_call_name(name string) ?string {
+ 	if g.skip_generics {
+ 		return none
+diff --git a/vlib/v/gen/c/fn_parallel_notd_v3_no_parallel.v b/vlib/v/gen/c/fn_parallel_notd_v3_no_parallel.v
+index 6bb9f303b54c7da840b1761727c2f5e2e201b8f2..4f6f1593bd3a9c52ef816a4f681f765bec1b514b 100644
+--- a/vlib/v/gen/c/fn_parallel_notd_v3_no_parallel.v
++++ b/vlib/v/gen/c/fn_parallel_notd_v3_no_parallel.v
+@@ -4241,6 +4241,7 @@ fn (g &FlatGen) new_parallel_worker_config(worker_id int, result_only bool) &Fla
+ 		lean_parallel_worker_init:          g.lean_parallel_worker_init
+ 		lazy_param_abi_merge:               g.lazy_param_abi_merge
+ 		expected_expr_type:                 g.expected_expr_type
++		expected_expr_node:                 g.expected_expr_node
+ 		expected_enum:                      g.expected_enum
+ 		needed_optional_types:              g.needed_optional_types.clone()
+ 		optional_pointer_struct_tags:       g.optional_pointer_struct_tags.clone()
+diff --git a/vlib/v/tests/generics/generic_call_as_receiver_in_string_context_test.v b/vlib/v/tests/generics/generic_call_as_receiver_in_string_context_test.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..c93f9ab758763bace046784dc9ca611aa35dbcea
+--- /dev/null
++++ b/vlib/v/tests/generics/generic_call_as_receiver_in_string_context_test.v
+@@ -0,0 +1,144 @@
++struct Point {
++	x int
++}
++
++fn (p Point) label() string {
++	return 'x=${p.x}'
++}
++
++fn same[T](x T) T {
++	return x
++}
++
++fn first[T](list []T) T {
++	return list[0]
++}
++
++fn text(s string) string {
++	return s
++}
++
++fn show[T](x T) string {
++	return text(same(x).str())
++}
++
++fn show_explicit[T](x T) string {
++	return text(same[T](x).str())
++}
++
++fn show_interpolated[T](x T) string {
++	return text('${same(x)}')
++}
++
++fn show_nested[T](x T) string {
++	return text(same(first([x])).str())
++}
++
++fn show_label[T](x T) string {
++	return text(same(x).label())
++}
++
++enum Color {
++	red
++	green
++}
++
++interface Named {
++	label() string
++}
++
++fn show_enum[T](x T) string {
++	color := Color.green
++	return text(same(color).str())
++}
++
++fn show_map[T](x T) string {
++	pairs := {
++		'k': 'v'
++	}
++	return text(same(pairs).str())
++}
++
++fn show_interface[T](x T) string {
++	named := Named(Point{4})
++	return text(same(named).label())
++}
++
++fn show_index[T](x T) string {
++	words := ['a', 'b']
++	return text(same(words)[1])
++}
++
++fn show_array_method[T](x T) string {
++	words := ['a', 'b']
++	return text(same(words).first())
++}
++
++fn show_sum[T](x T) string {
++	n := 1
++	return text('.' + same(n).str() + '.')
++}
++
++fn show_format[T](x T) string {
++	number := 1.5
++	return text('${same(number):.2f}')
++}
++
++fn test_the_operand_of_an_outer_string_expression_does_not_get_its_type() {
++	assert same('s') == 's'
++	assert show_enum(1.5) == 'green'
++	assert show_map(1.5) == "{'k': 'v'}"
++	assert show_interface(1.5) == 'x=4'
++	assert show_index(1.5) == 'b'
++	assert show_array_method(1.5) == 'a'
++	assert show_sum(1.5) == '.1.'
++	assert show_format(1.5) == '1.50'
++}
++
++fn test_the_receiver_does_not_get_the_type_that_the_result_has() {
++	// The `string` instances have to exist: they were called for every `T`.
++	assert show('s') == 's'
++	assert show(1.5) == '1.5'
++	assert show(7) == '7'
++	assert show(true) == 'true'
++	assert show_explicit('s') == 's'
++	assert show_explicit(1.5) == '1.5'
++	assert show_interpolated('s') == 's'
++	assert show_interpolated(1.5) == '1.5'
++	assert show_nested('s') == 's'
++	assert show_nested(1.5) == '1.5'
++	assert show_label(Point{3}) == 'x=3'
++}
++
++struct Vec[T] {
++	x T
++	y T
++}
++
++fn vec[T](x T, y T) Vec[T] {
++	return Vec[T]{x, y}
++}
++
++fn returned[T]() Vec[T] {
++	return vec(1.0, 1.0)
++}
++
++fn assigned_in_parentheses[T]() T {
++	mut v := Vec[T]{}
++	v = (vec(1.0, 1.0))
++	return v.x
++}
++
++fn returned_from_unsafe[T]() Vec[T] {
++	return unsafe { vec(1.0, 1.0) }
++}
++
++fn test_literal_arguments_follow_the_type_of_the_result() {
++	// Both instances of `vec` exist, so the literals alone would choose the one for `f64`.
++	assert vec(f64(3), f64(3)).x == 3
++	assert vec(f32(2), f32(2)).x == 2
++	assert returned[f32]().x == 1
++	assert returned[f64]().x == 1
++	assert assigned_in_parentheses[f32]() == 1
++	assert returned_from_unsafe[f32]().x == 1
++}
