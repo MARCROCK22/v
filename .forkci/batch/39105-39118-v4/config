@@ -1,0 +1,7 @@
+BASE_SHA=8b5595c7eeecc1e94fedbda81ae32bc64e9a4a28
+BASE_RUN_CFG=52624607664
+OSES='ubuntu-24.04'
+FLAGS='default|-cc gcc'
+NEW_PROD=0
+NEAR='vlib/v/types vlib/v/compiler_errors_test.v vlib/v/tests/consts vlib/v/tests/enums vlib/v/tests/builtin_arrays vlib/v/tests/pointers vlib/v/tests/casts vlib/v/tests/operators vlib/v/tests/int_literal_arith_64bit_test.v vlib/v/tests/unsigned_right_shift_test.v vlib/hash vlib/v/compiler_tests/const_map_range_codegen_test.v vlib/v/compiler_tests/const_untyped_float_infix_test.v vlib/v/compiler_tests/fixed_array_const_materialization_codegen_test.v vlib/v/gen/c/fixed_array_numeric_literal_test.v vlib/v/gen/c/const_deps_test.v vlib/v/gen/c/translated_const_identifier_test.v'
+

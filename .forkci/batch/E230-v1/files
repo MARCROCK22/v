@@ -1,0 +1,4 @@
+vlib/v/tests/consts/constant_after_local_of_its_name_test.v
+vlib/v/tests/fns/function_after_local_of_its_name_test.v
+vlib/v/transform/monomorphize.v
+vlib/v/transform/transform.v

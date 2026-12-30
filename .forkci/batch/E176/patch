@@ -1,0 +1,708 @@
+diff --git a/vlib/v/tests/block_local_named_like_imported_const_test.v b/vlib/v/tests/block_local_named_like_imported_const_test.v
+index 34a413332ac0c6f5a224ea9d9f7d020e962dcd0c..59825826976c241baaad3314a7d1ad58582725ae 100644
+--- a/vlib/v/tests/block_local_named_like_imported_const_test.v
++++ b/vlib/v/tests/block_local_named_like_imported_const_test.v
+@@ -1,5 +1,9 @@
+ import hash.crc32
+ 
++type NumberOrText = int | string
++
++const narrowed = NumberOrText('abc')
++
+ // crc32 declares `pub const q = u32(...)`. A local `q` declared inside the block
+ // that gives `p` its value used to type `p` as that u32 (through the table of
+ // unique const name suffixes), which truncated the pointer.
+@@ -16,3 +20,84 @@ fn test_block_local_named_like_an_imported_const() {
+ 	assert *pointer_through_block(&value) == u64(0x1234567890)
+ 	assert crc32.sum('a'.bytes()) == u32(0xe8b7be43)
+ }
++
++fn small_number(n int) ?int {
++	if n > 9 {
++		return none
++	}
++	return n
++}
++
++fn two_numbers() (int, int) {
++	return 4, 6
++}
++
++fn test_block_local_named_like_a_narrowed_const() {
++	mut seen := []int{}
++	if narrowed is string {
++		seen << narrowed.len
++		if seen.len > 0 {
++			narrowed := 9
++			seen << narrowed + 1
++		}
++		seen << narrowed.len
++		for i in 0 .. 2 {
++			mut narrowed := i * 10
++			narrowed += 5
++			seen << narrowed
++		}
++		seen << narrowed.len
++		if seen.len > 0 {
++			other, narrowed := two_numbers()
++			seen << other + narrowed
++		}
++		narrowed := narrowed.len + 4
++		seen << narrowed
++	}
++	assert seen == [3, 10, 3, 5, 15, 3, 10, 7]
++}
++
++fn test_branch_value_named_like_a_narrowed_const() {
++	if narrowed is string {
++		x := if narrowed.len > 1 {
++			narrowed := 20
++			narrowed
++		} else {
++			0
++		}
++		assert x == 20
++		assert narrowed.len == 3
++	} else {
++		assert false
++	}
++}
++
++fn test_guard_variable_named_like_a_narrowed_const() {
++	if narrowed !is string {
++		assert false
++		return
++	}
++	if narrowed := small_number(8) {
++		assert narrowed + 1 == 9
++	} else {
++		assert false
++	}
++	if narrowed := small_number(10) {
++		assert narrowed + 1 == 0
++	} else {
++		assert narrowed.len == 3
++	}
++	assert narrowed.len == 3
++}
++
++fn test_closure_parameter_named_like_a_narrowed_const() {
++	if narrowed is string {
++		twice := fn (narrowed int) int {
++			return narrowed * 2
++		}
++		assert twice(4) == 8
++		assert narrowed.len == 3
++	} else {
++		assert false
++	}
++}
+diff --git a/vlib/v/transform/fn.v b/vlib/v/transform/fn.v
+index 7c728e6cccb5b4268a9e8d88ec749cfc7de8adde..11350e955320534393cf3d4f62a2e55b5163a185 100644
+--- a/vlib/v/transform/fn.v
++++ b/vlib/v/transform/fn.v
+@@ -12806,8 +12806,10 @@ fn (mut t Transformer) lift_fn_literal(_id NodeId, node Node) NodeId {
+ 	t.cur_fn_name = name
+ 	t.set_cur_fn_ret_type(ret_type)
+ 	t.reset_var_types()
++	hidden_smartcasts := t.hidden_smartcasts.len
+ 	for param_id in param_ids {
+ 		param := t.node_value(param_id)
++		t.hide_smartcasts_of(param.value)
+ 		if param.value.len > 0 && param.typ != 0 {
+ 			// A `mut a ?T` holds a `?&T`, which the body reads as `?T` (see
+ 			// mut_optional_view_param).
+@@ -12924,6 +12926,7 @@ fn (mut t Transformer) lift_fn_literal(_id NodeId, node Node) NodeId {
+ 	entry_decls := t.end_fn_entry(outer_entry)
+ 	t.pending_stmts = outer_pending
+ 	t.fn_body_locals_in_scope = outer_locals_in_scope
++	t.show_hidden_smartcasts(hidden_smartcasts)
+ 	t.restore_function_local_state(saved_locals)
+ 	t.cur_fn_name = saved_fn_name
+ 	t.set_cur_fn_ret_type(saved_ret_type)
+diff --git a/vlib/v/transform/transform.v b/vlib/v/transform/transform.v
+index f2536fff8d4d71e8fe44d39617ccbd64452ee718..30d451a6143c2e944610f0a488928dd022d42f5e 100644
+--- a/vlib/v/transform/transform.v
++++ b/vlib/v/transform/transform.v
+@@ -139,6 +139,17 @@ pub:
+ 	variant_name  u32    // the variant type name (e.g. "Ident")
+ 	sum_type_name u32    // the parent sum type name (e.g. "Expr")
+ 	display_type  u32    // debugger-visible type for aggregate match branches
++	event_id      int    // the value of smartcast_event_id when the smartcast was pushed
++}
++
++// HiddenSmartcasts is the declaration of a local with the name of a narrowed constant, as in
++// `match value { string { value := 9 ... } }`, or in a closure with the name of a narrowed
++// variable outside of it. Until its scope ends, the name is the local, and that narrowing does
++// not apply to it.
++struct HiddenSmartcasts {
++	name        string
++	event_id    int             // smartcasts that were pushed up to this event are hidden
++	invalidated map[string]bool // invalidated_smartcasts at the declaration
+ }
+ 
+ // variant_name_text resolves the indexed smartcast type spelling.
+@@ -338,6 +349,7 @@ mut:
+ 	smartcast_event_id                  int
+ 	smartcast_invalidation_event_ids    map[string]int
+ 	smartcast_reestablishment_event_ids map[string]int
++	hidden_smartcasts                   []HiddenSmartcasts
+ 	in_call_callee                      bool
+ 	in_monomorphize_scan                bool
+ 	validating_generic_spec             bool
+@@ -6075,6 +6087,7 @@ fn (t &Transformer) fork_worker_with_caches(ast &flat.FlatAst, wtc &types.TypeCh
+ 	w.smartcast_event_id = 0
+ 	w.smartcast_invalidation_event_ids = map[string]int{}
+ 	w.smartcast_reestablishment_event_ids = map[string]int{}
++	w.hidden_smartcasts = []HiddenSmartcasts{}
+ 	w.pending_stmts = []NodeId{}
+ 	w.pointer_value_lvalues = map[string]bool{}
+ 	w.pointer_value_rvalues = map[string]bool{}
+@@ -6258,6 +6271,7 @@ fn (t &Transformer) fork_scan_worker(wtc &types.TypeChecker) &Transformer {
+ 	w.smartcast_event_id = 0
+ 	w.smartcast_invalidation_event_ids = map[string]int{}
+ 	w.smartcast_reestablishment_event_ids = map[string]int{}
++	w.hidden_smartcasts = []HiddenSmartcasts{}
+ 	w.pending_stmts = []NodeId{}
+ 	w.pointer_value_lvalues = map[string]bool{}
+ 	w.pointer_value_rvalues = map[string]bool{}
+@@ -9886,9 +9900,11 @@ fn (mut t Transformer) collect_mut_capture_sources(id NodeId) {
+ 	}
+ }
+ 
+-// HeapedLocalState records which locals use heap storage and their complete binding metadata.
++// HeapedLocalState records which locals use heap storage and their complete binding metadata,
++// and how many locals hide smartcasts.
+ struct HeapedLocalState {
+ 	cloned                bool
++	hidden_smartcasts     int
+ 	heaped_amp_locals     map[string]bool
+ 	pointer_value_lvalues map[string]bool
+ 	pointer_value_rvalues map[string]bool
+@@ -9904,10 +9920,13 @@ struct HeapedLocalState {
+ fn (t &Transformer) save_heaped_local_state() HeapedLocalState {
+ 	if t.heaped_amp_locals.len == 0 && t.pointer_value_lvalues.len == 0
+ 		&& t.pointer_value_rvalues.len == 0 {
+-		return HeapedLocalState{}
++		return HeapedLocalState{
++			hidden_smartcasts: t.hidden_smartcasts.len
++		}
+ 	}
+ 	return HeapedLocalState{
+ 		cloned:                true
++		hidden_smartcasts:     t.hidden_smartcasts.len
+ 		heaped_amp_locals:     clone_heaped_marks(t.heaped_amp_locals)
+ 		pointer_value_lvalues: clone_heaped_marks(t.pointer_value_lvalues)
+ 		pointer_value_rvalues: clone_heaped_marks(t.pointer_value_rvalues)
+@@ -9969,6 +9988,7 @@ fn (t &Transformer) collect_marked_binding_indices(marked map[string]bool, mut i
+ }
+ 
+ fn (mut t Transformer) restore_heaped_local_state(state HeapedLocalState) {
++	t.show_hidden_smartcasts(state.hidden_smartcasts)
+ 	if !state.cloned {
+ 		t.heaped_amp_locals.clear()
+ 		t.pointer_value_lvalues.clear()
+@@ -10004,7 +10024,10 @@ fn heaped_marks_equal(a map[string]bool, b map[string]bool) bool {
+ 	return true
+ }
+ 
++// clear_heaped_local_binding starts a new binding of `name`: a local that is declared now is
++// neither the earlier local nor the narrowed constant with this name.
+ fn (mut t Transformer) clear_heaped_local_binding(name string) {
++	t.hide_smartcasts_of(name)
+ 	t.heaped_amp_locals.delete(name)
+ 	t.pointer_value_lvalues.delete(name)
+ 	t.pointer_value_rvalues.delete(name)
+@@ -13374,6 +13397,7 @@ fn (mut t Transformer) transform_fn_body(fn_idx int) {
+ 	t.smartcast_event_id = 0
+ 	t.smartcast_invalidation_event_ids.clear()
+ 	t.smartcast_reestablishment_event_ids.clear()
++	t.hidden_smartcasts.clear()
+ 	// Collect param types
+ 	mut param_idx := 0
+ 	mut source_mut_params := []string{}
+@@ -13617,6 +13641,7 @@ fn (mut t Transformer) transform_fn_body(fn_idx int) {
+ 	t.smartcast_event_id = 0
+ 	t.smartcast_invalidation_event_ids.clear()
+ 	t.smartcast_reestablishment_event_ids.clear()
++	t.hidden_smartcasts.clear()
+ 	t.cur_fn_is_generic = old_is_generic
+ 	t.cur_fn_manualfree = old_manualfree
+ 	t.in_defer_body = old_in_defer_body
+@@ -14034,7 +14059,7 @@ pub fn (mut t Transformer) transform_stmts(ids []NodeId) []NodeId {
+ fn (t &Transformer) non_invalidated_smartcasts(contexts []SmartcastContext) []SmartcastContext {
+ 	mut keep := []SmartcastContext{cap: contexts.len}
+ 	for sc in contexts {
+-		if !t.smartcast_context_invalidated(sc.expr_name) {
++		if t.smartcast_is_hidden(sc) || !t.smartcast_context_invalidated(sc.expr_name) {
+ 			keep << sc
+ 		}
+ 	}
+@@ -17915,14 +17940,20 @@ fn (mut t Transformer) invalidate_smartcast_descendants(id NodeId) {
+ 
+ // invalidate_smartcast_key ends the narrowing of the expression `key` and of its fields.
+ fn (mut t Transformer) invalidate_smartcast_key(key string) {
++	prefix := '${key}.'
++	if t.hidden_smartcasts.len > 0 && t.is_unnarrowed_hiding_local(key, prefix) {
++		// What the local hides keeps its value.
++		return
++	}
+ 	t.smartcast_event_id++
+ 	t.smartcast_invalidation_event_ids[key] = t.smartcast_event_id
+ 	t.clear_node_type_memo()
+ 	t.invalidated_smartcasts[key] = true
+-	prefix := '${key}.'
+ 	mut keep := []SmartcastContext{cap: t.smartcast_stack.len}
+ 	for sc in t.smartcast_stack {
+-		if sc.expr_name == key || sc.expr_name.starts_with(prefix) { continue }
++		if (sc.expr_name == key || sc.expr_name.starts_with(prefix)) && !t.smartcast_is_hidden(sc) {
++			continue
++		}
+ 		keep << sc
+ 	}
+ 	t.clear_node_type_memo()
+@@ -23981,10 +24012,63 @@ fn smartcasts_without_binding(contexts []SmartcastContext, name string) []Smartc
+ }
+ 
+ fn smartcast_key_is_within_binding(key string, name string) bool {
+-	return key == name || key.starts_with('${name}.')
++	return key == name || key.starts_with('${name}.') || key.starts_with('${name}[')
++}
++
++// hide_smartcasts_of hides the smartcasts of `name` from the scope of a local that is declared
++// with this name. restore_heaped_local_state shows them again.
++fn (mut t Transformer) hide_smartcasts_of(name string) {
++	for sc in t.smartcast_stack {
++		if smartcast_key_is_within_binding(sc.expr_name, name) && !t.smartcast_is_hidden(sc) {
++			t.clear_node_type_memo()
++			t.hidden_smartcasts << HiddenSmartcasts{
++				name:        name
++				event_id:    t.smartcast_event_id
++				invalidated: t.invalidated_smartcasts.clone()
++			}
++			return
++		}
++	}
++}
++
++// show_hidden_smartcasts ends the scope of the locals that hide smartcasts, except the first
++// `count` ones. A write to one of these locals did not change what it hides.
++fn (mut t Transformer) show_hidden_smartcasts(count int) {
++	for t.hidden_smartcasts.len > count {
++		hidden := t.hidden_smartcasts.pop()
++		t.restore_shadowed_smartcast_invalidations(hidden.name, hidden.invalidated)
++	}
++}
++
++// smartcast_is_hidden reports whether a local that was declared after `sc` was pushed has its name.
++fn (t &Transformer) smartcast_is_hidden(sc SmartcastContext) bool {
++	for hidden in t.hidden_smartcasts {
++		if sc.event_id <= hidden.event_id
++			&& smartcast_key_is_within_binding(sc.expr_name, hidden.name) {
++			return true
++		}
++	}
++	return false
++}
++
++// is_unnarrowed_hiding_local reports whether `key` is a local that hides smartcasts and has none
++// itself. `prefix` is `key` with a dot.
++fn (t &Transformer) is_unnarrowed_hiding_local(key string, prefix string) bool {
++	for sc in t.smartcast_stack {
++		if (sc.expr_name == key || sc.expr_name.starts_with(prefix)) && !t.smartcast_is_hidden(sc) {
++			return false
++		}
++	}
++	return t.hidden_smartcasts.any(smartcast_key_is_within_binding(key, it.name))
+ }
+ 
+ fn (mut t Transformer) restore_shadowed_smartcast_state(name string, base_smartcasts []SmartcastContext, base_invalidated map[string]bool) {
++	t.restore_shadowed_smartcast_invalidations(name, base_invalidated)
++	t.clear_node_type_memo()
++	t.smartcast_stack = t.non_invalidated_smartcasts(base_smartcasts)
++}
++
++fn (mut t Transformer) restore_shadowed_smartcast_invalidations(name string, base_invalidated map[string]bool) {
+ 	mut restored_invalidated := map[string]bool{}
+ 	for key, invalidated in t.invalidated_smartcasts {
+ 		if !smartcast_key_is_within_binding(key, name) {
+@@ -23998,8 +24082,6 @@ fn (mut t Transformer) restore_shadowed_smartcast_state(name string, base_smartc
+ 	}
+ 	t.clear_node_type_memo()
+ 	t.invalidated_smartcasts = restored_invalidated.move()
+-	t.clear_node_type_memo()
+-	t.smartcast_stack = t.non_invalidated_smartcasts(base_smartcasts)
+ }
+ 
+ // transform_assert_stmt lowers a value `if`/`match` used as the assert
+@@ -29842,7 +29924,7 @@ fn (t &Transformer) smartcasts_for(expr_name string) []SmartcastContext {
+ 	}
+ 	mut result := []SmartcastContext{}
+ 	for sc in t.smartcast_stack {
+-		if sc.expr_name == expr_name {
++		if sc.expr_name == expr_name && !t.smartcast_is_hidden(sc) {
+ 			mut duplicate := false
+ 			for existing in result {
+ 				if t.variant_names_match(existing.variant_name, sc.variant_name)
+@@ -29865,7 +29947,7 @@ fn (t &Transformer) smartcasts_for(expr_name string) []SmartcastContext {
+ fn (t &Transformer) has_smartcast(expr_name string) bool {
+ 	if expr_name == '' || t.smartcast_stack.len == 0 { return false }
+ 	for sc in t.smartcast_stack {
+-		if sc.expr_name == expr_name { return true }
++		if sc.expr_name == expr_name && !t.smartcast_is_hidden(sc) { return true }
+ 	}
+ 	return false
+ }
+@@ -30201,6 +30283,7 @@ fn (mut t Transformer) push_smartcast_with_display(expr_name string, variant_id
+ 		variant_name:  variant_id
+ 		sum_type_name: sum_type_id
+ 		display_type:  display_type_id
++		event_id:      t.smartcast_event_id + 1
+ 	}
+ 	t.clear_node_type_memo()
+ 	t.smartcast_stack << smartcast
+@@ -30222,7 +30305,12 @@ pub fn (t &Transformer) find_smartcast(expr_name string) ?SmartcastContext {
+ 	// Search from top of stack (most recent) to bottom
+ 	mut i := t.smartcast_stack.len - 1
+ 	for i >= 0 {
+-		if t.smartcast_stack[i].expr_name == expr_name { return t.smartcast_stack[i] }
++		if t.smartcast_stack[i].expr_name == expr_name {
++			sc := t.smartcast_stack[i]
++			if !t.smartcast_is_hidden(sc) {
++				return sc
++			}
++		}
+ 		i--
+ 	}
+ 	return none
+diff --git a/vlib/v/types/checker_comptime.v b/vlib/v/types/checker_comptime.v
+index f8c084071bb3a230ee16ffdb986935de48bfb5ff..6fbbb8f1130b16191f6ddaf7bd52840e1d28d69b 100644
+--- a/vlib/v/types/checker_comptime.v
++++ b/vlib/v/types/checker_comptime.v
+@@ -10435,6 +10435,7 @@ fn (mut tc TypeChecker) check_select_stmt(node flat.Node) {
+ 					if var_node.kind == .ident && var_node.value.len > 0 {
+ 						tc.check_local_binding_global_shadowing(var_id)
+ 						owner := tc.cur_scope.insert_with_owner_id(var_node.name_id(), var_node.value, elem_type)
++						tc.hide_smartcasts_of(var_node.value)
+ 						tc.initialize_unknown_pointer_binding(owner, elem_type)
+ 						tc.remember_expr_type(var_id, elem_type)
+ 						$if ownership ? {
+@@ -10489,6 +10490,12 @@ fn (mut tc TypeChecker) check_select_stmt(node flat.Node) {
+ 	for key, _ in invalidated_smartcasts {
+ 		tc.smartcasts.delete(key)
+ 	}
++	for branch_id in tc.a.children_of(&node) {
++		branch := tc.node_of_kind(branch_id, .select_branch) or { continue }
++		if branch.value == 'recv' {
++			tc.restore_hidden_smartcasts(tc.a.child_node(branch, 0), base_smartcasts)
++		}
++	}
+ 	tc.fn_context.unsafe_reference_alias_owners = intersect_unsafe_reference_alias_states(unsafe_alias_paths, unsafe_alias_base)
+ 	tc.fn_context.pointer_binding_value_keys = merge_pointer_binding_snapshots(pointer_alias_paths, pointer_alias_base)
+ 	$if ownership ? {
+@@ -14628,11 +14635,15 @@ fn (mut tc TypeChecker) check_fn_literal(id flat.NodeId, node flat.Node) {
+ 		param := tc.child_of_kind(&node, i, .param) or { continue }
+ 		tc.check_inferred_type_witnesses(param.typ)
+ 	}
++	saved_smartcasts := clone_smartcasts(tc.smartcasts)
+ 	tc.push_scope()
+ 	tc.fn_context.closure_scope = tc.cur_scope
+ 	for child_id in tc.a.children_of(&node) {
+ 		child := tc.a.node(child_id)
+ 		tc.insert_fn_param_binding(child_id, child)
++		if child.kind == .param {
++			tc.hide_smartcasts_of(child.value)
++		}
+ 		if child.kind == .ident {
+ 			if owner := captured_shared_arrays[child.value] {
+ 				tc.mark_shared_array_binding_owner(child.value, owner)
+@@ -14709,6 +14720,12 @@ fn (mut tc TypeChecker) check_fn_literal(id flat.NodeId, node flat.Node) {
+ 		tc.ownership_end_fn()
+ 	}
+ 	tc.fn_context = saved_fn_context
++	for child_id in tc.a.children_of(&node) {
++		child := tc.a.node(child_id)
++		if child.kind in [.param, .decl_assign] {
++			tc.restore_hidden_smartcasts(child, saved_smartcasts)
++		}
++	}
+ }
+ 
+ fn (tc &TypeChecker) is_top_level_discarded_fn_signature(id flat.NodeId) bool {
+@@ -14977,6 +14994,7 @@ fn (mut tc TypeChecker) check_lambda_expr(id flat.NodeId, node flat.Node) {
+ 	$if ownership ? {
+ 		tc.ownership_begin_lambda_expr(id, node)
+ 	}
++	saved_smartcasts := clone_smartcasts(tc.smartcasts)
+ 	tc.push_scope()
+ 	for i in 0 .. node.children_count - 1 {
+ 		child_id := tc.a.child(&node, i)
+@@ -14989,6 +15007,7 @@ fn (mut tc TypeChecker) check_lambda_expr(id flat.NodeId, node flat.Node) {
+ 				unknown_type_quoting('lambda parameter', child.value)
+ 			}
+ 			owner := tc.cur_scope.insert_with_owner_id(child.name_id(), child.value, param_type)
++			tc.hide_smartcasts_of(child.value)
+ 			tc.initialize_pointer_parameter_binding(owner, param_type)
+ 			if child.is_mut {
+ 				tc.fn_context.mut_param_base_types[child.value] = mut_param_base_type(param_type)
+@@ -15035,6 +15054,9 @@ fn (mut tc TypeChecker) check_lambda_expr(id flat.NodeId, node flat.Node) {
+ 		tc.ownership_end_fn()
+ 	}
+ 	tc.fn_context = saved_fn_context
++	for i in 0 .. node.children_count - 1 {
++		tc.restore_hidden_smartcasts(tc.a.child_node(&node, i), saved_smartcasts)
++	}
+ }
+ 
+ fn (tc &TypeChecker) lambda_invalid_value_name(id flat.NodeId) ?string {
+@@ -15184,8 +15206,12 @@ fn (mut tc TypeChecker) check_for_stmt(id flat.NodeId, node flat.Node) {
+ 			}
+ 		}
+ 	}
++	mut outer_smartcasts := map[string]Type{}
+ 	if init_id := tc.first_child_id(&node) {
+ 		if int(init_id) >= 0 {
++			if tc.smartcasts.len > 0 && tc.a.nodes[int(init_id)].kind == .decl_assign {
++				outer_smartcasts = clone_smartcasts(tc.smartcasts)
++			}
+ 			tc.check_node(init_id)
+ 		}
+ 	}
+@@ -15332,6 +15358,7 @@ fn (mut tc TypeChecker) check_for_stmt(id flat.NodeId, node flat.Node) {
+ 		tc.smartcasts = clone_smartcasts(saved_smartcasts)
+ 	}
+ 	tc.pop_scope()
++	tc.restore_hidden_smartcasts(tc.a.child_node(&node, 0), outer_smartcasts)
+ }
+ 
+ fn (mut tc TypeChecker) record_unsafe_reference_alias_loop_break_state() {
+@@ -19516,6 +19543,7 @@ fn (mut tc TypeChecker) insert_decl_lhs(lhs_id flat.NodeId, typ Type, is_mut boo
+ 			return ScopeBindingOwner{}
+ 		}
+ 		owner := tc.cur_scope.insert_with_owner_id(lhs.name_id(), lhs.value, typ)
++		tc.hide_smartcasts_of(lhs.value)
+ 		if lhs.value != '_' {
+ 			// The alias marker is keyed by name; an earlier binding of the same name in
+ 			// a finished sibling scope must not taint this one. check_decl_assign sets
+diff --git a/vlib/v/types/checker_tail.v b/vlib/v/types/checker_tail.v
+index fafbec7a3b4e733df8ceae9f0895e8ab8700207e..2819b8f41221ac0fb21e031b149cc72a501a297a 100644
+--- a/vlib/v/types/checker_tail.v
++++ b/vlib/v/types/checker_tail.v
+@@ -21399,6 +21399,7 @@ fn (mut tc TypeChecker) check_if_expr(id flat.NodeId, node flat.Node) {
+ 			tc.ownership_note_binding(binding.name, binding.typ, cond_id)
+ 		}
+ 		owner := tc.cur_scope.insert_with_owner_id(flat.source_type_id(binding.name), binding.name, binding.typ)
++		tc.hide_smartcasts_of(binding.name)
+ 		tc.initialize_unknown_pointer_binding(owner, binding.typ)
+ 		if binding.is_mut {
+ 			tc.prepare_mut_local_owner_write()
+@@ -21680,6 +21681,7 @@ fn (mut tc TypeChecker) check_valid_if_expr(id flat.NodeId, node flat.Node) {
+ 	tc.push_scope()
+ 	for binding in guard_bindings {
+ 		owner := tc.cur_scope.insert_with_owner_id(flat.source_type_id(binding.name), binding.name, binding.typ)
++		tc.hide_smartcasts_of(binding.name)
+ 		tc.initialize_unknown_pointer_binding(owner, binding.typ)
+ 		if binding.is_mut {
+ 			tc.prepare_mut_local_owner_write()
+diff --git a/vlib/v/types/checker_tail_stmt.v b/vlib/v/types/checker_tail_stmt.v
+index 6dd8416c15be7ae6814c208821d0bb46750b5f99..bdb1448a6eebc7bf515f92df60942ae2ade90e06 100644
+--- a/vlib/v/types/checker_tail_stmt.v
++++ b/vlib/v/types/checker_tail_stmt.v
+@@ -3784,9 +3784,9 @@ fn (tc &TypeChecker) branch_tail_type(id flat.NodeId) Type {
+ 		last_id := tc.last_child_id(&node) or { return builtin_void_type }
+ 		last := *(tc.checked_node(last_id) or { return builtin_void_type })
+ 		if last.kind == .expr_stmt && last.children_count > 0 {
+-			return tc.branch_tail_value_type(tc.a.child(&last, 0))
++			return tc.branch_own_tail_value_type(id, tc.a.child(&last, 0))
+ 		}
+-		return tc.branch_tail_value_type(last_id)
++		return tc.branch_own_tail_value_type(id, last_id)
+ 	}
+ 	if node.kind == .match_branch {
+ 		body_start := if node.value == 'else' { 0 } else { node.value.int() }
+@@ -3796,13 +3796,47 @@ fn (tc &TypeChecker) branch_tail_type(id flat.NodeId) Type {
+ 		last_id := tc.a.child(&node, node.children_count - 1)
+ 		last := *(tc.checked_node(last_id) or { return builtin_void_type })
+ 		if last.kind == .expr_stmt && last.children_count > 0 {
+-			return tc.branch_tail_value_type(tc.a.child(&last, 0))
++			return tc.branch_own_tail_value_type(id, tc.a.child(&last, 0))
+ 		}
+-		return tc.branch_tail_value_type(last_id)
++		return tc.branch_own_tail_value_type(id, last_id)
+ 	}
+ 	return tc.branch_tail_value_type(id)
+ }
+ 
++// branch_own_tail_value_type is branch_tail_value_type for the value `id` of a branch.
++// A local that the branch declares can hide a narrowed constant with the same name.
++fn (tc &TypeChecker) branch_own_tail_value_type(branch_id flat.NodeId, id flat.NodeId) Type {
++	if tc.smartcasts.len > 0 {
++		key := tc.expr_key(id)
++		if key in tc.smartcasts && tc.branch_declares_key(branch_id, id, key) {
++			typ := tc.expr_type(id) or { unknown_type('branch value before the check') }
++			if !type_contains_unknown(typ) {
++				return typ
++			}
++		}
++	}
++	return tc.branch_tail_value_type(id)
++}
++
++// branch_declares_key reports whether the branch `branch_id`, or the header that belongs to it,
++// declares a local with the name of `key`, which its value `tail` can use.
++fn (tc &TypeChecker) branch_declares_key(branch_id flat.NodeId, tail flat.NodeId, key string) bool {
++	branch := tc.a.node(branch_id)
++	if tc.header_declares_key(branch, tail, key) {
++		return true
++	}
++	parent := tc.a.node(tc.direct_parent_id(branch_id))
++	if tc.header_declares_key(parent, branch_id, key) {
++		return true
++	}
++	for stmt_id in tc.a.children_of(branch) {
++		if tc.decl_assign_declares_key(tc.a.node(stmt_id), key) {
++			return true
++		}
++	}
++	return false
++}
++
+ fn (tc &TypeChecker) branch_tail_value_type(id flat.NodeId) Type {
+ 	if smart_type := tc.smartcast_type(id) {
+ 		return smart_type
+@@ -4237,16 +4271,26 @@ fn (mut tc TypeChecker) resolve_branch_tail_expr(branch_id flat.NodeId, tail fla
+ 	saved_scope := tc.cur_scope
+ 	saved_mut_local_owners_shared := tc.fn_context.mut_local_owners_shared
+ 	saved_mut_local_owners := tc.share_mut_local_owners()
++	had_saved_smartcasts := tc.smartcasts.len > 0
++	saved_smartcasts := if had_saved_smartcasts {
++		clone_smartcasts(tc.smartcasts)
++	} else {
++		tc.smartcasts
++	}
+ 	defer {
+ 		tc.cur_scope = saved_scope
+ 		tc.fn_context.mut_local_owners = saved_mut_local_owners
+ 		tc.fn_context.mut_local_owners_shared = saved_mut_local_owners_shared
++		if had_saved_smartcasts {
++			tc.smartcasts = saved_smartcasts
++		}
+ 	}
+ 	mut untyped := []string{}
+ 	if guard_bindings.len > 0 {
+ 		tc.cur_scope = new_scope(saved_scope)
+ 		for binding in guard_bindings {
+ 			owner := tc.cur_scope.insert_with_owner_id(flat.source_type_id(binding.name), binding.name, binding.typ)
++			tc.hide_smartcasts_of(binding.name)
+ 			if binding.is_mut {
+ 				tc.prepare_mut_local_owner_write()
+ 				tc.fn_context.mut_local_owners[binding.name] = owner
+@@ -4333,6 +4377,7 @@ fn (mut tc TypeChecker) insert_branch_tail_locals(branch_id flat.NodeId, outer &
+ 			}
+ 			typ := types[j]
+ 			tc.cur_scope.insert_id(lhs.name_id(), lhs.value, typ)
++			tc.hide_smartcasts_of(lhs.value)
+ 			if typ is Void || type_contains_unknown(typ) {
+ 				untyped << lhs.value
+ 			}
+@@ -18222,6 +18267,9 @@ fn (tc &TypeChecker) subtree_writes_key_before(root flat.NodeId, target flat.Nod
+ 		if !tc.valid_node_id(parent_id) {
+ 			return false
+ 		}
++		if tc.header_declares_key(tc.a.node(parent_id), child, key) {
++			return true
++		}
+ 		if parent_id == root {
+ 			return root_kind in [.block, .match_branch]
+ 				&& tc.statements_before_end_narrowing(parent_id, child, key, narrowed, calls)
+@@ -18236,6 +18284,44 @@ fn (tc &TypeChecker) subtree_writes_key_before(root flat.NodeId, target flat.Nod
+ 	return tc.statements_before_end_narrowing(root, flat.empty_node, key, narrowed, calls)
+ }
+ 
++// header_declares_key reports whether the header of `parent` declares a local with the name of
++// `key` for the part `child`: `if value := opt {`, `for value := 0; ... {`, `value := <-ch {` in
++// a `select` or `Expr.Count(value) {` in a `match`.
++fn (tc &TypeChecker) header_declares_key(parent &flat.Node, child flat.NodeId, key string) bool {
++	if parent.children_count < 2 || child == tc.a.child(parent, 0) {
++		return false
++	}
++	header := tc.a.child_node(parent, 0)
++	if parent.kind == .if_expr {
++		return child == tc.a.child(parent, 1) && tc.decl_assign_declares_key(header, key)
++	}
++	if parent.kind == .for_stmt {
++		return tc.decl_assign_declares_key(header, key)
++	}
++	if parent.kind == .select_branch {
++		return parent.value == 'recv' && child != tc.a.child(parent, 1)
++			&& write_key_invalidates_key(header.value, key)
++	}
++	if parent.kind == .match_branch && parent.value == '1' {
++		binding_id := named_variant_pattern_binding(tc.a, header) or { return false }
++		return write_key_invalidates_key(tc.a.node(binding_id).value, key)
++	}
++	return false
++}
++
++// decl_assign_declares_key reports whether `node` declares a local with the name of `key`.
++fn (tc &TypeChecker) decl_assign_declares_key(node &flat.Node, key string) bool {
++	if node.kind != .decl_assign {
++		return false
++	}
++	for lhs_id in tc.multi_assign_lhs_ids(*node) {
++		if write_key_invalidates_key(tc.expr_key(lhs_id), key) {
++			return true
++		}
++	}
++	return false
++}
++
+ // statements_before_end_narrowing reports whether a child of `parent_id` before
+ // `child` ends the narrowing of `key` to `narrowed` (see subtree_ends_narrowing).
+ fn (tc &TypeChecker) statements_before_end_narrowing(parent_id flat.NodeId, child flat.NodeId, key string, narrowed Type, calls bool) bool {
+@@ -18508,6 +18594,45 @@ fn (mut tc TypeChecker) invalidate_smartcast_descendants_for_write_key(key strin
+ 	}
+ }
+ 
++// hide_smartcasts_of ends the narrowings of `name` at the declaration of a local with this name:
++// from there on, the name is the local, and not the narrowed constant in
++// `match value { string { value := 9 ... } }`, or the narrowed variable outside of a closure.
++// The end of the block brings the narrowings back.
++fn (mut tc TypeChecker) hide_smartcasts_of(name string) {
++	if tc.smartcasts.len == 0 || name == '' || name == '_' {
++		return
++	}
++	for key in tc.smartcasts.keys() {
++		if write_key_invalidates_key(name, key) {
++			tc.smartcasts.delete(key)
++		}
++	}
++}
++
++// restore_hidden_smartcasts brings the narrowings back that hide_smartcasts_of ended for `decl`,
++// at the end of a scope that is not a block. `decl` is a declaration or the name of a local, and
++// `saved` has the narrowings from before the scope.
++fn (mut tc TypeChecker) restore_hidden_smartcasts(decl &flat.Node, saved map[string]Type) {
++	if saved.len == 0 {
++		return
++	}
++	mut names := []string{}
++	if decl.kind == .decl_assign {
++		for lhs_id in tc.multi_assign_lhs_ids(*decl) {
++			names << tc.a.node(lhs_id).value
++		}
++	} else if decl.kind in [.ident, .param] {
++		names << decl.value
++	}
++	for name in names {
++		for key, typ in saved {
++			if name != '_' && write_key_invalidates_key(name, key) {
++				tc.smartcasts[key] = typ
++			}
++		}
++	}
++}
++
+ // store_c_name records `c_name`, naming.c_name(name) computed elsewhere, the way
+ // cached_c_name would, and returns it.
+ fn (tc &TypeChecker) store_c_name(name string, c_name string) string {

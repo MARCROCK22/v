@@ -1,0 +1,10 @@
+vlib/v/checker/tests/modules/array_alias_same_name_method_err.out
+vlib/v/checker/tests/modules/array_alias_same_name_method_err/main.v
+vlib/v/checker/tests/modules/array_alias_same_name_method_err/names/names.v
+vlib/v/tests/aliases/alias_array_built_in_methods_test.v
+vlib/v/tests/aliases/alias_map_keys_test.v
+vlib/v/tests/aliases/alias_same_name/alias_same_name.v
+vlib/v/tests/consts/const_test.v
+vlib/v/types/checker.v
+vlib/v/types/checker_tail.v
+vlib/v/types/checker_tail_stmt.v

@@ -1,0 +1,6 @@
+vlib/v/tests/block_local_named_like_imported_const_test.v
+vlib/v/transform/fn.v
+vlib/v/transform/transform.v
+vlib/v/types/checker_comptime.v
+vlib/v/types/checker_tail.v
+vlib/v/types/checker_tail_stmt.v

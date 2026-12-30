@@ -1,0 +1,1 @@
+error: assignment mismatch: 1 variable but `pair()` returns 2 values
