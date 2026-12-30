@@ -1,0 +1,108 @@
+diff --git a/vlib/v/tests/options/option_if_guard_after_none_check_test.v b/vlib/v/tests/options/option_if_guard_after_none_check_test.v
+index dfdb585bf8de39d6963c8f8a50e9d5b7ad358aca..62d17c5f8c0637a0d855e7132be12fabbb42bf2c 100644
+--- a/vlib/v/tests/options/option_if_guard_after_none_check_test.v
++++ b/vlib/v/tests/options/option_if_guard_after_none_check_test.v
+@@ -262,3 +262,50 @@ fn test_if_guards_lower_shared_optional_sum_field() {
+ 	assert (shared_field_guard_after_none(empty) or { err.msg() }) == 'value is required'
+ 	assert (shared_field_guard_expr_after_none(empty) or { err.msg() }) == 'value is required'
+ }
++
++fn find_number(n int) ?int {
++	if n == 0 {
++		return none
++	}
++	return n
++}
++
++const found_number = find_number(5)
++const missing_number = find_number(0)
++
++fn none_check_of_a_constant_in_else_if(is_ready bool) string {
++	if found_number == none {
++		return 'none'
++	} else if is_ready && found_number != none {
++		return 'some'
++	}
++	return 'not ready'
++}
++
++fn guard_of_a_constant_in_else_if() int {
++	if found_number == none {
++		return -1
++	} else if value := found_number {
++		return value + 1
++	}
++	return -2
++}
++
++fn test_constant_in_else_if_after_none_check() {
++	assert none_check_of_a_constant_in_else_if(true) == 'some'
++	assert none_check_of_a_constant_in_else_if(false) == 'not ready'
++	assert guard_of_a_constant_in_else_if() == 6
++	mut is_found := false
++	if found_number != none {
++		is_found = found_number != none
++	}
++	assert is_found
++	missing := if missing_number == none {
++		-1
++	} else if value := missing_number {
++		value
++	} else {
++		-2
++	}
++	assert missing == -1
++}
+diff --git a/vlib/v/transform/expr.v b/vlib/v/transform/expr.v
+index b9f412a8457b4dca912e5fd3793c5d3eac4fb07b..e61d38436db73c366a572113e94ce923862cf0de 100644
+--- a/vlib/v/transform/expr.v
++++ b/vlib/v/transform/expr.v
+@@ -2098,6 +2098,10 @@ fn (mut t Transformer) transform_infix_optional_none_ops(_id NodeId, node Node)
+ 		opt_node := t.a.node(opt_id)
+ 		if opt_node.kind == .ident {
+ 			opt_type = t.raw_var_type(opt_node.value)
++			if opt_type == 0 {
++				// A constant.
++				opt_type = t.raw_expr_type_without_smartcast(opt_id)
++			}
+ 		}
+ 	}
+ 	if is_pointer_type(opt_type) {
+diff --git a/vlib/v/types/checker_tail_stmt.v b/vlib/v/types/checker_tail_stmt.v
+index 6dd8416c15be7ae6814c208821d0bb46750b5f99..9874be79a660a0386bb2a7cb0b4aea6553fede1f 100644
+--- a/vlib/v/types/checker_tail_stmt.v
++++ b/vlib/v/types/checker_tail_stmt.v
+@@ -1268,7 +1268,7 @@ fn postfix_operator_closes_group(source string, end int) bool {
+ // pointer), so that only a smartcast made its type a payload.
+ fn (tc &TypeChecker) if_guard_operand_declared_optional(rhs_node flat.Node) bool {
+ 	if rhs_node.kind == .ident {
+-		if declared := tc.cur_scope.lookup_id(rhs_node.name_id()) {
++		if declared := tc.declared_ident_type(rhs_node) {
+ 			clean := unalias_type(unwrap_pointer(declared))
+ 			return clean is OptionType || clean is ResultType
+ 		}
+@@ -1280,6 +1280,15 @@ fn (tc &TypeChecker) if_guard_operand_declared_optional(rhs_node flat.Node) bool
+ 	return false
+ }
+ 
++// declared_ident_type returns the declared type of the local or the constant that the name
++// `node` stands for, without the type that a condition gives it here.
++fn (tc &TypeChecker) declared_ident_type(node flat.Node) ?Type {
++	if declared := tc.cur_scope.lookup_id(node.name_id()) {
++		return declared
++	}
++	return tc.const_type_for_name(node.value)
++}
++
+ // check_if_guard validates check if guard state for types.
+ fn (mut tc TypeChecker) check_if_guard(id flat.NodeId, node flat.Node) []LocalBinding {
+ 	if node.children_count < 2 {
+@@ -1311,7 +1320,7 @@ fn (mut tc TypeChecker) check_if_guard(id flat.NodeId, node flat.Node) []LocalBi
+ 		// the declared option.
+ 		if rhs_type !is OptionType && rhs_type !is ResultType
+ 			&& tc.if_guard_follows_none_check(id, rhs_node.value) {
+-			if declared := tc.cur_scope.lookup_id(rhs_node.name_id()) {
++			if declared := tc.declared_ident_type(*rhs_node) {
+ 				if declared is OptionType {
+ 					rhs_type = declared
+ 				}

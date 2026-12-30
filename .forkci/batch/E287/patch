@@ -1,0 +1,67 @@
+diff --git a/vlib/v/gen/c/struct.v b/vlib/v/gen/c/struct.v
+index 8fb5e8d193c2ccea40dd536fe0f4f21734e08add..4c2e2b28b7e7d46c2c356f8bf199ca4d0745ab3d 100644
+--- a/vlib/v/gen/c/struct.v
++++ b/vlib/v/gen/c/struct.v
+@@ -5899,6 +5899,11 @@ fn (g &FlatGen) find_struct_decl_fallback(type_name_id u32) ?StructDeclInfo {
+ 		return none
+ 	}
+ 	if info := g.struct_decl_short_infos[type_name_id] {
++		// An interface of `main` has a bare name, too. A struct that an imported
++		// module declares with the same name is not its declaration.
++		if type_name_id in g.tc.interface_names {
++			return none
++		}
+ 		return info
+ 	}
+ 	return none
+diff --git a/vlib/v/tests/same_name_interface_and_struct/main_interface_struct_homonym_test.v b/vlib/v/tests/same_name_interface_and_struct/main_interface_struct_homonym_test.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..007cb138f314e1ef85072105e4b12faa224c9f9e
+--- /dev/null
++++ b/vlib/v/tests/same_name_interface_and_struct/main_interface_struct_homonym_test.v
+@@ -0,0 +1,45 @@
++module main
++
++import rowreader
++
++// `rowreader.Reader` is a struct. The value of a `Reader` of this file must not
++// get the type or the fields of that struct in the C code.
++interface Reader {
++	label() string
++}
++
++struct Tag {
++	n int
++}
++
++fn (t Tag) label() string {
++	return 'tag ${t.n}'
++}
++
++struct Item {
++	reader Reader
++}
++
++fn (a Item) == (b Item) bool {
++	return a.reader.label() == b.reader.label()
++}
++
++fn label_of(reader Reader) string {
++	return reader.label()
++}
++
++fn test_main_interface_does_not_get_the_type_of_an_imported_struct() {
++	mut rows := rowreader.new_reader(['a,b'])
++	assert rows.read()! == ['a', 'b']
++	items := [Item{Tag{1}}, Item{Tag{2}}]
++	found := Item{Tag{2}} in items
++	missing := Item{Tag{3}} in items
++	assert found
++	assert !missing
++	item := Item{Tag{4}}
++	assert item.reader.label() == 'tag 4'
++	assert label_of(Tag{5}) == 'tag 5'
++	reader := Reader(Tag{6})
++	assert reader is Tag
++	assert reader.label() == 'tag 6'
++}
