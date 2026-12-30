@@ -1,0 +1,7 @@
+vlib/v/tests/generics/explicit_generic_call_args_inside_generic_fn_test.v
+vlib/v/tests/generics/generic_method_value_type_args_test.v
+vlib/v/tests/generics/method_value_in_generic_body_test.v
+vlib/v/tests/generics/structured_generic_receiver_declaration_test.v
+vlib/v/transform/monomorphize.v
+vlib/v/transform/transform.v
+vlib/v/types/checker_tail.v

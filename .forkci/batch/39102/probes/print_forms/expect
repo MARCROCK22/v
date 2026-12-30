@@ -1,0 +1,11 @@
+generic{
+    n: 2
+}
+generic{
+    n: 3
+}
+[generic{
+    n: 4
+}]
+generic
+generic

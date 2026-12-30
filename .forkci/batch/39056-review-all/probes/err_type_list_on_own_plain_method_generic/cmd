@@ -1,0 +1,1 @@
+"$V" $F -nocolor -check main.v > out.txt 2>&1; echo "rc $?"; grep -E "error:" out.txt; "$V" $F -nocolor run main.v 2>&1 | grep -E "error:|own|8:" | head -3

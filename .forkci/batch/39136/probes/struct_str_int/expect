@@ -1,0 +1,10 @@
+ids.Box{
+    id: ids(7)
+}
+ids.Box{
+    id: ids(7)
+}
+ids.Box{
+    id: ids(8)
+}
+main 4
