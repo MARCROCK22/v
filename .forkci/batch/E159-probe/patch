@@ -1,0 +1,187 @@
+diff --git a/vlib/v/tests/alias_of_main_named_like_module_type/alias_of_main_named_like_module_type_test.v b/vlib/v/tests/alias_of_main_named_like_module_type/alias_of_main_named_like_module_type_test.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..7a9771534a98a6b338342dbec055efcbb88ef03a
+--- /dev/null
++++ b/vlib/v/tests/alias_of_main_named_like_module_type/alias_of_main_named_like_module_type_test.v
+@@ -0,0 +1,41 @@
++module main
++
++import units
++
++// `units` has types with the names of these aliases.
++type Name = string
++
++struct Pos {
++	x int
++	y int
++}
++
++type Place = Pos
++
++fn test_a_module_uses_the_operators_of_the_type_behind_an_alias_of_the_program() {
++	assert units.same(Name('ab'), Name('ab'))
++	assert !units.same(Name('ab'), Name('ac'))
++	assert units.differ(Name('ab'), Name('ac'))
++	assert units.less(Name('ab'), Name('ac'))
++	assert !units.less(Name('ac'), Name('ab'))
++	assert string(units.add(Name('a'), Name('b'))) == 'ab'
++	assert units.same(Place(Pos{1, 2}), Place(Pos{1, 2}))
++	assert !units.same(Place(Pos{1, 2}), Place(Pos{1, 3}))
++	assert units.differ(Place(Pos{1, 2}), Place(Pos{1, 3}))
++}
++
++fn test_a_module_finds_and_sorts_values_of_an_alias_of_the_program() {
++	names := [Name('b'), Name('c'), Name('a')]
++	assert units.has(names, Name('a'))
++	assert !units.has(names, Name('d'))
++	assert units.index(names, Name('c')) == 1
++	assert units.sorted(names).map(string(it)) == ['a', 'b', 'c']
++	places := [Place(Pos{1, 2}), Place(Pos{1, 3})]
++	assert units.has(places, Place(Pos{1, 3}))
++	assert units.index(places, Place(Pos{2, 3})) == -1
++}
++
++fn test_a_module_compares_options_of_an_alias_of_the_program() {
++	assert units.same_options(Name('a'), Name('a'))
++	assert !units.same_options(Name('a'), Name('b'))
++}
+diff --git a/vlib/v/tests/alias_of_main_named_like_module_type/units/units.v b/vlib/v/tests/alias_of_main_named_like_module_type/units/units.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..ca65242fff9001a6b16427cc6df9a9295578497a
+--- /dev/null
++++ b/vlib/v/tests/alias_of_main_named_like_module_type/units/units.v
+@@ -0,0 +1,41 @@
++module units
++
++pub type Name = int
++
++pub type Place = int
++
++pub fn same[T](a T, b T) bool {
++	return a == b
++}
++
++pub fn differ[T](a T, b T) bool {
++	return a != b
++}
++
++pub fn less[T](a T, b T) bool {
++	return a < b
++}
++
++pub fn add[T](a T, b T) T {
++	return a + b
++}
++
++pub fn has[T](list []T, x T) bool {
++	return x in list
++}
++
++pub fn index[T](list []T, x T) int {
++	return list.index(x)
++}
++
++pub fn sorted[T](list []T) []T {
++	mut result := list.clone()
++	result.sort()
++	return result
++}
++
++pub fn same_options[T](a T, b T) bool {
++	x := ?T(a)
++	y := ?T(b)
++	return x == y
++}
+diff --git a/vlib/v/transform/expr.v b/vlib/v/transform/expr.v
+index b9f412a8457b4dca912e5fd3793c5d3eac4fb07b..84ebc2d6d38eee72e7f530d6b1b1db7e7b7dd7e0 100644
+--- a/vlib/v/transform/expr.v
++++ b/vlib/v/transform/expr.v
+@@ -1439,14 +1439,12 @@ fn (t &Transformer) is_type_alias_name_uncached(name_id u32) bool {
+ 	if syntax.generic_app_valid() && syntax.generic_app_base() != name_id {
+ 		return t.is_type_alias_name_uncached(syntax.generic_app_base())
+ 	}
+-	has_dot := is_dotted_type(name_id)
+-	if !has_dot && qualifies_names(t.cur_module) {
++	if is_dotted_type(name_id) { return t.program_alias_target(name_id) != none }
++	if qualifies_names(t.cur_module) {
+ 		return type_in_module(t.cur_module, name_id) in t.tc.type_aliases.ids
+ 	}
+-	if !has_dot {
+-		for alias_source_id, _ in t.tc.type_aliases.ids {
+-			if unqualified_type(alias_source_id) == name_id { return true }
+-		}
++	for alias_source_id, _ in t.tc.type_aliases.ids {
++		if unqualified_type(alias_source_id) == name_id { return true }
+ 	}
+ 	return false
+ }
+@@ -1725,6 +1723,10 @@ fn (t &Transformer) operator_receiver_candidates(struct_type_id u32) []u32 {
+ 	] {
+ 		candidates << type_in_module(t.cur_module, struct_type_id)
+ 	}
++	// The operators of an alias of the program are declared without `main.`.
++	if _ := t.program_alias_target(struct_type_id) {
++		candidates << source_type_syntax(struct_type_id).main_base()
++	}
+ 	return candidates
+ }
+ 
+diff --git a/vlib/v/transform/fn.v b/vlib/v/transform/fn.v
+index 7c728e6cccb5b4268a9e8d88ec749cfc7de8adde..3ce20968b5a280a20e4e19de22bb7fa81f2c86a1 100644
+--- a/vlib/v/transform/fn.v
++++ b/vlib/v/transform/fn.v
+@@ -7507,6 +7507,9 @@ fn (mut t Transformer) alias_custom_str_method_name(alias_name_id u32) ?string {
+ 		&& t.cur_module != 'builtin' {
+ 		candidates << type_in_module(t.cur_module, alias_name_id)
+ 	}
++	if _ := t.program_alias_target(alias_name_id) {
++		candidates << source_type_syntax(alias_name_id).main_base()
++	}
+ 	for qname_id in candidates {
+ 		qname := source_type_name(qname_id)
+ 		mut alias_target := t.tc.type_aliases.type_id(qname_id) or { u32(0) }
+@@ -7587,7 +7590,7 @@ fn (t &Transformer) lookup_str_alias_uncached(clean_typ_id u32) ?u32 {
+ 			}
+ 		}
+ 	}
+-	return none
++	return t.program_alias_target(clean_typ_id)
+ }
+ 
+ fn (t &Transformer) array_alias_stringify_type(typ_id u32) ?u32 {
+diff --git a/vlib/v/transform/type_propagation.v b/vlib/v/transform/type_propagation.v
+index 1257f27760d4393d62f33378229f0936c2e1c705..3d0f9ee6f12a58a48fcbd54191a05d08e8116fd1 100644
+--- a/vlib/v/transform/type_propagation.v
++++ b/vlib/v/transform/type_propagation.v
+@@ -1298,6 +1298,7 @@ fn (t &Transformer) normalize_type_alias_uncached(type_id u32) u32 {
+ 			return t.normalize_type_alias(target_id)
+ 		}
+ 		if t.type_authority_has(type_id) { return type_id }
++		if target_id := t.program_alias_target(type_id) { return t.normalize_type_alias(target_id) }
+ 	}
+ 	// Resolve the importing file's alias before any short-name or suffix fallback.
+ 	// Two packages can both expose `tast.Value`; `other_tast.Value` and
+@@ -1347,6 +1348,23 @@ fn (t &Transformer) normalize_type_alias_uncached(type_id u32) u32 {
+ 	return type_id
+ }
+ 
++// program_alias_target returns the type behind `main.Alias`. A generic function of a module
++// spells an alias of the program so when the module has a type with the same name. The checker
++// lists the aliases of the program without `main.`.
++fn (t &Transformer) program_alias_target(type_id u32) ?u32 {
++	if !flat.source_type_query(type_id).has(.main_prefix) || isnil(t.tc)
++		|| t.ident_is_import_alias('main') {
++		return none
++	}
++	alias_id := source_type_syntax(type_id).main_base()
++	target_id := t.tc.type_aliases.type_id(alias_id) or { return none }
++	alias_module := t.tc.type_alias_modules[alias_id] or { '' }
++	if alias_module !in ['', 'main'] { return none }
++	// The alias carries callback ABI metadata that the bare function type cannot represent.
++	if t.tc.type_alias_attribute_value(alias_id, 'callconv') != none { return none }
++	return t.lock_colliding_main_generic_type_text(target_id, t.cur_module)
++}
++
+ fn (mut t Transformer) build_type_alias_suffix_index() {
+ 	t.type_alias_suffixes = map[u32]u32{}
+ 	mut by_short := map[u32][]TypeAliasEntry{}
