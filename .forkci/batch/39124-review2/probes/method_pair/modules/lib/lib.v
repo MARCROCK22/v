@@ -1,0 +1,19 @@
+module lib
+
+pub fn used() int {
+	return 1
+}
+
+pub struct Box[T] {
+pub mut:
+	value T
+}
+
+pub struct Shelf {
+pub:
+	n int
+}
+
+pub fn (s Shelf) unused() (Box[int], int) {
+	return Box[int]{1}, 2
+}

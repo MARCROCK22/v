@@ -1,0 +1,7 @@
+import answers
+import lib
+
+fn main() {
+	a, b := lib.Shelf{}.unused()
+	println(a.value + b + lib.used() + answers.answer())
+}

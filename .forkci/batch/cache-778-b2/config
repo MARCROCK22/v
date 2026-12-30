@@ -1,0 +1,7 @@
+BASE_SHA=778faceebf05b385216520f203c7c481586ed121
+OSES='ubuntu-24.04'
+FLAGS='default|-cc gcc'
+NEW_PROD=0
+PROBE_JOBS=4
+NEAR='vlib/v/tests/module_cache_reuse_test.v vlib/v/tests/cached_declarations_test.v vlib/v/compiler_tests/module_cache_incremental_test.v vlib/v/compiler_tests/module_cache_declarations_test.v vlib/v/gen/c/cached_interface_dispatch_test.v'
+

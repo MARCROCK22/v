@@ -1,0 +1,1 @@
+"$V" $F run . ; r=$?; "$V" $F run . || r=1; exit $r

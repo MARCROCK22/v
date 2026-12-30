@@ -1,0 +1,7 @@
+unset CI GITHUB_JOB GITHUB_ACTIONS; export V3CACHE=$VTMP/v3 V3_CACHE_TRACE=1 VMODULES=$PWD/modules; cd app
+for n in 1 2; do
+  echo "build $n"; "$V" $F -show-timings -o ../prog . > ../log 2>&1 && timeout 20 ../prog 2>&1 || echo "failed"
+  grep -aE 'error|undefined|unresolved|panic|cache fallback' ../log | grep -avE '\.vh? files:' | sed -E 's#[^ ]*/([a-z_]+)_[0-9a-f_]+\.c#\1.c#g; s#[^ ]*/##g; s/:[0-9]+:[0-9]+:/:/g' | cut -c1-230 | sort -u | head -8 >&2
+  for m in m; do grep -aqE "\.vh files:.*[/_]${m}_[0-9a-f]+\.vh" ../log || echo "$m from source" >&2; done
+  echo '// changed' >> main.v
+done
