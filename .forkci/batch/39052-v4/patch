@@ -1,0 +1,493 @@
+diff --git a/vlib/v/tests/generics/generic_call_arg_in_open_generic_body_test.v b/vlib/v/tests/generics/generic_call_arg_in_open_generic_body_test.v
+index f36dc8399d82eb88ea525efefbbec6abae5baf8f..6bdd8ea48d7663f41575f1bb5f35ca7f809a5a7b 100644
+--- a/vlib/v/tests/generics/generic_call_arg_in_open_generic_body_test.v
++++ b/vlib/v/tests/generics/generic_call_arg_in_open_generic_body_test.v
+@@ -52,3 +52,115 @@ fn test_implicit_names_in_argument_of_a_generic_call() {
+ 	assert long_tags(item) == "['bc']"
+ 	assert sorted_tags(item) == "['bc', 'a']"
+ }
++
++fn same[T](v T) T {
++	return v
++}
++
++// `v` is declared again, as one of several variables.
++fn several_locals[T](x T) string {
++	mut out := ''
++	if out == '' {
++		v := [x]
++		out += show(same(v))
++	}
++	v, w := x, 1
++	y := same(v)
++	z := same(w)
++	return '${out} ${show(y)} ${show(z)}'
++}
++
++// The values are read before the new variables exist.
++fn exchanged_locals[T](x T) string {
++	a, b := x, [x]
++	mut out := show(same(a))
++	if out != '' {
++		b2, _, mut a2 := a, 0, b.clone()
++		c := same(b2)
++		a2 << x
++		d := same(a2)
++		out += ' ${show(c)} ${show(d)}'
++	}
++	e := same(b)
++	return '${out} ${show(e)}'
++}
++
++fn loop_locals[T](x T) string {
++	mut out := ''
++	if out == '' {
++		v := [x]
++		out += show(same(v))
++	}
++	for i, v := 0, x; i < 2; i++ {
++		y := same(v)
++		out += ' ${show(y)}'
++	}
++	for v in 0 .. 2 {
++		z := same(v)
++		out += ' ${show(z)}'
++	}
++	return out
++}
++
++fn name_of[T](_ T) string {
++	return T.name
++}
++
++// `0` is a literal, so `v` has the type of `n`.
++fn typed_range[T](x T, n i64) string {
++	mut out := ''
++	if out == '' {
++		v := [x]
++		out += name_of(v)
++	}
++	for v in 0 .. n {
++		out += ' ' + name_of(v)
++	}
++	for v in x .. 5 {
++		out += ' ' + name_of(v)
++	}
++	return out
++}
++
++// The inner names are other variables than the locals with the same names.
++fn inner_names[T](x T) string {
++	b, a := true, 1
++	w, v := a, b
++	mapped := [[x]].map(|v| same(v))
++	ordered := [[x], [x, x]].sorted(a.len > b.len)
++	f := fn (v []string) []string {
++		return same(v)
++	}
++	texts := f(['q'])
++	return '${mapped} ${ordered} ${texts} ${show(same(v))} ${show(same(w))}'
++}
++
++// The names are free again after the block.
++fn names_after_block[T](x T) string {
++	mut out := ''
++	if out == '' {
++		b, a := true, 1
++		w, v := a, b
++		out += '${v} ${w} ${a} ${b}'
++	}
++	mapped := [[x]].map(|v| same(v))
++	ordered := [[x], [x, x]].sorted(a.len > b.len)
++	for w, v in [x] {
++		out += ' ${show(same(w))} ${show(same(v))}'
++	}
++	return '${out} ${mapped} ${ordered}'
++}
++
++fn test_locals_of_a_declaration_with_several_variables() {
++	assert several_locals(1) == '[1] 1 1'
++	assert several_locals('s') == "['s'] s 1"
++	assert exchanged_locals(2) == '2 2 [2, 2] [2]'
++	assert exchanged_locals('t') == "t t ['t', 't'] ['t']"
++	assert loop_locals(3) == '[3] 3 3 0 1'
++	assert loop_locals('u') == "['u'] u u 0 1"
++	assert typed_range(u8(4), 1) == '[]u8 i64 u8'
++	assert inner_names(5) == "[[5]] [[5, 5], [5]] ['q'] true 1"
++	assert inner_names('v') == "[['v']] [['v', 'v'], ['v']] ['q'] true 1"
++	assert names_after_block(6) == 'true 1 1 true 0 6 [[6]] [[6, 6], [6]]'
++	assert names_after_block('w') == "true 1 1 true 0 w [['w']] [['w', 'w'], ['w']]"
++}
+diff --git a/vlib/v/transform/monomorphize.v b/vlib/v/transform/monomorphize.v
+index f745a6e6d8882cf746b99bd4c5fb5e1524fedc34..48102522cf594b3ea28bda62195ccece0b3bc2c0 100644
+--- a/vlib/v/transform/monomorphize.v
++++ b/vlib/v/transform/monomorphize.v
+@@ -11380,9 +11380,12 @@ fn (mut t Transformer) clone_generic_fn_node(node Node, args_ids []u32) NodeId {
+ // body that requested the instance.
+ fn (mut t Transformer) clone_generic_root(node Node, args_ids []u32) NodeId {
+ 	outer_smartcasts := t.generic_typeof_smartcasts
++	outer_scoped_locals := t.cloned_scoped_locals
+ 	t.generic_typeof_smartcasts = []SmartcastContext{}
++	t.cloned_scoped_locals = []ClonedScopedLocal{}
+ 	cloned := t.clone_generic_node_from(node, args_ids, true, 0)
+ 	t.generic_typeof_smartcasts = outer_smartcasts
++	t.cloned_scoped_locals = outer_scoped_locals
+ 	t.note_generic_result_copies(cloned)
+ 	return cloned
+ }
+@@ -11525,6 +11528,10 @@ fn (t &Transformer) subtree_references_comptime_for_vars(id NodeId) bool {
+ @[direct_array_access]
+ fn (mut t Transformer) clone_generic_node_with_return_context(id NodeId, args_ids []u32, return_context_id u32) NodeId {
+ 	node := t.checked_node(id) or { return id }
++	scoped_locals_start := t.cloned_scoped_locals.len
++	if node.kind in [.fn_literal, .lambda_expr] {
++		t.hide_locals_of_outer_fn(id, node)
++	}
+ 	clone_id := t.clone_generic_node_from(node, args_ids, false, return_context_id)
+ 	if !isnil(t.tc) && clone_id != id {
+ 		t.tc.note_generated_ownership_copy(id, clone_id)
+@@ -11573,11 +11580,192 @@ fn (mut t Transformer) clone_generic_node_with_return_context(id NodeId, args_id
+ 					}
+ 				}
+ 			}
++		} else if cloned_decl.children_count > 3
++			&& t.multi_assign_rhs_count(cloned_decl) == t.multi_assign_lhs_count(cloned_decl) {
++			t.record_cloned_multi_decl_types(node, cloned_decl)
+ 		}
+ 	}
++	if t.cloned_scoped_locals.len > scoped_locals_start
++		&& node.kind in [.block, .for_stmt, .for_in_stmt, .match_branch, .select_branch, .fn_literal,
++			.lambda_expr] {
++		t.leave_cloned_scope(scoped_locals_start)
++	}
+ 	return clone_id
+ }
+ 
++// record_cloned_multi_decl_types records the types of the locals of `a, b := x, y`,
++// as clone_generic_node_from does for a declaration of one variable. The values see
++// the bindings from before the declaration, so all types are read first.
++fn (mut t Transformer) record_cloned_multi_decl_types(node Node, cloned Node) {
++	lhs_ids := t.multi_assign_lhs_ids(cloned)
++	mut value_types := []u32{cap: lhs_ids.len}
++	for i in 0 .. lhs_ids.len {
++		mut value_type := u32(0)
++		if t.cloning_comptime_for_depth == 0
++			|| !t.subtree_references_comptime_for_vars(t.multi_assign_rhs_id(node, i)) {
++			value_type = t.cloned_decl_value_type(t.multi_assign_rhs_id(cloned, i))
++		}
++		value_types << value_type
++	}
++	for i, lhs_id in lhs_ids {
++		lhs := t.node_value(lhs_id)
++		if lhs.kind != .ident || lhs.value_text() == '_' || value_types[i] == 0
++			|| t.generic_arg_is_unresolved(value_types[i]) {
++			continue
++		}
++		t.annotate(lhs_id, value_types[i])
++		t.record_cloned_scoped_local(lhs.value_text(), value_types[i])
++	}
++}
++
++// cloned_decl_value_type returns the type of a local that a generic clone declares
++// with the value `rhs_id`. It keeps an alias of the value.
++fn (mut t Transformer) cloned_decl_value_type(rhs_id NodeId) u32 {
++	rhs_node := t.node_value(rhs_id)
++	scoped_locals_start := t.cloned_scoped_locals.len
++	if rhs_node.kind == .call && rhs_node.children_count > 1 {
++		// The type of `xs.map(id(it))` comes from `id(it)`.
++		t.hide_locals_of_implicit_names(rhs_node, 1, t.first_child(rhs_node))
++	}
++	call_alias_type := t.generic_clone_decl_alias_type(rhs_id)
++	rhs_raw_typ := if call_alias_type != 0 {
++		call_alias_type
++	} else if t.generic_type_text_contains_alias(rhs_node.typ, t.cur_module) {
++		rhs_node.typ
++	} else {
++		u32(0)
++	}
++	rhs_typ := (if rhs_raw_typ != 0 {
++		rhs_raw_typ
++	} else if decl_type_is_usable(rhs_node.typ) && !t.generic_arg_is_unresolved(rhs_node.typ) {
++		rhs_node.typ
++	} else {
++		t.concrete_node_type_name(rhs_node)
++	})
++	typ := if rhs_typ != 0 { rhs_typ } else { t.node_type(rhs_id) }
++	t.leave_cloned_scope(scoped_locals_start)
++	return typ
++}
++
++fn (mut t Transformer) record_cloned_local_type(name string, typ u32) {
++	if typ == 0 || t.generic_arg_is_unresolved(typ) { return }
++	normalized_typ := if source_type_syntax(typ).main_fragment() {
++		typ
++	} else {
++		t.normalize_type_alias(typ)
++	}
++	t.set_var_type_with_raw(name, normalized_typ, typ)
++}
++
++// record_cloned_scoped_local records a local until the scope that declares it ends. A later
++// local with this name can have a type that the clone does not record, as in `|v| id(v)`.
++fn (mut t Transformer) record_cloned_scoped_local(name string, typ u32) {
++	t.cloned_scoped_locals << ClonedScopedLocal{
++		binding: t.cloned_local_binding(name)
++	}
++	t.record_cloned_local_type(name, typ)
++}
++
++fn (t &Transformer) cloned_local_binding(name string) VarTypeBinding {
++	i := t.var_type_index(name)
++	return if i >= 0 { t.var_types[i] } else { VarTypeBinding{ name: name } }
++}
++
++// hide_cloned_local makes `name` unknown until the current scope ends. The scope declares
++// the name again with a type that the clone does not record, as in `|v| id(v)`.
++fn (mut t Transformer) hide_cloned_local(name string) {
++	decls := t.specialization_decl_nodes_by_name[name].clone()
++	if t.var_type_index(name) < 0 && decls.len == 0 { return }
++	t.cloned_scoped_locals << ClonedScopedLocal{
++		binding: t.cloned_local_binding(name)
++		decls:   decls
++	}
++	t.unset_var_type(name)
++	t.specialization_decl_nodes_by_name.delete(name)
++}
++
++// hide_locals_of_outer_fn hides the locals that the inner function `id` does not see: those
++// with the name of a parameter of a lambda, and those that a function literal does not capture.
++fn (mut t Transformer) hide_locals_of_outer_fn(id NodeId, node Node) {
++	if node.kind == .lambda_expr {
++		for i in 0 .. node.children_count - 1 {
++			t.hide_cloned_local(t.a.child_node(node, i).value_text())
++		}
++		return
++	}
++	count := t.cloned_scoped_locals.len
++	for i in 0 .. count {
++		name := t.cloned_scoped_locals[i].binding.name
++		if !t.fn_literal_captures_name(id, name) { t.hide_cloned_local(name) }
++	}
++}
++
++// hide_locals_of_implicit_names hides the locals with a name that child `i` of `node` gets
++// without a declaration, as `it` in `xs.map(id(it))`. `first_id` is the clone of child 0.
++fn (mut t Transformer) hide_locals_of_implicit_names(node Node, i int, first_id NodeId) {
++	match node.kind {
++		.call {
++			callee := t.node_value(first_id)
++			if callee.kind != .selector { return }
++			is_sort := callee.value_text() in ['sort', 'sorted']
++			if !is_sort && callee.value_text() !in ['any', 'all', 'count', 'filter', 'map'] {
++				return
++			}
++			// A method of another type can have one of these names.
++			receiver_type := t.trim_all_pointer_type(t.normalize_type_alias(t.first_child_type(callee)))
++			if receiver_type != 0 && receiver_type != flat.source_type_string
++				&& !is_array_type(receiver_type) && !t.is_fixed_array_type(receiver_type) {
++				return
++			}
++			if is_sort {
++				t.hide_cloned_local('a')
++				t.hide_cloned_local('b')
++			} else {
++				t.hide_cloned_local('it')
++			}
++		}
++		.array_init {
++			child := t.child_value(node, i)
++			if child.kind == .field_init && child.value_text() == 'init' {
++				t.hide_cloned_local('index')
++				t.hide_cloned_local('it')
++			}
++		}
++		.or_expr {
++			t.hide_cloned_local('err')
++		}
++		.if_expr {
++			// `if x := f() { } else { }` names the error in a plain `else`.
++			if i == 2 && t.node_value(first_id).kind == .decl_assign
++				&& t.child_value(node, i).kind != .if_expr {
++				t.hide_cloned_local('err')
++			}
++		}
++		else {}
++	}
++}
++
++// leave_cloned_scope restores what the names since `start` were before the scope.
++fn (mut t Transformer) leave_cloned_scope(start int) {
++	for i := t.cloned_scoped_locals.len - 1; i >= start; i-- {
++		old := t.cloned_scoped_locals[i]
++		name := old.binding.name
++		if old.binding.typ == 0 {
++			t.unset_var_type(name)
++		} else {
++			t.set_var_type_with_raw(name, old.binding.typ, old.binding.raw_typ)
++			// The setter makes a new binding, without the marks of the old one.
++			t.var_types[t.var_type_index(name)] = old.binding
++		}
++		if old.decls.len > 0 {
++			mut decls := old.decls.clone()
++			decls << t.specialization_decl_nodes_by_name[name]
++			t.specialization_decl_nodes_by_name[name] = decls
++		}
++	}
++	t.cloned_scoped_locals.trim(start)
++}
++
+ fn (mut t Transformer) clone_specialized_comptime_new_marker(node Node, target_id u32) NodeId {
+ 	type_expr := t.a.add_node(Node{
+ 		kind:         .ident
+@@ -11953,8 +12141,14 @@ fn (mut t Transformer) clone_generic_node_from(node Node, args_ids []u32, is_roo
+ 		}
+ 		child_context_id := t.generic_clone_child_return_context(node, i, return_context_id, argument_types_source_ids)
+ 
++		scoped_locals_start := t.cloned_scoped_locals.len
++		has_implicit_names := i > 0 && node.kind in [.call, .array_init, .or_expr, .if_expr]
++		if has_implicit_names {
++			t.hide_locals_of_implicit_names(node, i, t.generic_clone_children[scratch_start])
++		}
+ 		child := t.clone_generic_node_with_return_context(t.child(node, i), args_ids,
+ 			child_context_id)
++		if has_implicit_names { t.leave_cloned_scope(scoped_locals_start) }
+ 		for _ in 0 .. match_smartcasts {
+ 			t.pop_smartcast()
+ 		}
+@@ -12161,26 +12355,7 @@ fn (mut t Transformer) clone_generic_node_from(node Node, args_ids []u32, is_roo
+ 			// that concrete type is more precise than a helper call's broad checker type.
+ 			has_concrete_substituted_type := substituted_node_type_id != node.typ
+ 				&& decl_type_is_usable(cloned_typ) && !t.generic_arg_is_unresolved(cloned_typ)
+-			rhs_node := t.node_value(children[1])
+-			call_alias_type := t.generic_clone_decl_alias_type(children[1])
+-			rhs_raw_typ := if call_alias_type != 0 {
+-				call_alias_type
+-			} else if t.generic_type_text_contains_alias(rhs_node.typ, t.cur_module) {
+-				rhs_node.typ
+-			} else {
+-				u32(0)
+-			}
+-			mut rhs_typ := (if rhs_raw_typ != 0 {
+-				rhs_raw_typ
+-			} else if decl_type_is_usable(rhs_node.typ)
+-				&& !t.generic_arg_is_unresolved(rhs_node.typ) {
+-				rhs_node.typ
+-			} else {
+-				t.concrete_node_type_name(rhs_node)
+-			})
+-			if rhs_typ == 0 {
+-				rhs_typ = t.node_type(children[1])
+-			}
++			rhs_typ := t.cloned_decl_value_type(children[1])
+ 			if !has_concrete_substituted_type && rhs_typ != 0
+ 				&& !t.generic_arg_is_unresolved(rhs_typ) {
+ 				cloned_typ = rhs_typ
+@@ -12196,14 +12371,7 @@ fn (mut t Transformer) clone_generic_node_from(node Node, args_ids []u32, is_roo
+ 			if has_concrete_substituted_type {
+ 				t.annotate(children[0], cloned_typ)
+ 			}
+-			if lhs_typ != 0 && !t.generic_arg_is_unresolved(lhs_typ) {
+-				normalized_lhs_typ := (if source_type_syntax(lhs_typ).main_fragment() {
+-					lhs_typ
+-				} else {
+-					t.normalize_type_alias(lhs_typ)
+-				})
+-				t.set_var_type_with_raw(lhs_clone.value_text(), normalized_lhs_typ, lhs_typ)
+-			}
++			t.record_cloned_local_type(lhs_clone.value_text(), lhs_typ)
+ 		}
+ 	}
+ 	t.substitute_cloned_generic_call_type_args(node, mut children, args_ids)
+@@ -12554,8 +12722,34 @@ fn comptime_pointer_type_binding(cond string) ?(string, string) {
+ 	return binding, trimmed_transform_text(actual[1..])
+ }
+ 
++// record_cloned_range_var_type records the type of `v` of a cloned `for v in low .. high`.
++// It follows range_loop_var_type of the checker, which also checks the finished clone.
++fn (mut t Transformer) record_cloned_range_var_type(node Node, key_id NodeId, range_id NodeId) {
++	bounds := t.node_value(range_id)
++	if isnil(t.tc) || !t.valid_node_id(key_id) || bounds.children_count < 2 { return }
++	if t.cloning_comptime_for_depth > 0
++		&& t.subtree_references_comptime_for_vars(t.child(node, 2)) {
++		return
++	}
++	low_id, high_id := t.operands(bounds)
++	mut typ := t.cloned_decl_value_type(low_id)
++	if t.tc.range_endpoint_is_literal(low_id) && !t.tc.range_endpoint_is_literal(high_id) {
++		high_type := t.cloned_decl_value_type(high_id)
++		if high_type == 0 || t.generic_arg_is_unresolved(high_type) { return }
++		if t.is_integer_type_name(t.normalize_type_alias(high_type)) { typ = high_type }
++	}
++	if typ == 0 || t.generic_arg_is_unresolved(typ) { return }
++	if !t.is_integer_type_name(t.normalize_type_alias(typ)) { typ = flat.source_type_int }
++	t.annotate(key_id, typ)
++	t.record_cloned_scoped_local(t.node_value(key_id).value, typ)
++}
++
+ fn (mut t Transformer) seed_cloned_generic_for_in_bindings(node Node, key_id NodeId, val_id NodeId, container_id NodeId) {
+ 	if !t.valid_node_id(container_id) { return }
++	if t.node_value(container_id).kind == .range {
++		t.record_cloned_range_var_type(node, key_id, container_id)
++		return
++	}
+ 	raw_iter_type_id := t.generic_clone_decl_alias_type(container_id)
+ 	iter_type := (if t.generic_type_text_contains_alias(raw_iter_type_id, t.cur_module) {
+ 		t.trim_all_pointer_type(raw_iter_type_id)
+diff --git a/vlib/v/transform/transform.v b/vlib/v/transform/transform.v
+index f2536fff8d4d71e8fe44d39617ccbd64452ee718..025f6dd9f907f619636ca69be7dbc0db62a5a247 100644
+--- a/vlib/v/transform/transform.v
++++ b/vlib/v/transform/transform.v
+@@ -568,6 +568,9 @@ mut:
+ 	// lexical scope from it instead of copying every live binding on scope entry.
+ 	var_type_undo_log    []VarTypeUndo
+ 	var_type_undo_active bool
++	// cloned_scoped_locals holds the bindings that the open scopes of a generic clone
++	// replaced or hid.
++	cloned_scoped_locals []ClonedScopedLocal
+ 	// late_scan_gate is set while the filtered late-name scan walks function bodies.
+ 	late_scan_gate &LateScanGate = unsafe { nil }
+ 	// late_scan_tail_memo remembers the gate's answers for the texts it was asked
+@@ -1740,6 +1743,12 @@ struct VarTypeScopeMark {
+ 	undo     int
+ }
+ 
++// ClonedScopedLocal is what a name was before a scope of a generic clone replaced or hid it.
++struct ClonedScopedLocal {
++	binding VarTypeBinding
++	decls   []int // the clones that declare a hidden name
++}
++
+ struct FunctionLocalState {
+ 	comptime_scalar_locals            map[string]ComptimeStringScalar
+ 	comptime_array_locals             map[string][]ComptimeStringScalar
+@@ -6071,6 +6080,7 @@ fn (t &Transformer) fork_worker_with_caches(ast &flat.FlatAst, wtc &types.TypeCh
+ 	w.fixed_array_param_values = map[string]bool{}
+ 	w.smartcast_stack = []SmartcastContext{}
+ 	w.generic_typeof_smartcasts = []SmartcastContext{}
++	w.cloned_scoped_locals = []ClonedScopedLocal{}
+ 	w.invalidated_smartcasts = map[string]bool{}
+ 	w.smartcast_event_id = 0
+ 	w.smartcast_invalidation_event_ids = map[string]int{}
+@@ -6254,6 +6264,7 @@ fn (t &Transformer) fork_scan_worker(wtc &types.TypeChecker) &Transformer {
+ 	w.fixed_array_param_values = map[string]bool{}
+ 	w.smartcast_stack = []SmartcastContext{}
+ 	w.generic_typeof_smartcasts = []SmartcastContext{}
++	w.cloned_scoped_locals = []ClonedScopedLocal{}
+ 	w.invalidated_smartcasts = map[string]bool{}
+ 	w.smartcast_event_id = 0
+ 	w.smartcast_invalidation_event_ids = map[string]int{}
+diff --git a/vlib/v/types/checker_comptime.v b/vlib/v/types/checker_comptime.v
+index f8c084071bb3a230ee16ffdb986935de48bfb5ff..f21c24a324b3891e2a7a461204f78c9123c10c6f 100644
+--- a/vlib/v/types/checker_comptime.v
++++ b/vlib/v/types/checker_comptime.v
+@@ -16396,7 +16396,9 @@ fn (tc &TypeChecker) range_bound_diagnostic_pos(id flat.NodeId) token.Pos {
+ 	return node.pos
+ }
+ 
+-fn (tc &TypeChecker) range_endpoint_is_literal(id flat.NodeId) bool {
++// range_endpoint_is_literal reports whether the bound `id` of a range is a number or a
++// constant with a number, so that the other bound gives the type.
++pub fn (tc &TypeChecker) range_endpoint_is_literal(id flat.NodeId) bool {
+ 	node := tc.checked_node(id) or { return false }
+ 	if node.kind in [.int_literal, .float_literal, .char_literal] {
+ 		return true
