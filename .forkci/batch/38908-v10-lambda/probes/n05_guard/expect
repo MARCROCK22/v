@@ -1,0 +1,12 @@
+1 []f64 int
+2 []string int
+3 [1.5] 1
+4 string []string
+5 f64 []f64 string
+6 int
+7 none f64
+8 []f64 int string
+9 []f64 2
+10 [1.5] 1
+11 f64
+12 []f64 int

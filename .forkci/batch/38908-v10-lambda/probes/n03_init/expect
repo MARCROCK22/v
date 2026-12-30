@@ -1,0 +1,14 @@
+1 ['int', 'int']
+2 ['int', 'int']
+3 ['int', 'int']
+4 ['int', 'int']
+5 [0, 1, 2]
+6 [0, 2, 4]
+7 ['int string']
+8 ['int'] []string
+9 ['int'] []string
+10 [[], ['a']]
+11 [[], ['int']]
+12 ['int', 'int']
+13 [['string int']]
+14 ['a', 'a']

@@ -1,0 +1,24 @@
+1 ['int', 'int'] []rune
+2 ['f64'] []rune
+3 ['int', 'int'] []rune
+4 ['f64'] []rune
+5 ['int', 'int'] []rune
+6 ['f64'] []rune
+7 ['int', 'int'] []rune
+8 ['f64'] []rune
+9 ['int', 'int'] []rune
+10 ['f64'] []rune
+11 ['int', 'int'] []rune
+12 ['f64'] []rune
+13 ['int', 'int'] []rune
+14 ['f64'] []rune
+15 [1, 2] []rune
+16 [] []rune
+17 [2, 1] []rune string
+18 [1.5] []rune string
+19 ['int'] string
+20 ['f64'] string
+21 string int int string string int int string
+22 string f64 f64 string string f64 f64 string
+23 ['int', 'int'] []rune
+24 ['f64'] []rune
