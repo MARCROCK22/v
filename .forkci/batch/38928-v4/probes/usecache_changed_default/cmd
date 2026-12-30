@@ -1,0 +1,1 @@
+"$V" $F -usecache run . && sed -i "s/= 7/= 8/" shapes/shapes.v && "$V" $F -usecache run .
