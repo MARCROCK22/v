@@ -1,0 +1,332 @@
+diff --git a/vlib/v/gen/c/struct.v b/vlib/v/gen/c/struct.v
+index 8fb5e8d193c2ccea40dd536fe0f4f21734e08add..ee7ae2b03f773fab8690a1914272363192bf79da 100644
+--- a/vlib/v/gen/c/struct.v
++++ b/vlib/v/gen/c/struct.v
+@@ -101,7 +101,9 @@ fn (g &FlatGen) struct_init_fields_key(type_name_id u32, fallback_id u32) u32 {
+ 
+ fn (g &FlatGen) struct_init_lookup_type_name(type_name_id u32) u32 {
+ 	if flat.source_type_shape(type_name_id).has(.bracketed) {
+-		return type_name_id
++		// The fields must be those of the struct that gives the C name (see
++		// struct_init_c_type_name). The bare `Box[int]` is the one of `main`.
++		return g.struct_init_import_alias_type_name(type_name_id)
+ 	}
+ 	typ := g.tc.parse_type(type_name_id)
+ 	match typ {
+@@ -1000,7 +1002,7 @@ fn (mut g FlatGen) gen_struct_init(id flat.NodeId) {
+ 	}
+ 	if !g.static_c_initializer && !g.is_interface_type_name(node.source_value_id())
+ 		&& g.struct_init_has_fixed_array_field(node, lookup_name) {
+-		g.gen_struct_init_with_fixed_array_fields(node, name, init_module)
++		g.gen_struct_init_with_fixed_array_fields(node, name, lookup_name, init_module)
+ 		return
+ 	}
+ 	// A fixed array field of an interface cannot be initialized from another array
+@@ -1573,15 +1575,15 @@ fn (g &FlatGen) struct_has_large_fixed_array(type_name_id u32) bool {
+ 	return false
+ }
+ 
+-fn (mut g FlatGen) gen_struct_init_with_fixed_array_fields(node flat.Node, name string, init_module string) {
+-	g.gen_struct_init_with_fixed_array_fields_impl(node, name, init_module, false)
++fn (mut g FlatGen) gen_struct_init_with_fixed_array_fields(node flat.Node, name string, fields_type_id u32, init_module string) {
++	g.gen_struct_init_with_fixed_array_fields_impl(node, name, fields_type_id, init_module, false)
+ }
+ 
+ // gen_struct_init_with_fixed_array_fields_impl builds a struct that has fixed-array
+ // fields via a temp + per-field `memcpy` (array members can't be assigned in a
+ // compound literal). When `heap`, the temp is `memdup`'d and a pointer returned,
+-// for `&Struct{...}` initializers.
+-fn (mut g FlatGen) gen_struct_init_with_fixed_array_fields_impl(node flat.Node, name string, init_module string, heap bool) {
++// for `&Struct{...}` initializers. `fields_type_id` is the struct that `name` is for.
++fn (mut g FlatGen) gen_struct_init_with_fixed_array_fields_impl(node flat.Node, name string, fields_type_id u32, init_module string, heap bool) {
+ 	cpp_start := g.sb.len
+ 	tmp := g.tmp_name()
+ 	if heap {
+@@ -1593,6 +1595,9 @@ fn (mut g FlatGen) gen_struct_init_with_fixed_array_fields_impl(node flat.Node,
+ 	// instance for the field lookups and omitted-default emission below.
+ 	lookup_source_name := if inst_source_id := g.generic_struct_init_instance_name_for_node(node) {
+ 		inst_source_id
++	} else if flat.source_type_shape(node.source_value_id()).has(.bracketed) {
++		// The bare `Box[int]` can also be a struct of `main`.
++		fields_type_id
+ 	} else {
+ 		node.source_value_id()
+ 	}
+@@ -2040,6 +2045,17 @@ fn (mut g FlatGen) gen_heap_struct_init(node flat.Node) {
+ 		g.gen_heap_struct_init(canonical_node)
+ 		return
+ 	}
++	base_id, _, is_generic := g.shared_generic_app_parts(node.source_value_id())
++	if is_generic && !flat.source_type_shape(base_id).has(.dotted) {
++		// `&Box[int]{}` can be an imported struct, or the one of this module.
++		declared_id := g.struct_init_import_alias_type_name(node.source_value_id())
++		if declared_id != node.source_value_id() {
++			mut declared_node := node
++			declared_node.set_source_value_id(declared_id)
++			g.gen_heap_struct_init(declared_node)
++			return
++		}
++	}
+ 	init_module := g.tc.cur_module
+ 	parsed_init_type := g.tc.parse_type(node.source_value_id())
+ 	// A literal of pointer type `&U` (a generic `T{}` with `T = &&U`, or `&T{}` with
+@@ -2117,7 +2133,7 @@ fn (mut g FlatGen) gen_heap_struct_init(node flat.Node) {
+ 		&& g.struct_init_has_fixed_array_field(node, lookup_name) {
+ 		// Fixed-array fields can't be set in the `&(T){...}` compound literal; build
+ 		// via a temp + memcpy and memdup the result.
+-		g.gen_struct_init_with_fixed_array_fields_impl(node, name, init_module, true)
++		g.gen_struct_init_with_fixed_array_fields_impl(node, name, lookup_name, init_module, true)
+ 		return
+ 	}
+ 	interface_fixed_fields := if !is_sum_literal && g.is_interface_type_name(node.source_value_id()) {
+@@ -3130,7 +3146,7 @@ fn (mut g FlatGen) gen_default_value_for_clean_type(clean_typ types.Type) {
+ 		if !g.static_c_initializer
+ 			&& g.struct_init_has_fixed_array_field(init, clean_typ.source_type_id()) {
+ 			// Nested defaults need the same array-member copies as an explicit literal.
+-			g.gen_struct_init_with_fixed_array_fields(init, ct, g.tc.cur_module)
++			g.gen_struct_init_with_fixed_array_fields(init, ct, clean_typ.source_type_id(), g.tc.cur_module)
+ 			return
+ 		}
+ 		cpp_start := g.sb.len
+@@ -5238,9 +5254,6 @@ fn (mut g FlatGen) struct_init_c_type_name_uncached(type_name_id u32) string {
+ 				g.cname(info.full_name_text())
+ 			}
+ 		}
+-		if typ is types.Struct && !flat.source_type_query(typ.source_type_id()).has(.c_prefix) {
+-			return g.cname(typ.name())
+-		}
+ 		return g.tc.c_type(typ)
+ 	}
+ 	if ct := g.flattened_generic_struct_init_ct_from_context(init_type_name_source_id) {
+@@ -5374,6 +5387,18 @@ fn (g &FlatGen) struct_init_import_alias_type_name_uncached(type_name_id u32) u3
+ 			}
+ 		}
+ 		if resolved.len == 0 {
++			mut own := type_name_id
++			mut own_base := base_source_id
++			if g.tc.cur_module !in ['', 'main', 'builtin'] {
++				module_id := flat.source_type_id(g.tc.cur_module)
++				own = flat.source_type_composition_two(.qualified, module_id, type_name_id)
++				own_base = flat.source_type_composition_two(.qualified, module_id, base_source_id)
++			}
++			if own_base in g.struct_decl_infos {
++				// The struct that the module itself declares comes before an import of another file.
++				// The name of its instance can differ from `own`: `Box[Item]` is `m.Box[m.Item]`.
++				return if own in g.tc.structs { own } else { type_name_id }
++			}
+ 			// Specialized function bodies can be emitted after the top-level file
+ 			// cursor has moved. Recover a selective type import only when its short
+ 			// name has one unambiguous target across the checked files.
+diff --git a/vlib/v/tests/generics/generic_struct_of_main_and_module/fields_test.v b/vlib/v/tests/generics/generic_struct_of_main_and_module/fields_test.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..8b7aafe2cfd55fdd1ad0c2a54c1b8b8bd00cdf1a
+--- /dev/null
++++ b/vlib/v/tests/generics/generic_struct_of_main_and_module/fields_test.v
+@@ -0,0 +1,29 @@
++import maker
++import value
++
++struct Box[T] {
++	own  T
++	more int
++}
++
++// The literals of the modules keep their fields, although `main` has a `Box[int]` too.
++fn test_fields_of_the_struct_of_a_module() {
++	own := Box[int]{
++		own:  1
++		more: 3
++	}
++	assert own.own == 1
++	assert value.in_list() == 3
++	assert value.in_map() == 4
++	assert value.on_heap() == 5
++}
++
++fn test_fields_of_an_imported_struct() {
++	own := Box[int]{
++		own:  2
++		more: 3
++	}
++	assert own.own == 2
++	assert maker.in_list() == 6
++	assert maker.on_heap() == 7
++}
+diff --git a/vlib/v/tests/generics/generic_struct_of_main_and_module/literal_test.v b/vlib/v/tests/generics/generic_struct_of_main_and_module/literal_test.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..cce97f358ad60d0868e2ce860f15f53f580caa65
+--- /dev/null
++++ b/vlib/v/tests/generics/generic_struct_of_main_and_module/literal_test.v
+@@ -0,0 +1,17 @@
++import value
++
++struct Box[T] {
++	own  T
++	more int
++}
++
++fn test_literals_without_an_expected_type() {
++	size := value.Box[int]{}.size
++	assert size == 9
++	own := Box[int]{
++		own:  1
++		more: 3
++	}.own
++	assert own == 1
++	assert '${Box[int]{ own: 2, more: 3 }.own}' == '2'
++}
+diff --git a/vlib/v/tests/generics/generic_struct_of_main_and_module/literal_with_import_test.v b/vlib/v/tests/generics/generic_struct_of_main_and_module/literal_with_import_test.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..b7923fd78928563b25fcc64887f1a90e24385901
+--- /dev/null
++++ b/vlib/v/tests/generics/generic_struct_of_main_and_module/literal_with_import_test.v
+@@ -0,0 +1,32 @@
++import maker
++import other { Item }
++
++struct Box[T] {
++	own  T
++	more int
++}
++
++// `maker` imports the name `Box` from `value`. This file does not.
++fn test_literal_is_not_the_type_that_another_file_imports() {
++	own := Box[int]{
++		own:  1
++		more: 3
++	}.own
++	assert own == 1
++	assert maker.box().value == 5
++	assert maker.box().size == 9
++}
++
++// The instances have the full name of the argument: `Box[other.Item]`, `other.Box[other.Item]`.
++fn test_literal_with_a_type_of_a_module_as_argument() {
++	own := &Box[Item]{
++		own:  Item{
++			number: 4
++		}
++		more: 3
++	}
++	assert own.own.number == 4
++	assert own.more == 3
++	assert other.item_on_heap() == 9
++	assert other.item_in_list() == 10
++}
+diff --git a/vlib/v/tests/generics/generic_struct_of_main_and_module/maker/maker.v b/vlib/v/tests/generics/generic_struct_of_main_and_module/maker/maker.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..d3d04fc7775ea1de5e82bdd3bda955df42bcdd09
+--- /dev/null
++++ b/vlib/v/tests/generics/generic_struct_of_main_and_module/maker/maker.v
+@@ -0,0 +1,25 @@
++module maker
++
++import value { Box }
++
++pub fn box() Box[int] {
++	return Box[int]{
++		value: 5
++	}
++}
++
++pub fn in_list() int {
++	boxes := [Box[int]{
++		size:  1
++		value: 6
++	}]
++	return boxes[0].value
++}
++
++pub fn on_heap() int {
++	box := &Box[int]{
++		size:  1
++		value: 7
++	}
++	return box.value
++}
+diff --git a/vlib/v/tests/generics/generic_struct_of_main_and_module/other/other.v b/vlib/v/tests/generics/generic_struct_of_main_and_module/other/other.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..906311d2c20eed25de9d2ae3549ed1121e4350f1
+--- /dev/null
++++ b/vlib/v/tests/generics/generic_struct_of_main_and_module/other/other.v
+@@ -0,0 +1,32 @@
++module other
++
++pub struct Item {
++pub:
++	number int
++}
++
++pub struct Box[T] {
++pub:
++	count int
++	item  T
++}
++
++pub fn item_on_heap() int {
++	box := &Box[Item]{
++		count: 1
++		item:  Item{
++			number: 8
++		}
++	}
++	return box.count + box.item.number
++}
++
++pub fn item_in_list() int {
++	boxes := [Box[Item]{
++		count: 1
++		item:  Item{
++			number: 9
++		}
++	}]
++	return boxes[0].count + boxes[0].item.number
++}
+diff --git a/vlib/v/tests/generics/generic_struct_of_main_and_module/v.mod b/vlib/v/tests/generics/generic_struct_of_main_and_module/v.mod
+new file mode 100644
+index 0000000000000000000000000000000000000000..d8efdeb6b63954d0ec01d79f991b8966231c1286
+--- /dev/null
++++ b/vlib/v/tests/generics/generic_struct_of_main_and_module/v.mod
+@@ -0,0 +1,3 @@
++Module {
++	name: 'generic_struct_of_main_and_module'
++}
+diff --git a/vlib/v/tests/generics/generic_struct_of_main_and_module/value/value.v b/vlib/v/tests/generics/generic_struct_of_main_and_module/value/value.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..72ea9f48fcc03c06e648a778ae439af99e8b2f6b
+--- /dev/null
++++ b/vlib/v/tests/generics/generic_struct_of_main_and_module/value/value.v
+@@ -0,0 +1,33 @@
++module value
++
++pub struct Box[T] {
++pub:
++	size  int = 9
++	value T
++}
++
++pub fn in_list() int {
++	boxes := [Box[int]{
++		size:  1
++		value: 3
++	}]
++	return boxes[0].value
++}
++
++pub fn in_map() int {
++	boxes := {
++		'a': Box[int]{
++			size:  1
++			value: 4
++		}
++	}
++	return boxes['a'].value
++}
++
++pub fn on_heap() int {
++	box := &Box[int]{
++		size:  1
++		value: 5
++	}
++	return box.value
++}

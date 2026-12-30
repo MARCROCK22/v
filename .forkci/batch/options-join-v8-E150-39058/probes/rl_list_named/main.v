@@ -1,0 +1,29 @@
+fn maybe(n int) ?int {
+	if n < 0 {
+		return none
+	}
+	return n
+}
+
+fn num(o ?int) string {
+	return if v := o { v.str() } else { 'none' }
+}
+
+fn f(start ?int) []string {
+	mut o := start
+	mut l := []string{}
+	if o == none {
+		return l
+	}
+	mut k := 1
+	for _ in 0 .. 3 {
+		l << num([o][0])
+		k--
+		o = maybe(k)
+	}
+	return l
+}
+
+fn main() {
+	println(f(3))
+}

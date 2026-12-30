@@ -1,0 +1,4 @@
+vlib/v/tests/type_voidptr_test.v
+vlib/v/transform/transform.v
+vlib/v/types/checker.v
+vlib/v/types/checker_tail.v
