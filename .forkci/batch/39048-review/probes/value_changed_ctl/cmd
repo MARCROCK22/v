@@ -1,0 +1,1 @@
+"$V" $F run . | tr "\n" " "; echo; sed "s/^pub const size = 1$/pub const size = 5/" sizes/sizes.v > new.txt; mv new.txt sizes/sizes.v; "$V" $F run . | tr "\n" " "; echo

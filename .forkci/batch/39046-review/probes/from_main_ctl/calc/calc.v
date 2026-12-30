@@ -1,0 +1,11 @@
+module calc
+
+pub const act = add
+
+fn add(n int) int {
+	return n + 1000
+}
+
+pub fn get() int {
+	return act(1)
+}
