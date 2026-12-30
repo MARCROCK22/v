@@ -1,0 +1,9 @@
+Id,Id
+Id,string
+Id,f64
+string,Score,f64
+string,Score,Score
+string,Score,string,Score
+string,Score,Score,string
+Numbers,string,string,Numbers
+Numbers,string,Numbers,string

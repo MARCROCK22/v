@@ -1,0 +1,407 @@
+diff --git a/vlib/v/tests/structs/default_exprs_mod/default_exprs_mod.v b/vlib/v/tests/structs/default_exprs_mod/default_exprs_mod.v
+new file mode 100644
+index 0000000000..8d4b445e56
+--- /dev/null
++++ b/vlib/v/tests/structs/default_exprs_mod/default_exprs_mod.v
+@@ -0,0 +1,48 @@
++module default_exprs_mod
++
++pub enum Kind {
++	a
++	b
++}
++
++const double = twice
++const size = 3
++
++fn twice(n int) int {
++	return n * 2
++}
++
++fn find(n int) ?int {
++	return if n > 0 { n } else { none }
++}
++
++pub struct Box {
++pub:
++	plain     int    = size
++	fixed     [2]int = [2]int{init: size}
++	mapped    []int  = [1, 2].map(it + size)
++	matched   int    = match size {
++		3 { 1 }
++		else { 2 }
++	}
++	guarded   int    = if x := find(1) { x } else { 0 }
++	or_value  int    = find(0) or { size }
++	text      string = '${[1, 2]} ${size}'
++	called    int    = double(2)
++	joined    string = 'a' + 'b'
++	contained bool   = size in [1, 3]
++	kind      string = Kind.b.str()
++}
++
++pub struct Outer {
++pub:
++	n    int
++	box  Box
++	kind string = Kind.b.str()
++}
++
++pub struct Embedder {
++	Box
++pub:
++	n int
++}
+diff --git a/vlib/v/tests/structs/imported_struct_default_exprs_test.v b/vlib/v/tests/structs/imported_struct_default_exprs_test.v
+new file mode 100644
+index 0000000000..33a2088c6d
+--- /dev/null
++++ b/vlib/v/tests/structs/imported_struct_default_exprs_test.v
+@@ -0,0 +1,60 @@
++import default_exprs_mod
++
++// The defaults of `default_exprs_mod.Box` must not read these.
++const size = 100
++
++fn twice(n int) int {
++	return n * 100
++}
++
++fn find(n int) ?int {
++	return n + 100
++}
++
++struct Mine {
++	box default_exprs_mod.Box
++}
++
++fn check(box default_exprs_mod.Box) {
++	assert box.plain == 3
++	assert box.fixed == [3, 3]!
++	assert box.mapped == [4, 5]
++	assert box.matched == 1
++	assert box.guarded == 1
++	assert box.or_value == 3
++	assert box.text == '[1, 2] 3'
++	assert box.called == 4
++	assert box.joined == 'ab'
++	assert box.contained
++	assert box.kind == 'b'
++}
++
++fn test_default_expressions_of_imported_struct() {
++	check(default_exprs_mod.Box{})
++	ref := &default_exprs_mod.Box{}
++	check(*ref)
++	box := default_exprs_mod.Box{
++		called: twice(size)
++	}
++	assert box.called == 10000
++	assert box.mapped == [4, 5]
++	assert find(size)? == 200
++}
++
++fn test_default_expressions_of_nested_imported_struct() {
++	outer := default_exprs_mod.Outer{}
++	check(outer.box)
++	assert outer.kind == 'b'
++	check(default_exprs_mod.Outer{ n: 1 }.box)
++	check(default_exprs_mod.Embedder{}.Box)
++	check(default_exprs_mod.Embedder{ n: 1 }.Box)
++	check(Mine{}.box)
++}
++
++fn test_default_expressions_ignore_locals_of_the_caller() {
++	x := 'x'
++	double := size
++	check(default_exprs_mod.Box{})
++	assert x == 'x'
++	assert double == 100
++}
+diff --git a/vlib/v/transform/struct.v b/vlib/v/transform/struct.v
+index e5cab0c436..9fa76b16d0 100644
+--- a/vlib/v/transform/struct.v
++++ b/vlib/v/transform/struct.v
+@@ -774,25 +774,106 @@ fn (mut t Transformer) specialize_struct_default_expr(struct_type_id u32, defaul
+ 	return clone_id
+ }
+ 
++// default_form_needs_transform reports whether C generation can not write this expression of a
++// field default, or writes it wrong. It writes the other defaults of an imported struct itself,
++// in the scope of their declaration.
++fn (t &Transformer) default_form_needs_transform(id NodeId, node &Node) bool {
++	if isnil(t.tc) || node.children_count == 0 { return false }
++	match node.kind {
++		.match_stmt {
++			return true
++		}
++		.if_expr {
++			// `if x := f() { x } else { 0 }`
++			if t.first_child_node(node).kind == .decl_assign { return true }
++		}
++		.array_init {
++			// `[2]int{init: 3}`
++			if t.is_fixed_array_type(node.typ) { return true }
++		}
++		.map_init {
++			// `{...base, 'b': 2}`
++			first := t.first_child_node(node)
++			if first.kind == .prefix && first.value == '...' { return true }
++		}
++		.in_expr {
++			if t.a.child_node(node, 1).kind == .map_init { return true }
++		}
++		.or_expr {
++			// `items[5] or { 0 }`. A map index has its own code in C generation.
++			first := t.first_child_node(node)
++			if first.kind == .index && t.default_part_type(t.first_child(first)) !is types.Map {
++				return true
++			}
++		}
++		.infix {
++			// Structs, and aliases with operators
++			left := t.first_child(node)
++			if t.default_part_type(left) is types.Struct { return true }
++			if _ := t.operator_alias_type_for_operand(left, node.op) { return true }
++		}
++		.string_interp {
++			for i in 0 .. node.children_count {
++				typ := t.default_part_type(t.child(node, i))
++				if typ is types.Array || typ is types.ArrayFixed { return true }
++				if typ is types.Struct && '${typ.name()}.str' !in t.tc.fn_ret_types { return true }
++			}
++		}
++		.call {
++			if t.default_call_needs_transform(id, node) { return true }
++		}
++		else {}
++	}
++	return false
++}
++
++// default_part_type returns the type that the checker recorded for a part of a field default.
++fn (t &Transformer) default_part_type(id NodeId) types.Type {
++	typ := t.tc.expr_type_reference(id) or { return types.Type(types.void_) }
++	return *types.unalias_type(typ)
++}
++
++fn (t &Transformer) default_call_needs_transform(id NodeId, node &Node) bool {
++	callee_id := t.first_child(node)
++	callee := t.node_value(callee_id)
++	name := t.tc.resolved_call_name(id) or { '' }
++	is_known := name in t.tc.fn_ret_types
++	if callee.kind == .selector
++		&& callee.value in ['map', 'filter', 'any', 'all', 'count', 'reverse'] {
++		receiver := t.default_part_type(t.first_child(callee))
++		is_array := receiver is types.Array || receiver is types.ArrayFixed
++		if name.starts_with('array.') || (is_array && !is_known) { return true }
++	}
++	// A constant can hold the function.
++	if callee.kind !in [.ident, .selector] || is_known { return false }
++	file := t.a.source_files[node.pos.id] or { return false }
++	module_name := t.tc.file_modules[file.name] or { '' }
++	return t.const_type_key_in_context(t.expr_key(callee_id), module_name, file.name) != none
++}
++
+ // struct_default_expr_needs_lowering finds defaults that need transform-generated
+ // code, including anonymous functions and array intrinsics.
+ fn (t &Transformer) struct_default_expr_needs_lowering(id NodeId) bool {
+ 	mut visited := map[u32]bool{}
+-	return t.struct_default_expr_needs_lowering_with_seen(id, mut visited)
++	return t.default_expr_needs_lowering(id, mut visited, false)
+ }
+ 
+-fn (t &Transformer) struct_default_expr_needs_lowering_with_seen(id NodeId, mut visited map[u32]bool) bool {
++// default_expr_needs_lowering also finds the forms that C generation can not write if
++// `all_forms` is true.
++fn (t &Transformer) default_expr_needs_lowering(id NodeId, mut visited map[u32]bool, all_forms bool) bool {
+ 	node := t.checked_node(id) or { return false }
+ 	if node.kind in [.fn_literal, .lambda_expr] { return true }
+ 	if is_call(node) {
+ 		callee := t.first_child_node(node)
+ 		if callee.kind == .selector && callee.value == 'sorted' { return true }
+ 	}
+-	if node.kind == .struct_init && t.struct_defaults_need_lowering(t.node_type(id), mut visited) {
++	if all_forms && t.default_form_needs_transform(id, node) { return true }
++	if (node.kind == .struct_init || (all_forms && node.kind == .array_init))
++		&& t.omitted_defaults_need_lowering(t.node_type(id), mut visited, all_forms) {
+ 		return true
+ 	}
+ 	for i in 0 .. node.children_count {
+-		if t.struct_default_expr_needs_lowering_with_seen(t.child(node, i), mut visited) {
++		if t.default_expr_needs_lowering(t.child(node, i), mut visited, all_forms) {
+ 			return true
+ 		}
+ 	}
+@@ -802,6 +883,10 @@ fn (t &Transformer) struct_default_expr_needs_lowering_with_seen(id NodeId, mut
+ // struct_defaults_need_lowering finds omitted value fields whose defaults need
+ // specialization or intrinsic lowering before the backend emits their values.
+ fn (t &Transformer) struct_defaults_need_lowering(type_name_id u32, mut visited map[u32]bool) bool {
++	return t.omitted_defaults_need_lowering(type_name_id, mut visited, true)
++}
++
++fn (t &Transformer) omitted_defaults_need_lowering(type_name_id u32, mut visited map[u32]bool, all_forms bool) bool {
+ 	shape := source_type_shape(type_name_id)
+ 	if type_name_id == 0 || shape.has(.pointer) || shape.has(.option_type)
+ 		|| shape.has(.result_type) || shape.has(.map_type) || shape.has(.array_type)
+@@ -816,7 +901,8 @@ fn (t &Transformer) struct_defaults_need_lowering(type_name_id u32, mut visited
+ 		return false
+ 	}
+ 	if t.is_fixed_array_type(normalized_id) {
+-		return t.struct_defaults_need_lowering(fixed_array_elem_type(normalized_id), mut visited)
++		elem_id := fixed_array_elem_type(normalized_id)
++		return t.omitted_defaults_need_lowering(elem_id, mut visited, all_forms)
+ 	}
+ 	if normalized_id in visited { return false }
+ 	visited[type_name_id] = true
+@@ -826,14 +912,14 @@ fn (t &Transformer) struct_defaults_need_lowering(type_name_id u32, mut visited
+ 	for field in info.fields {
+ 		if field.default_expr >= 0 {
+ 			if syntax.generic_app_valid() && syntax.generic_app_args().len > 0 { return true }
+-			if t.struct_default_expr_needs_lowering_with_seen(field.default_expr, mut visited) {
++			if t.default_expr_needs_lowering(field.default_expr, mut visited, all_forms) {
+ 				return true
+ 			}
+ 			continue
+ 		}
+ 		field_type := t.lookup_struct_field_type(normalized_id, field.name) or { field.typ }
+ 
+-		if t.struct_defaults_need_lowering(field_type, mut visited) { return true }
++		if t.omitted_defaults_need_lowering(field_type, mut visited, all_forms) { return true }
+ 	}
+ 	return false
+ }
+@@ -864,7 +950,8 @@ fn (mut t Transformer) add_missing_struct_defaults(id NodeId, node Node) NodeId
+ 		return id
+ 	}
+ 	syntax := source_type_syntax(resolved_node_type)
+-	mut lower_defaults := syntax.generic_app_valid() && syntax.generic_app_args().len > 0
++	is_generic := syntax.generic_app_valid() && syntax.generic_app_args().len > 0
++	mut lower_defaults := is_generic
+ 	for field in info.fields {
+ 		if field.name in provided { continue }
+ 		if field.default_expr >= 0 {
+@@ -889,7 +976,10 @@ fn (mut t Transformer) add_missing_struct_defaults(id NodeId, node Node) NodeId
+ 					pos:          node.pos
+ 				})
+ 			}
+-			lower_defaults = true
++			visited.clear()
++			if t.omitted_defaults_need_lowering(field_type, mut visited, false) {
++				lower_defaults = true
++			}
+ 		}
+ 	}
+ 	if missing_defaults.len == 0 {
+@@ -904,28 +994,32 @@ fn (mut t Transformer) add_missing_struct_defaults(id NodeId, node Node) NodeId
+ 	old_module := t.cur_module
+ 	old_file := t.cur_file
+ 	// Imported defaults must retain their declaration module while resolving consts, globals,
+-	// and function names. Cgen can emit ordinary defaults itself, but callable literals need
+-	// transform-time lowering into named functions before cgen sees them.
++	// and function names. Cgen can emit ordinary defaults itself, but not all expressions.
+ 	imported_decl := qualifies_names(info.module)
+ 		&& info.module != old_module
+-	mut has_missing_callable_default := false
+-	if imported_decl {
+-		for field in info.fields {
+-			if field.name in provided || field.default_expr < 0 { continue }
+-			default_node := t.node_value(field.default_expr)
+-			if default_node.kind in [.fn_literal, .lambda_expr] {
+-				has_missing_callable_default = true
+-				break
+-			}
+-		}
+-	}
+-	if imported_decl && !has_missing_callable_default && !lower_defaults {
+-		t.pending_stmts << prelude
+-		return id
+-	}
+ 	if info.module.len > 0 {
+ 		t.cur_module = info.module
+ 	}
++	if imported_decl && !lower_defaults {
++		mut transformed_defaults := map[string]NodeId{}
++		mut visited := map[u32]bool{}
++		for name, default_id in missing_defaults {
++			if source_file := t.a.source_files[t.a.nodes[default_id].pos.id] {
++				t.cur_file = source_file.name
++			}
++			visited.clear()
++			if t.default_expr_needs_lowering(default_id, mut visited, true) {
++				transformed_defaults[name] = default_id
++			}
++		}
++		t.cur_file = old_file
++		if transformed_defaults.len == 0 {
++			t.cur_module = old_module
++			t.pending_stmts << prelude
++			return id
++		}
++		missing_defaults = transformed_defaults.move()
++	}
+ 	// Field defaults are declaration-scope expressions. Caller locals with the same
+ 	// name as an imported module (for example `seed`) must not turn module calls in a
+ 	// reused default into receiver calls.
+@@ -937,7 +1031,17 @@ fn (mut t Transformer) add_missing_struct_defaults(id NodeId, node Node) NodeId
+ 	saved_addr_lvalue_pointer_locals := t.addr_lvalue_pointer_locals.clone()
+ 	saved_orm_initialized_fields := t.orm_initialized_fields.clone()
+ 	saved_sql_query_data_aliases := t.sql_query_data_aliases.clone()
++	saved_smartcast_stack := t.smartcast_stack.clone()
+ 	t.reset_var_types()
++	t.smartcast_stack.clear()
++	// The checker resolves names of the default too. A default of a generic struct also holds
++	// the type arguments of the caller.
++	switch_checker_scope := !is_generic && !isnil(t.tc) && info.module.len > 0
++	old_tc_module := if switch_checker_scope { t.tc.cur_module } else { '' }
++	old_tc_file := if switch_checker_scope { t.tc.cur_file } else { '' }
++	if switch_checker_scope {
++		t.tc.cur_module = info.module
++	}
+ 	mut added := false
+ 	for field in info.fields {
+ 		if field.name !in missing_defaults { continue }
+@@ -949,11 +1053,8 @@ fn (mut t Transformer) add_missing_struct_defaults(id NodeId, node Node) NodeId
+ 		if source_file := t.a.source_files[default_node.pos.id] {
+ 			t.cur_file = source_file.name
+ 		}
+-		if imported_decl && !lower_defaults && default_node.kind !in [
+-			.fn_literal,
+-			.lambda_expr,
+-		] {
+-			continue
++		if switch_checker_scope {
++			t.tc.cur_file = t.cur_file
+ 		}
+ 		enum_field_type := t.enum_type_name_for_expected(field_type_id, info.module)
+ 		new_val := if default_node.kind == .enum_val && enum_field_type != 0 {
+@@ -979,6 +1080,11 @@ fn (mut t Transformer) add_missing_struct_defaults(id NodeId, node Node) NodeId
+ 	t.addr_lvalue_pointer_locals = saved_addr_lvalue_pointer_locals.clone()
+ 	t.orm_initialized_fields = saved_orm_initialized_fields.clone()
+ 	t.sql_query_data_aliases = saved_sql_query_data_aliases.clone()
++	t.smartcast_stack = saved_smartcast_stack.clone()
++	if switch_checker_scope {
++		t.tc.cur_module = old_tc_module
++		t.tc.cur_file = old_tc_file
++	}
+ 	t.cur_module = old_module
+ 	t.cur_file = old_file
+ 	if !added {
+diff --git a/vlib/v/transform/transform.v b/vlib/v/transform/transform.v
+index f2536fff8d..b553e71f00 100644
+--- a/vlib/v/transform/transform.v
++++ b/vlib/v/transform/transform.v
+@@ -29487,6 +29487,13 @@ fn (mut t Transformer) transform_ident_expr(id NodeId, node Node) NodeId {
+ 					}
+ 					if const_name != node.value_text() {
+ 						t.set_node_value(int(id), const_name)
++						if !t.base_write_allowed(int(id)) {
++							// The node belongs to a declaration, such as a field default, so the
++							// parallel transform delayed or dropped that write.
++							mut qualified := node
++							qualified.set_value_text(const_name)
++							return t.a.add_node(qualified)
++						}
+ 					}
+ 					return id
+ 				}

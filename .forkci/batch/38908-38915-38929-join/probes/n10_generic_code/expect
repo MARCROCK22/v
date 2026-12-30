@@ -1,0 +1,10 @@
+Id []Id Id,Id Id,Id
+Score []Score Score,Score Score,Score
+int []int int,int int,int
+Numbers []Numbers Numbers,Numbers Numbers,Numbers
+int int
+Id Id
+Id Id,Id Id,[]Id
+Score Score,Score Score,[]Score
+int
+Id

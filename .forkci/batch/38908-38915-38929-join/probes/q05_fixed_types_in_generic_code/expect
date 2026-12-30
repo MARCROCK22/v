@@ -1,0 +1,20 @@
+fixed int Score,int Score,Score int,Score
+fixed Id Score,Id Score,Score Id,Score
+fixed Score Score,Score Score,Score Score,Score
+fixed string Score,string Score,Score string,Score
+alias int Id,int Id Id,Id
+alias Id Id,Id Id Id,Id
+alias Score Id,Score Id Id,Id
+alias string Id,string Id Id,Id
+literals int int,Id int,int int,string int,Score
+literals Id Id,Id Id,int Id,string Id,Score
+literals Score Score,Id Score,int Score,string Score,Score
+literals string string,Id string,int string,string string,Score
+plain int Id int,Score Id
+plain Id Id Id,Score Id
+plain Score Id Score,Score Id
+plain string Id string,Score Id
+own int Id int int,Id int,Id
+own Id Id Id Id,Id Id,Id
+own Score Id Score Score,Id Score,Id
+own string Id string string,Id string,Id

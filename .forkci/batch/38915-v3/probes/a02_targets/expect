@@ -1,0 +1,16 @@
+Name
+a
+Pos
+4
+Ints
+1
+Maybe
+Table
+true
+[]Name
+1
+&Pos
+Name,int
+Pos,int
+Ints,string
+[]Name,string

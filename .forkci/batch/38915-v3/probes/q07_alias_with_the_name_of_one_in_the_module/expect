@@ -1,0 +1,16 @@
+1 Id,Id Id,Id Id,Id Id
+2 Score,Score Score,Score Score,Score Score
+3 lib.Id,lib.Id lib.Id,lib.Id lib.Id,lib.Id lib.Id
+4 Id,lib.Size Id,lib.Id lib.Id lib.Size
+5 Score,lib.Size Score,lib.Id lib.Id lib.Size
+6 int,lib.Size int,lib.Id lib.Id lib.Size
+7 Id,Id
+8 Id,lib.Id
+9 lib.Id,Id
+10 Id
+11 lib.Id
+12 Score
+13 Id lib.Size lib.Id Id lib.Id Id,Id
+14 Score lib.Size lib.Id Id lib.Id Score,Id
+15 lib.Id lib.Size lib.Id Id lib.Id lib.Id,Id
+16 Id,Id

@@ -1,0 +1,646 @@
+diff --git a/vlib/v/gen/c/fn.v b/vlib/v/gen/c/fn.v
+index 8dd34187e4..89865249dc 100644
+--- a/vlib/v/gen/c/fn.v
++++ b/vlib/v/gen/c/fn.v
+@@ -2777,6 +2777,24 @@ fn (g &FlatGen) selector_base_is_local_value(name string) bool {
+ 	return false
+ }
+ 
++// selector_base_names_import reports whether the ident is the module in `mod.name`, although a
++// constant may have that name too. As in gen_selector, the imports of the file come first.
++fn (g &FlatGen) selector_base_names_import(id flat.NodeId, node &flat.Node) bool {
++	if g.const_call_name_is_absent(node) {
++		return false
++	}
++	if g.import_alias_module_for_file(node.value, g.cur_fn_source_file) == none
++		&& g.import_alias_module_for_file(node.value, g.tc.cur_file) == none {
++		return false
++	}
++	parent_id := g.a.parent(id)
++	if int(parent_id) < 0 {
++		return false
++	}
++	parent := g.a.node(parent_id)
++	return parent.kind == .selector && g.a.child(parent, 0) == id
++}
++
+ fn (g &FlatGen) has_import_alias(alias string) bool {
+ 	if _ := g.import_alias_module(alias) {
+ 		return true
+diff --git a/vlib/v/gen/c/stmt.v b/vlib/v/gen/c/stmt.v
+index 468666ecea..607d81bf89 100644
+--- a/vlib/v/gen/c/stmt.v
++++ b/vlib/v/gen/c/stmt.v
+@@ -8287,6 +8287,10 @@ fn (g &FlatGen) usable_expr_type_reference_uncached(id flat.NodeId) &types.Type
+ 					return g.tc.intern_type_reference(typ)
+ 				}
+ 			}
++			// The module in `mod.name` has no type, even if a constant is named `mod`.
++			if !is_local && g.selector_base_names_import(id, node) {
++				return g.tc.intern_type_reference(types.Type(types.Unknown{}))
++			}
+ 			if is_local {
+ 				if typ := g.global_type_for_ident(node.value) {
+ 					return g.tc.intern_type_reference(typ)
+diff --git a/vlib/v/tests/const_named_like_imported_module/a/server/server.v b/vlib/v/tests/const_named_like_imported_module/a/server/server.v
+index ae7ae0ce41..2ad5124114 100644
+--- a/vlib/v/tests/const_named_like_imported_module/a/server/server.v
++++ b/vlib/v/tests/const_named_like_imported_module/a/server/server.v
+@@ -1,5 +1,29 @@
++@[has_globals]
+ module server
+ 
++pub const names = ['a', 'bc']
++
++pub struct Conn {
++pub:
++	id int
++}
++
++pub fn Conn.open(id int) Conn {
++	return Conn{
++		id: id
++	}
++}
++
++pub fn (c Conn) next() int {
++	return c.id + 1
++}
++
+ pub fn start() !int {
+ 	return 3
+ }
++
++pub __global ports = [80, 81]
++pub __global limit = 10
++pub __global last = Conn{
++	id: 8
++}
+diff --git a/vlib/v/tests/const_named_like_imported_module/a/shape/shape.v b/vlib/v/tests/const_named_like_imported_module/a/shape/shape.v
+new file mode 100644
+index 0000000000..48dd991652
+--- /dev/null
++++ b/vlib/v/tests/const_named_like_imported_module/a/shape/shape.v
+@@ -0,0 +1,51 @@
++@[has_globals]
++module shape
++
++pub const sides = [3, 4]
++pub const len = 5
++
++pub enum Color {
++	red
++	green
++}
++
++pub struct Box {
++pub mut:
++	size int
++}
++
++pub fn Box.new(size int) Box {
++	return Box{
++		size: size
++	}
++}
++
++pub fn make(size int) Box {
++	return Box{
++		size: size
++	}
++}
++
++// clone and contains have the names of array methods.
++pub fn clone() string {
++	return 'module'
++}
++
++pub fn contains(side int) bool {
++	return side in sides
++}
++
++// reverse, repeat and starts_with have the names of string methods.
++pub fn reverse() string {
++	return 'module'
++}
++
++pub fn repeat(count int) string {
++	return 'module ${count}'
++}
++
++pub fn starts_with(text string) bool {
++	return text == 'module'
++}
++
++pub __global counter = 10
+diff --git a/vlib/v/tests/const_named_like_imported_module/a/sites/names.v b/vlib/v/tests/const_named_like_imported_module/a/sites/names.v
+new file mode 100644
+index 0000000000..e557ff481b
+--- /dev/null
++++ b/vlib/v/tests/const_named_like_imported_module/a/sites/names.v
+@@ -0,0 +1,33 @@
++module sites
++
++// sites.v imports modules with these names. This file does not, so they are its own here.
++struct Info {
++	Shared
++	size  int
++	limit bool = true
++	last  Shared
++}
++
++struct Shared {
++	ports string
++	names int
++}
++
++const server = Info{
++	size: 20
++}
++
++const figure = [1, 2]
++
++const label = 'own'
++
++fn shape() Info {
++	return Info{
++		size: 10
++	}
++}
++
++pub fn own_sizes() []int {
++	f := shape
++	return [shape().size, f().size, server.size, figure.len, label.len]
++}
+diff --git a/vlib/v/tests/const_named_like_imported_module/a/sites/sites.v b/vlib/v/tests/const_named_like_imported_module/a/sites/sites.v
+new file mode 100644
+index 0000000000..1852cb04a7
+--- /dev/null
++++ b/vlib/v/tests/const_named_like_imported_module/a/sites/sites.v
+@@ -0,0 +1,70 @@
++module sites
++
++import a.server
++import a.shape
++import a.shape as figure
++import a.shape as label
++
++struct Defaults {
++	box   shape.Box   = shape.make(4)
++	color shape.Color = shape.Color.green
++}
++
++fn count(values []int) int {
++	return values.len
++}
++
++fn generic_body[T](value T) string {
++	open := server.Conn.open
++	return '${value} ${shape.sides[1]} ${shape.Color.green} ${open(5).id} ${server.limit} ${server.last.next()}'
++}
++
++pub fn function_name() []int {
++	mut res := [count(shape.sides), shape.sides.len, shape.Box.new(6).size, shape.Box{
++		size: 7
++	}.size]
++	for side in shape.sides {
++		res << side
++	}
++	shape.counter++
++	shape.counter += 2
++	res << [shape.counter, figure.counter]
++	return res
++}
++
++pub fn constant_name() ![]int {
++	open := server.Conn.open
++	for mut port in server.ports {
++		port++
++	}
++	server.ports[1] = 90
++	return [server.start()!, open(8).id, server.ports[0], server.ports[1]]
++}
++
++// constant_fields reads values of the module with the names of fields of the constant.
++pub fn constant_fields() []string {
++	value := server.limit
++	next := server.last.next
++	mut res := ['${server.limit} ${value + 1} ${server.limit.str()}',
++		'${server.last.next()} ${next()}', '${server.ports} ${server.ports.len}',
++		server.names[1] + server.names.len.str()]
++	for name in server.names {
++		res << name
++	}
++	return res
++}
++
++// array_method_names calls functions of the module that are named like methods of arrays.
++pub fn array_method_names() string {
++	return '${figure.clone()} ${figure.contains(1)} ${shape.clone()} ${shape.contains(4)}'
++}
++
++// string_method_names calls functions of the module that are named like methods of strings.
++pub fn string_method_names() []string {
++	return [label.reverse(), label.repeat(2), label.starts_with('o').str(), label.len.str()]
++}
++
++pub fn text() string {
++	defaults := Defaults{}
++	return generic_body('${defaults.box.size} ${defaults.color}')
++}
+diff --git a/vlib/v/tests/const_named_like_imported_module/names_of_other_files_test.v b/vlib/v/tests/const_named_like_imported_module/names_of_other_files_test.v
+new file mode 100644
+index 0000000000..e3d11ee7bb
+--- /dev/null
++++ b/vlib/v/tests/const_named_like_imported_module/names_of_other_files_test.v
+@@ -0,0 +1,15 @@
++module main
++
++import a.sites
++
++// Issue #35891: the imports of a file come before the functions and constants
++// that other files of its module declare with the same names.
++fn test_import_wins_over_names_of_other_files_of_the_module() {
++	assert sites.function_name() == [2, 2, 6, 7, 3, 4, 13, 13]
++	assert sites.constant_name()! == [3, 8, 81, 90]
++	assert sites.constant_fields() == ['10 11 10', '9 9', '[81, 90] 2', 'bc2', 'a', 'bc']
++	assert sites.text() == '4 green 4 green 5 10 9'
++	assert sites.array_method_names() == 'module false module true'
++	assert sites.string_method_names() == ['module', 'module 2', 'false', '5']
++	assert sites.own_sizes() == [10, 10, 20, 2, 3]
++}
+diff --git a/vlib/v/transform/comptime_string.v b/vlib/v/transform/comptime_string.v
+index 8b789c0213..60406e4267 100644
+--- a/vlib/v/transform/comptime_string.v
++++ b/vlib/v/transform/comptime_string.v
+@@ -30,6 +30,8 @@ fn (t &Transformer) comptime_scalar_expr_in_context(id NodeId, depth int, module
+ 				if value := t.comptime_scalar_locals[node.value] { return value }
+ 			}
+ 			if allow_locals && t.var_type(node.value) != 0 { return none }
++			// `mod` in `mod.repeat(2)` is not a constant that another file declares.
++			if t.selector_base_names_import(id) { return none }
+ 			return t.comptime_scalar_named_const(node.value, depth, module_name, file)
+ 		}
+ 		.paren {
+diff --git a/vlib/v/transform/fn.v b/vlib/v/transform/fn.v
+index 7c728e6ccc..664cbe6b74 100644
+--- a/vlib/v/transform/fn.v
++++ b/vlib/v/transform/fn.v
+@@ -3058,6 +3058,7 @@ fn (t &Transformer) static_assoc_fn_name(base_id NodeId, method string) ?string
+ fn (t &Transformer) static_assoc_ident_is_value(id NodeId) bool {
+ 	name := t.a.node(id).value
+ 	if t.var_type(name) != 0 || t.current_module_global_type(name) != none { return true }
++	if t.has_file_import(t.cur_file, name) { return false }
+ 	const_name := if !qualifies_names(t.cur_module) {
+ 		name
+ 	} else {
+@@ -11094,7 +11095,11 @@ fn (mut t Transformer) try_lower_array_method_call(call_id NodeId, node Node) ?N
+ 	if (!is_array_type(base_type) && !t.is_fixed_array_type(base_type))
+ 		|| (base_node.kind == .call && t.generic_arg_is_unresolved_collection_type(base_type)) {
+ 		if base_node.kind in [.ident, .call, .selector, .as_expr] {
++			// The module in `mod.clone()` must not become a constant or function `mod`.
++			old_in_selector_base := t.in_selector_base
++			t.in_selector_base = old_in_selector_base || t.selector_base_names_import(base_id)
+ 			new_base := t.transform_expr(base_id)
++			t.in_selector_base = old_in_selector_base
+ 			new_base_type_id := t.node_type(new_base)
+ 			new_base_type_shape := source_type_shape(new_base_type_id)
+ 			if (new_base_type_shape.has(.array_type) || t.is_fixed_array_type(new_base_type_id))
+diff --git a/vlib/v/transform/monomorphize.v b/vlib/v/transform/monomorphize.v
+index f745a6e6d8..323e54a2f7 100644
+--- a/vlib/v/transform/monomorphize.v
++++ b/vlib/v/transform/monomorphize.v
+@@ -12111,7 +12111,14 @@ fn (mut t Transformer) clone_generic_node_from(node Node, args_ids []u32, is_roo
+ 	}
+ 	mut cloned_op := node.op
+ 	if node.kind == .selector && children.len > 0 {
+-		base_type := t.node_type(children[0])
++		base := t.first_child_node(node)
++		// The clone of the base has no parent yet, so ask about its source.
++		base_type := if base.kind == .ident && t.current_module_declares_const(base.value_text())
++			&& t.selector_base_names_import(t.first_child(node)) {
++			u32(0)
++		} else {
++			t.node_type(children[0])
++		}
+ 		base_type_shape_2 := source_type_shape(base_type)
+ 		if field_type := t.lookup_struct_field_type(base_type, node.value_text()) {
+ 			cloned_typ = field_type
+@@ -16636,6 +16643,29 @@ fn (t &Transformer) has_file_import(file string, alias string) bool {
+ 	return false
+ }
+ 
++// selector_base_names_import reports whether `id` is the module in `mod.name`: an ident that
++// names an import of the file it was written in, whatever other files of its module declare
++// with that name.
++fn (t &Transformer) selector_base_names_import(id NodeId) bool {
++	node := t.a.node(id)
++	if node.kind != .ident || t.raw_var_type(node.value_text()) != 0 { return false }
++	// Template code belongs to the file that expands the template.
++	mut file_id := node.pos.id
++	for _ in 0 .. 8 {
++		call_site := t.a.template_call_sites[file_id] or { break }
++		file_id = call_site.id
++	}
++	mut file := t.cur_file
++	if file_id > 0 {
++		if source := t.a.source_files[file_id] {
++			file = source.name
++		}
++	}
++	if !t.has_file_import(file, node.value_text()) { return false }
++	parent := t.checked_node(t.a.parent(id)) or { return false }
++	return is_selector(parent) && t.first_child(parent) == id
++}
++
+ // qualified_name_equals reports whether `name` is `owner.member`, without
+ // building that string.
+ @[inline]
+diff --git a/vlib/v/transform/transform.v b/vlib/v/transform/transform.v
+index f2536fff8d..ac043f5b3b 100644
+--- a/vlib/v/transform/transform.v
++++ b/vlib/v/transform/transform.v
+@@ -28020,6 +28020,7 @@ fn (t &Transformer) raw_expr_type_without_smartcast(id NodeId) u32 {
+ 			typ_id := t.normalize_type_alias(t.raw_var_type(node.value_text()))
+ 			if typ_id != 0 { return typ_id }
+ 			if t.current_module_declares_const(node.value_text()) {
++				if t.selector_base_names_import(id) { return t.normalize_type_alias(node.typ) }
+ 				return t.const_owned_expr_type(node.value_text(), node.typ)
+ 			}
+ 			if global_type := t.current_module_global_type(node.value_text()) {
+@@ -29500,7 +29501,7 @@ fn (mut t Transformer) transform_ident_expr(id NodeId, node Node) NodeId {
+ 			// Idents are the most common node; re-annotating them in place (rather than
+ 			// allocating a fresh node) avoids cascading rebuilds of every enclosing
+ 			// expression and the associated allocations (critical under -gc none).
+-			if !t.in_call_callee {
++			if !t.in_call_callee && !is_file_import_selector_base {
+ 				if fn_name := t.resolved_ident_fn_value_after_checker(id, node.value_text(),
+ 					checker_fn_value_missing)
+ 				{
+@@ -30868,13 +30869,17 @@ fn (t &Transformer) raw_call_return_type_name(ret_name_id u32, node Node) u32 {
+ 	return typ
+ }
+ 
+-// resolve_ident_expr_type needs only the name, so identifiers avoid copying the full node.
+-fn (t &Transformer) resolve_ident_expr_type(name string) u32 {
++// resolve_ident_expr_type takes the name, so identifiers avoid copying the full node.
++fn (t &Transformer) resolve_ident_expr_type(id NodeId, name string) u32 {
+ 	if sc := t.find_smartcast(name) { return t.smartcast_target_type(sc) }
+ 	local_type := t.normalized_var_type(name)
+ 
+ 	if local_type != 0 { return local_type }
+-	if t.current_module_declares_const(name) { return t.const_owned_expr_type(name, 0) }
++	if t.current_module_declares_const(name) {
++		// The module in `mod.name` has no type, even if a constant is named `mod`.
++		if t.selector_base_names_import(id) { return 0 }
++		return t.const_owned_expr_type(name, 0)
++	}
+ 	if global_type := t.current_module_global_type(name) {
+ 		return t.normalize_type_alias(global_type)
+ 	}
+@@ -30904,7 +30909,7 @@ fn (t &Transformer) resolve_ident_expr_type(name string) u32 {
+ fn (t &Transformer) resolve_expr_type(id NodeId) u32 {
+ 	if id < 0 { return 0 }
+ 	if t.a.nodes[id].kind == .ident {
+-		return t.resolve_ident_expr_type(t.a.nodes[id].value_text())
++		return t.resolve_ident_expr_type(id, t.a.nodes[id].value_text())
+ 	}
+ 	return t.resolve_nonident_expr_type(id)
+ }
+diff --git a/vlib/v/types/checker_tail.v b/vlib/v/types/checker_tail.v
+index fafbec7a3b..34ef3d5aa3 100644
+--- a/vlib/v/types/checker_tail.v
++++ b/vlib/v/types/checker_tail.v
+@@ -1443,6 +1443,9 @@ fn (mut tc TypeChecker) check_lvalue_mutability(id flat.NodeId) {
+ 	if tc.ident_is_mutable_lvalue(root.value) {
+ 		return
+ 	}
++	if root_id != id && tc.selector_base_names_import(root_id) {
++		return
++	}
+ 	// A local shadows a function of the same name (C translated by c2v declares a
+ 	// local `exp` next to `fn C.exp(f64) f64`).
+ 	names_fn := !tc.ident_resolves_to_value(root.value) && tc.fn_value_type(root.value) != none
+@@ -11944,7 +11947,7 @@ fn (tc &TypeChecker) expr_root_constant_name(id flat.NodeId) ?string {
+ 	root := tc.lvalue_root_ident(id) or { return none }
+ 	name := tc.a.node(root).value
+ 	if tc.qualify_const_name(name) in tc.const_types || name in tc.const_types {
+-		return name
++		return if tc.selector_base_names_import(root) { none } else { name }
+ 	}
+ 	return none
+ }
+diff --git a/vlib/v/types/checker_tail_stmt.v b/vlib/v/types/checker_tail_stmt.v
+index 6dd8416c15..4f3a7f5e4b 100644
+--- a/vlib/v/types/checker_tail_stmt.v
++++ b/vlib/v/types/checker_tail_stmt.v
+@@ -9796,6 +9796,17 @@ fn (tc &TypeChecker) ident_is_module_selector_base(id flat.NodeId) bool {
+ 	return tc.valid_node_id(parent_id) && tc.a.node(parent_id).kind == .selector && tc.a.child(tc.a.node(parent_id), 0) == current_id
+ }
+ 
++// selector_base_names_import reports whether the ident names an imported module, as `os` in
++// `os.args`, even when another file of the module declares a function or constant of that name.
++fn (tc &TypeChecker) selector_base_names_import(id flat.NodeId) bool {
++	name := tc.a.node(id).value
++	if !tc.has_explicit_import(name) || tc.ident_resolves_to_value(name) {
++		return false
++	}
++	parent_id := tc.direct_parent_id(id)
++	return tc.valid_node_id(parent_id) && tc.a.node(parent_id).kind == .selector && tc.a.child(tc.a.node(parent_id), 0) == id
++}
++
+ fn (tc &TypeChecker) ident_uses_forbidden_closure_capture(name string) bool {
+ 	if !tc.fn_context.closure_forbidden_captures[name]
+ 		|| tc.fn_context.closure_scope == unsafe { nil } {
+@@ -10493,8 +10504,9 @@ fn (tc &TypeChecker) selector_fn_value_key(node flat.Node) ?string {
+ 	}
+ 	if base.kind == .selector && base.children_count > 0 {
+ 		if inner := tc.child_of_kind(base, 0, .ident) {
+-			if tc.ident_resolves_to_value(inner.value) || inner.value in tc.const_types
+-				|| tc.qualify_const_name(inner.value) in tc.const_types {
++			if tc.ident_resolves_to_value(inner.value) || (!tc.has_explicit_import(inner.value)
++				&& (inner.value in tc.const_types
++					|| tc.qualify_const_name(inner.value) in tc.const_types)) {
+ 				return none
+ 			}
+ 			mod_name := tc.resolve_import_alias(inner.value) or { inner.value }
+@@ -20948,6 +20960,10 @@ fn (tc &TypeChecker) infer_unannotated_expr_type(id flat.NodeId, node &flat.Node
+ 					return typ
+ 				}
+ 			}
++			// The module in `mod.name` has no type, even if a function or constant is named `mod`.
++			if tc.selector_base_names_import(id) {
++				return unknown_type_quoting('unknown identifier', name)
++			}
+ 			qname_id := tc.qualify_type_name(name_id)
+ 			if qname_id != name_id {
+ 				if typ := tc.file_scope.lookup_id(qname_id) {
+diff --git a/vlib/v/types/import_diagnostics_test.v b/vlib/v/types/import_diagnostics_test.v
+index 518b3ff184..f1f788b7ed 100644
+--- a/vlib/v/types/import_diagnostics_test.v
++++ b/vlib/v/types/import_diagnostics_test.v
+@@ -25,6 +25,30 @@ fn test_cached_header_parameter_does_not_conflict_with_merged_imports() {
+ 	}
+ }
+ 
++// Issue #35891: `shape.size` is a global of the module that sites.v imports, although names.v
++// declares a constant with the name of the module.
++fn test_global_of_import_is_mutable_with_constant_of_that_name_in_another_file() {
++	root := os.join_path(os.vtmp_dir(), 'v_const_named_like_import_${os.getpid()}')
++	os.mkdir_all(root)!
++	defer { os.rmdir_all(root) or {} }
++	mut paths := []string{}
++	for file_name, source in {
++		'shape.v': '@[has_globals]\nmodule shape\npub __global size = 1\n'
++		'names.v': 'module sites\nstruct Info {\nmut:\n\tsize int\n}\nconst shape = Info{}\n'
++		'sites.v': 'module sites\nimport shape\nfn a() {\n\tshape.size = 2\n}\n'
++	} {
++		path := os.join_path(root, file_name)
++		os.write_file(path, source)!
++		paths << path
++	}
++	mut p := parser.Parser.new(pref.new_preferences())
++	a := p.parse_files(paths)
++	mut tc := TypeChecker.new(a)
++	tc.collect(a)
++	tc.check_semantics()
++	assert tc.errors.map(it.msg) == []string{}
++}
++
+ fn test_cached_module_header_uses_original_source_identity() {
+ 	root := os.join_path(os.vtmp_dir(), 'v_cached_module_identity_${os.getpid()}')
+ 	source := os.join_path(root, 'app', 'html', 'html.v')
+diff --git a/vlib/v/tests/imported_module_named_like_foreign_const/items/items.v b/vlib/v/tests/imported_module_named_like_foreign_const/items/items.v
+new file mode 100644
+index 0000000000..883731daef
+--- /dev/null
++++ b/vlib/v/tests/imported_module_named_like_foreign_const/items/items.v
+@@ -0,0 +1,32 @@
++module items
++
++pub fn clone() int {
++	return 200
++}
++
++pub fn reverse() string {
++	return 'module reverse'
++}
++
++pub fn first() int {
++	return 201
++}
++
++pub fn last() !int {
++	return 202
++}
++
++pub fn index(n int) ?int {
++	if n == 0 {
++		return none
++	}
++	return 203 + n
++}
++
++pub fn contains(n int) string {
++	return 'module contains ${n}'
++}
++
++pub fn repeat(n int) string {
++	return 'module repeat ${n}'
++}
+diff --git a/vlib/v/tests/imported_module_named_like_foreign_const/main_test.v b/vlib/v/tests/imported_module_named_like_foreign_const/main_test.v
+new file mode 100644
+index 0000000000..e05e3d7571
+--- /dev/null
++++ b/vlib/v/tests/imported_module_named_like_foreign_const/main_test.v
+@@ -0,0 +1,39 @@
++module main
++
++import items
++import store
++import words
++
++fn test_functions_named_like_array_methods() {
++	x := items.clone()
++	assert x == 200
++	assert items.reverse() == 'module reverse'
++	assert items.first() == 201
++	assert items.last()! == 202
++	assert items.index(1) or { 0 } == 204
++	assert items.index(0) or { 5 } == 5
++	assert items.contains(2) == 'module contains 2'
++	assert items.repeat(2) == 'module repeat 2'
++	assert '${items.clone()} ${items.contains(1)}' == '200 module contains 1'
++}
++
++fn test_functions_named_like_string_methods() {
++	assert words.to_upper() == 'module to_upper'
++	assert words.to_upper() + '!' == 'module to_upper!'
++	assert words.contains('w') == 'module contains w'
++	assert words.repeat(2) == 'module repeat 2'
++}
++
++fn generic[T](value T) string {
++	return '${value} ${items.clone()} ${words.to_upper()}'
++}
++
++fn test_generic_function() {
++	assert generic(1) == '1 200 module to_upper'
++	assert generic('a') == 'a 200 module to_upper'
++}
++
++fn test_the_constants_keep_their_methods() {
++	assert store.total() == 9
++	assert store.text() == 'OWNownown'
++}
+diff --git a/vlib/v/tests/imported_module_named_like_foreign_const/store/store.v b/vlib/v/tests/imported_module_named_like_foreign_const/store/store.v
+new file mode 100644
+index 0000000000..53b64d90ba
+--- /dev/null
++++ b/vlib/v/tests/imported_module_named_like_foreign_const/store/store.v
+@@ -0,0 +1,17 @@
++module store
++
++// main imports modules of these names and cannot see the constants.
++const items = [1, 2, 3]
++const words = 'own'
++
++pub fn total() int {
++	mut sum := 0
++	for item in items.clone() {
++		sum += item
++	}
++	return sum + items.first() + items.index(3)
++}
++
++pub fn text() string {
++	return words.to_upper() + words.repeat(2)
++}
+diff --git a/vlib/v/tests/imported_module_named_like_foreign_const/v.mod b/vlib/v/tests/imported_module_named_like_foreign_const/v.mod
+new file mode 100644
+index 0000000000..657879cdf3
+--- /dev/null
++++ b/vlib/v/tests/imported_module_named_like_foreign_const/v.mod
+@@ -0,0 +1,3 @@
++Module {
++	name: 'imported_module_named_like_foreign_const'
++}
+diff --git a/vlib/v/tests/imported_module_named_like_foreign_const/words/words.v b/vlib/v/tests/imported_module_named_like_foreign_const/words/words.v
+new file mode 100644
+index 0000000000..a806fab7e2
+--- /dev/null
++++ b/vlib/v/tests/imported_module_named_like_foreign_const/words/words.v
+@@ -0,0 +1,13 @@
++module words
++
++pub fn to_upper() string {
++	return 'module to_upper'
++}
++
++pub fn contains(s string) string {
++	return 'module contains ${s}'
++}
++
++pub fn repeat(n int) string {
++	return 'module repeat ${n}'
++}

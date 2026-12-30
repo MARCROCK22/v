@@ -1,0 +1,6 @@
+Id,Name
+Id,Name,bool
+int,Name
+int,Name,bool
+[]Id,map[Name]Id
+[]Id,map[Name]Id,bool

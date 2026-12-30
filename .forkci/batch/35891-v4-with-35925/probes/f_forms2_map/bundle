@@ -1,0 +1,264 @@
+@@@ ctl/v.mod
+Module {
+	name: 'repro'
+}
+@@@ ctl/shape/shape.v
+module shape
+
+pub const len = 40
+pub const cap = 41
+
+pub struct Box {
+pub mut:
+	n int
+}
+
+pub fn first() !int {
+	return 1
+}
+
+pub fn last() ?int {
+	return none
+}
+
+pub fn index(s string) ?int {
+	return if s == 'a' { 2 } else { none }
+}
+
+pub fn keys() []string {
+	return ['k1', 'k2']
+}
+
+pub fn values() []int {
+	return [7, 8]
+}
+
+pub fn clone() Box {
+	return Box{ n: 3 }
+}
+
+pub fn filter(f fn (int) bool) bool {
+	return f(4)
+}
+
+pub fn sort(mut a []int) {
+	a.sort()
+}
+
+pub fn contains(s string) bool {
+	return s == 'yes'
+}
+
+pub fn reverse[T](v T) T {
+	return v
+}
+
+pub fn repeat(n int, more ...int) int {
+	return n + more.len
+}
+
+pub fn split(s string) []string {
+	return [s, 'module']
+}
+
+pub fn str() string {
+	return 'module str'
+}
+
+pub fn to_upper() string {
+	return 'module upper'
+}
+@@@ ctl/sites/sites.v
+module sites
+
+import shape
+
+pub fn run() {
+	println(shape.filter(fn (n int) bool {
+		return n > 3
+	}))
+	mut a := [3, 1, 2]
+	shape.sort(mut a)
+	println(a)
+	if shape.contains('yes') && !shape.contains('no') {
+		println('contains')
+	}
+	println(shape.reverse(5))
+	println(shape.reverse[string]('g'))
+	println(shape.repeat(1, 2, 3))
+	println(shape.split('p').join('-'))
+	println('k1' in shape.keys())
+	println('${shape.str()} ${shape.to_upper()}')
+	println(shape.to_upper() + shape.str())
+}
+
+pub fn gen[T](v T) {
+	println(v)
+	println(shape.filter(fn (n int) bool {
+		return n > 3
+	}))
+	mut a := [3, 1, 2]
+	shape.sort(mut a)
+	println(a)
+	if shape.contains('yes') && !shape.contains('no') {
+		println('contains')
+	}
+	println(shape.reverse(5))
+	println(shape.reverse[string]('g'))
+	println(shape.repeat(1, 2, 3))
+	println(shape.split('p').join('-'))
+	println('k1' in shape.keys())
+	println('${shape.str()} ${shape.to_upper()}')
+	println(shape.to_upper() + shape.str())
+}
+@@@ ctl/owner/owner.v
+module owner
+
+const other = {'k': 1}
+
+pub fn n() int {
+	return 1
+}
+@@@ ctl/main.v
+module main
+
+import owner
+import sites
+
+fn main() {
+	println(owner.n())
+	sites.run()
+	sites.gen(1)
+}
+@@@ clash/v.mod
+Module {
+	name: 'repro'
+}
+@@@ clash/shape/shape.v
+module shape
+
+pub const len = 40
+pub const cap = 41
+
+pub struct Box {
+pub mut:
+	n int
+}
+
+pub fn first() !int {
+	return 1
+}
+
+pub fn last() ?int {
+	return none
+}
+
+pub fn index(s string) ?int {
+	return if s == 'a' { 2 } else { none }
+}
+
+pub fn keys() []string {
+	return ['k1', 'k2']
+}
+
+pub fn values() []int {
+	return [7, 8]
+}
+
+pub fn clone() Box {
+	return Box{ n: 3 }
+}
+
+pub fn filter(f fn (int) bool) bool {
+	return f(4)
+}
+
+pub fn sort(mut a []int) {
+	a.sort()
+}
+
+pub fn contains(s string) bool {
+	return s == 'yes'
+}
+
+pub fn reverse[T](v T) T {
+	return v
+}
+
+pub fn repeat(n int, more ...int) int {
+	return n + more.len
+}
+
+pub fn split(s string) []string {
+	return [s, 'module']
+}
+
+pub fn str() string {
+	return 'module str'
+}
+
+pub fn to_upper() string {
+	return 'module upper'
+}
+@@@ clash/sites/sites.v
+module sites
+
+import shape
+
+pub fn run() {
+	println(shape.filter(fn (n int) bool {
+		return n > 3
+	}))
+	mut a := [3, 1, 2]
+	shape.sort(mut a)
+	println(a)
+	if shape.contains('yes') && !shape.contains('no') {
+		println('contains')
+	}
+	println(shape.reverse(5))
+	println(shape.reverse[string]('g'))
+	println(shape.repeat(1, 2, 3))
+	println(shape.split('p').join('-'))
+	println('k1' in shape.keys())
+	println('${shape.str()} ${shape.to_upper()}')
+	println(shape.to_upper() + shape.str())
+}
+
+pub fn gen[T](v T) {
+	println(v)
+	println(shape.filter(fn (n int) bool {
+		return n > 3
+	}))
+	mut a := [3, 1, 2]
+	shape.sort(mut a)
+	println(a)
+	if shape.contains('yes') && !shape.contains('no') {
+		println('contains')
+	}
+	println(shape.reverse(5))
+	println(shape.reverse[string]('g'))
+	println(shape.repeat(1, 2, 3))
+	println(shape.split('p').join('-'))
+	println('k1' in shape.keys())
+	println('${shape.str()} ${shape.to_upper()}')
+	println(shape.to_upper() + shape.str())
+}
+@@@ clash/owner/owner.v
+module owner
+
+const shape = {'k': 1}
+
+pub fn n() int {
+	return 1
+}
+@@@ clash/main.v
+module main
+
+import owner
+import sites
+
+fn main() {
+	println(owner.n())
+	sites.run()
+	sites.gen(1)
+}

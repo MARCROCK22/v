@@ -1,0 +1,384 @@
+@@@ ctl/v.mod
+Module {
+	name: 'repro'
+}
+@@@ ctl/a/shape/shape.v
+module shape
+
+pub fn contains(v string) string {
+	return 'm_contains ${v}'
+}
+
+pub fn starts_with(v string) string {
+	return 'm_starts_with ${v}'
+}
+
+pub fn ends_with(v string) string {
+	return 'm_ends_with ${v}'
+}
+
+pub fn all_before(v string) string {
+	return 'm_all_before ${v}'
+}
+
+pub fn all_after(v string) string {
+	return 'm_all_after ${v}'
+}
+
+pub fn all_before_last(v string) string {
+	return 'm_all_before_last ${v}'
+}
+
+pub fn all_after_last(v string) string {
+	return 'm_all_after_last ${v}'
+}
+
+pub fn split(v string) string {
+	return 'm_split ${v}'
+}
+
+pub fn index(v string) string {
+	return 'm_index ${v}'
+}
+
+pub fn trim(v string) string {
+	return 'm_trim ${v}'
+}
+
+pub fn trim_left(v string) string {
+	return 'm_trim_left ${v}'
+}
+
+pub fn trim_right(v string) string {
+	return 'm_trim_right ${v}'
+}
+
+pub fn count(v string) string {
+	return 'm_count ${v}'
+}
+
+pub fn find_between(v string) string {
+	return 'm_find_between ${v}'
+}
+
+pub fn plus_two(v string) string {
+	return 'm_plus_two ${v}'
+}
+
+pub fn trim_string_left(v string) string {
+	return 'm_trim_string_left ${v}'
+}
+
+pub fn split_any(v string) string {
+	return 'm_split_any ${v}'
+}
+
+pub fn compare(v string) string {
+	return 'm_compare ${v}'
+}
+
+pub fn substr(v string) string {
+	return 'm_substr ${v}'
+}
+
+@@@ ctl/a/sites/sites.v
+module sites
+
+import a.shape
+
+fn gen[T](v T) {
+	println(v)
+	println(shape.contains('w'))
+	println(shape.starts_with('w'))
+	println(shape.ends_with('w'))
+	println(shape.all_before('w'))
+	println(shape.all_after('w'))
+	println(shape.all_before_last('w'))
+	println(shape.all_after_last('w'))
+	println(shape.split('w'))
+	println(shape.index('w'))
+	println(shape.trim('w'))
+	println(shape.trim_left('w'))
+	println(shape.trim_right('w'))
+	println(shape.count('w'))
+	println(shape.find_between('w'))
+	println(shape.plus_two('w'))
+	println(shape.trim_string_left('w'))
+	println(shape.split_any('w'))
+	println(shape.compare('w'))
+	println(shape.substr('w'))
+	println(shape.contains('w') + '!')
+	println(shape.starts_with('w') + '!')
+	println(shape.ends_with('w') + '!')
+	println(shape.all_before('w') + '!')
+	println(shape.all_after('w') + '!')
+	println(shape.all_before_last('w') + '!')
+	println(shape.all_after_last('w') + '!')
+	println(shape.split('w') + '!')
+	println(shape.index('w') + '!')
+	println(shape.trim('w') + '!')
+	println(shape.trim_left('w') + '!')
+	println(shape.trim_right('w') + '!')
+	println(shape.count('w') + '!')
+	println(shape.find_between('w') + '!')
+	println(shape.plus_two('w') + '!')
+	println(shape.trim_string_left('w') + '!')
+	println(shape.split_any('w') + '!')
+	println(shape.compare('w') + '!')
+	println(shape.substr('w') + '!')
+}
+
+pub fn run() {
+	x := shape.contains('w')
+	println(x.len)
+	println(shape.contains('w'))
+	println(shape.starts_with('w'))
+	println(shape.ends_with('w'))
+	println(shape.all_before('w'))
+	println(shape.all_after('w'))
+	println(shape.all_before_last('w'))
+	println(shape.all_after_last('w'))
+	println(shape.split('w'))
+	println(shape.index('w'))
+	println(shape.trim('w'))
+	println(shape.trim_left('w'))
+	println(shape.trim_right('w'))
+	println(shape.count('w'))
+	println(shape.find_between('w'))
+	println(shape.plus_two('w'))
+	println(shape.trim_string_left('w'))
+	println(shape.split_any('w'))
+	println(shape.compare('w'))
+	println(shape.substr('w'))
+	println(shape.contains('w') + '!')
+	println(shape.starts_with('w') + '!')
+	println(shape.ends_with('w') + '!')
+	println(shape.all_before('w') + '!')
+	println(shape.all_after('w') + '!')
+	println(shape.all_before_last('w') + '!')
+	println(shape.all_after_last('w') + '!')
+	println(shape.split('w') + '!')
+	println(shape.index('w') + '!')
+	println(shape.trim('w') + '!')
+	println(shape.trim_left('w') + '!')
+	println(shape.trim_right('w') + '!')
+	println(shape.count('w') + '!')
+	println(shape.find_between('w') + '!')
+	println(shape.plus_two('w') + '!')
+	println(shape.trim_string_left('w') + '!')
+	println(shape.split_any('w') + '!')
+	println(shape.compare('w') + '!')
+	println(shape.substr('w') + '!')
+	gen(1)
+	gen('s')
+}
+@@@ ctl/a/owner/owner.v
+module owner
+
+const other = [[1, 2], [3]]
+
+pub fn n() int {
+	return 1
+}
+@@@ ctl/main.v
+module main
+
+import a.owner
+import a.sites
+
+fn main() {
+	println(owner.n())
+	sites.run()
+}
+@@@ clash/v.mod
+Module {
+	name: 'repro'
+}
+@@@ clash/a/shape/shape.v
+module shape
+
+pub fn contains(v string) string {
+	return 'm_contains ${v}'
+}
+
+pub fn starts_with(v string) string {
+	return 'm_starts_with ${v}'
+}
+
+pub fn ends_with(v string) string {
+	return 'm_ends_with ${v}'
+}
+
+pub fn all_before(v string) string {
+	return 'm_all_before ${v}'
+}
+
+pub fn all_after(v string) string {
+	return 'm_all_after ${v}'
+}
+
+pub fn all_before_last(v string) string {
+	return 'm_all_before_last ${v}'
+}
+
+pub fn all_after_last(v string) string {
+	return 'm_all_after_last ${v}'
+}
+
+pub fn split(v string) string {
+	return 'm_split ${v}'
+}
+
+pub fn index(v string) string {
+	return 'm_index ${v}'
+}
+
+pub fn trim(v string) string {
+	return 'm_trim ${v}'
+}
+
+pub fn trim_left(v string) string {
+	return 'm_trim_left ${v}'
+}
+
+pub fn trim_right(v string) string {
+	return 'm_trim_right ${v}'
+}
+
+pub fn count(v string) string {
+	return 'm_count ${v}'
+}
+
+pub fn find_between(v string) string {
+	return 'm_find_between ${v}'
+}
+
+pub fn plus_two(v string) string {
+	return 'm_plus_two ${v}'
+}
+
+pub fn trim_string_left(v string) string {
+	return 'm_trim_string_left ${v}'
+}
+
+pub fn split_any(v string) string {
+	return 'm_split_any ${v}'
+}
+
+pub fn compare(v string) string {
+	return 'm_compare ${v}'
+}
+
+pub fn substr(v string) string {
+	return 'm_substr ${v}'
+}
+
+@@@ clash/a/sites/sites.v
+module sites
+
+import a.shape
+
+fn gen[T](v T) {
+	println(v)
+	println(shape.contains('w'))
+	println(shape.starts_with('w'))
+	println(shape.ends_with('w'))
+	println(shape.all_before('w'))
+	println(shape.all_after('w'))
+	println(shape.all_before_last('w'))
+	println(shape.all_after_last('w'))
+	println(shape.split('w'))
+	println(shape.index('w'))
+	println(shape.trim('w'))
+	println(shape.trim_left('w'))
+	println(shape.trim_right('w'))
+	println(shape.count('w'))
+	println(shape.find_between('w'))
+	println(shape.plus_two('w'))
+	println(shape.trim_string_left('w'))
+	println(shape.split_any('w'))
+	println(shape.compare('w'))
+	println(shape.substr('w'))
+	println(shape.contains('w') + '!')
+	println(shape.starts_with('w') + '!')
+	println(shape.ends_with('w') + '!')
+	println(shape.all_before('w') + '!')
+	println(shape.all_after('w') + '!')
+	println(shape.all_before_last('w') + '!')
+	println(shape.all_after_last('w') + '!')
+	println(shape.split('w') + '!')
+	println(shape.index('w') + '!')
+	println(shape.trim('w') + '!')
+	println(shape.trim_left('w') + '!')
+	println(shape.trim_right('w') + '!')
+	println(shape.count('w') + '!')
+	println(shape.find_between('w') + '!')
+	println(shape.plus_two('w') + '!')
+	println(shape.trim_string_left('w') + '!')
+	println(shape.split_any('w') + '!')
+	println(shape.compare('w') + '!')
+	println(shape.substr('w') + '!')
+}
+
+pub fn run() {
+	x := shape.contains('w')
+	println(x.len)
+	println(shape.contains('w'))
+	println(shape.starts_with('w'))
+	println(shape.ends_with('w'))
+	println(shape.all_before('w'))
+	println(shape.all_after('w'))
+	println(shape.all_before_last('w'))
+	println(shape.all_after_last('w'))
+	println(shape.split('w'))
+	println(shape.index('w'))
+	println(shape.trim('w'))
+	println(shape.trim_left('w'))
+	println(shape.trim_right('w'))
+	println(shape.count('w'))
+	println(shape.find_between('w'))
+	println(shape.plus_two('w'))
+	println(shape.trim_string_left('w'))
+	println(shape.split_any('w'))
+	println(shape.compare('w'))
+	println(shape.substr('w'))
+	println(shape.contains('w') + '!')
+	println(shape.starts_with('w') + '!')
+	println(shape.ends_with('w') + '!')
+	println(shape.all_before('w') + '!')
+	println(shape.all_after('w') + '!')
+	println(shape.all_before_last('w') + '!')
+	println(shape.all_after_last('w') + '!')
+	println(shape.split('w') + '!')
+	println(shape.index('w') + '!')
+	println(shape.trim('w') + '!')
+	println(shape.trim_left('w') + '!')
+	println(shape.trim_right('w') + '!')
+	println(shape.count('w') + '!')
+	println(shape.find_between('w') + '!')
+	println(shape.plus_two('w') + '!')
+	println(shape.trim_string_left('w') + '!')
+	println(shape.split_any('w') + '!')
+	println(shape.compare('w') + '!')
+	println(shape.substr('w') + '!')
+	gen(1)
+	gen('s')
+}
+@@@ clash/a/owner/owner.v
+module owner
+
+const shape = [[1, 2], [3]]
+
+pub fn n() int {
+	return 1
+}
+@@@ clash/main.v
+module main
+
+import a.owner
+import a.sites
+
+fn main() {
+	println(owner.n())
+	sites.run()
+}
