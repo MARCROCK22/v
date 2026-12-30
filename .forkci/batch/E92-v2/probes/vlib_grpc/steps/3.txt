@@ -1,0 +1,7 @@
+import net.grpc
+
+fn main() {
+	f := grpc.encode_frame([u8(1), 2], false)
+	println(f)
+	println(grpc.decode_frames(f)!.len)
+}

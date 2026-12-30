@@ -1,0 +1,8 @@
+import answers
+import lib
+
+fn main() {
+	t, b := lib.unused()
+	a := if t is lib.Node[int] { t.value } else { 0 }
+	println(a + b + lib.used() + answers.answer())
+}

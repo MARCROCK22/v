@@ -1,0 +1,8 @@
+import answers
+import lib
+
+fn main() {
+	mut x := lib.Box[int]{2}
+	a := lib.unused(mut x)
+	println(a + lib.used() + answers.answer())
+}

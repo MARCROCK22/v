@@ -1,0 +1,9 @@
+import answers
+import lib
+
+fn main() {
+	a := lib.unused(fn (b lib.Box[int]) int {
+		return b.value
+	})
+	println(a + lib.used() + answers.answer())
+}

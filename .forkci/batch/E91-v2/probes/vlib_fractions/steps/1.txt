@@ -1,0 +1,6 @@
+import math.fractions
+
+fn main() {
+	x := fractions.Fraction{}
+	println(x.n + 1)
+}

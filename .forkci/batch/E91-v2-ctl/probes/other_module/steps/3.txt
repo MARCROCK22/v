@@ -1,0 +1,8 @@
+import answers
+import lib
+
+fn main() {
+	s := lib.unused()
+	a := s.peek() or { 0 }
+	println(a + lib.used() + answers.answer())
+}

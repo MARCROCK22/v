@@ -1,0 +1,13 @@
+import answers
+import lib
+
+struct M {}
+
+fn (m M) get() lib.Box[int] {
+	return lib.Box[int]{3}
+}
+
+fn main() {
+	a := lib.unused(M{})
+	println(a + lib.used() + answers.answer())
+}

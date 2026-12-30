@@ -1,0 +1,5 @@
+import mcp
+
+fn main() {
+	println(mcp.new_request(1, 'ping', mcp.EmptyObject{}).encode())
+}

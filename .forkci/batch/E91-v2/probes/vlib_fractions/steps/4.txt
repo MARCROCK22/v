@@ -1,0 +1,7 @@
+import answers
+import math.fractions
+
+fn main() {
+	x := fractions.Fraction{}
+	println(x.n + 3 + answers.answer())
+}

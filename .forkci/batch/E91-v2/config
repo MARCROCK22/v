@@ -1,0 +1,7 @@
+BASE_SHA=778faceebf05b385216520f203c7c481586ed121
+OSES='ubuntu-24.04'
+FLAGS='default|-cc gcc'
+NEW_PROD=0
+PROBE_JOBS=4
+NEAR='vlib/v/transform vlib/v/markused vlib/v/tests/skip_unused vlib/v/tests/cached_declarations_test.v vlib/v/tests/module_cache_reuse_test.v vlib/v/tests/program_executable_cache_test.v vlib/v/tests/usecache_interface_index_symbol_test.v vlib/v/compiler_tests/module_cache_incremental_test.v vlib/v/compiler_tests/module_cache_units_test.v vlib/v/compiler_tests/native_and_builtin_module_cache_reuse_test.v vlib/v/compiler_tests/cached_module_preinclude_and_result_errors_test.v vlib/math/fractions vlib/datatypes'
+
