@@ -1,0 +1,2 @@
+vlib/v/compiler_tests/autofree_json2_hook_call_test.v
+vlib/v/gen/c/fn.v

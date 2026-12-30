@@ -1,0 +1,1813 @@
+diff --git a/vlib/v/tests/alias_named_like_alias_of_module/alias_named_like_alias_of_module_test.v b/vlib/v/tests/alias_named_like_alias_of_module/alias_named_like_alias_of_module_test.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..b50191512b095e09329748c360460203fe852167
+--- /dev/null
++++ b/vlib/v/tests/alias_named_like_alias_of_module/alias_named_like_alias_of_module_test.v
+@@ -0,0 +1,118 @@
++import idlist
++
++// `main` and `idlist` both declare an alias `Id` with a `str` method, of different types.
++// The text of a container must use the method of the alias that its elements have.
++type Id = string
++
++fn (i Id) str() string {
++	return 'main(${string(i)})'
++}
++
++struct Item {
++	n int
++}
++
++fn (i Item) str() string {
++	return 'main item ${i.n}'
++}
++
++struct Plain {
++	s string
++}
++
++fn (p Plain) str() string {
++	return 'main plain ${p.s}'
++}
++
++type Count = int
++
++fn (c Count) str() string {
++	return 'main count ${int(c)}'
++}
++
++struct Embedding {
++	s string
++}
++
++fn (e Embedding) str() string {
++	return 'main embedding ${e.s}'
++}
++
++type Any = bool | f64
++
++fn (a Any) str() string {
++	return 'main any'
++}
++
++fn list() []Id {
++	return [Id('a')]
++}
++
++fn test_text_made_inside_the_module() {
++	expected := ['[idlist(1)]', '[idlist(1)]', "{'k': idlist(2)}", "{'k': idlist(2)}"]
++	assert idlist.texts_of_calls() == expected
++	assert idlist.texts_of_variables() == expected
++}
++
++fn test_printed_call_of_main() {
++	assert '${idlist.public_list()}' == '[idlist(1)]'
++	assert '${list()}' == "['main(a)']"
++	assert list().str() == "['main(a)']"
++}
++
++fn test_printed_field_of_a_struct_of_the_module() {
++	box := idlist.box()
++	assert '${box.list}' == '[idlist(1)]'
++	assert '${box.by_name}' == "{'k': idlist(2)}"
++	assert box.by_name.str() == "{'k': idlist(2)}"
++	assert '${box.pair}' == '[idlist(3), idlist(4)]'
++	assert box.pair.str() == '[idlist(3), idlist(4)]'
++}
++
++fn test_printed_map_of_structs_of_the_module() {
++	items := idlist.items()
++	assert '${items}' == "{'k': idlist item 5}"
++	assert items.str() == "{'k': idlist item 5}"
++	assert '${Item{6}}' == 'main item 6'
++}
++
++fn test_printed_struct_without_str_method() {
++	expected := 'idlist.Plain{\n    n: 6\n}'
++	plain := idlist.plain()
++	assert '${plain}' == expected
++	assert '${[plain]}' == '[${expected}]'
++	items := idlist.plain_items()
++	assert '${items}' == "{'k': ${expected}}"
++	assert items.str() == "{'k': ${expected}}"
++	assert '${Plain{'x'}}' == 'main plain x'
++}
++
++fn without_twin(text string) string {
++	return text.replace('Twin', '')
++}
++
++fn test_printed_struct_with_the_name_of_an_alias_of_main() {
++	expected := without_twin('${idlist.twin_count()}')
++	count := idlist.count()
++	assert '${count}' == expected
++	assert count.str() == expected
++	assert idlist.count().str() == expected
++	assert '${[count]}' == '[${expected}]'
++	assert '${Count(4)}' == 'main count 4'
++}
++
++fn test_printed_struct_with_an_embedded_struct() {
++	expected := without_twin('${idlist.twin_embedding()}')
++	embedding := idlist.embedding()
++	assert '${embedding}' == expected
++	assert embedding.str() == expected
++	assert '${[embedding]}' == '[${expected}]'
++	assert '${Embedding{'x'}}' == 'main embedding x'
++}
++
++fn test_printed_fields_with_the_names_of_types_of_main() {
++	expected := without_twin('${idlist.twin_holder()}')
++	assert expected.contains('\n        n: 7\n    }')
++	assert '${idlist.holder()}' == expected
++	assert '${Any(true)}' == 'main any'
++}
+diff --git a/vlib/v/tests/alias_named_like_alias_of_module/idlist/idlist.v b/vlib/v/tests/alias_named_like_alias_of_module/idlist/idlist.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..9653c21aa22f12bed563d8b73c5d61fb5f83f93d
+--- /dev/null
++++ b/vlib/v/tests/alias_named_like_alias_of_module/idlist/idlist.v
+@@ -0,0 +1,155 @@
++module idlist
++
++pub type Id = int
++
++pub fn (i Id) str() string {
++	return 'idlist(${int(i)})'
++}
++
++pub struct Item {
++	n int
++}
++
++pub fn (i Item) str() string {
++	return 'idlist item ${i.n}'
++}
++
++// Plain has no `str` method, but `main` has a struct of this name with one.
++pub struct Plain {
++	n int
++}
++
++pub struct Box {
++pub:
++	list    []Id
++	by_name map[string]Id
++	pair    [2]Id
++}
++
++pub fn box() Box {
++	return Box{
++		list:    list()
++		by_name: by_name()
++		pair:    [Id(3), Id(4)]!
++	}
++}
++
++fn list() []Id {
++	return [Id(1)]
++}
++
++fn by_name() map[string]Id {
++	return {
++		'k': Id(2)
++	}
++}
++
++pub fn items() map[string]Item {
++	return {
++		'k': Item{5}
++	}
++}
++
++pub fn plain() Plain {
++	return Plain{6}
++}
++
++pub fn plain_items() map[string]Plain {
++	return {
++		'k': plain()
++	}
++}
++
++pub fn texts_of_calls() []string {
++	return ['${list()}', list().str(), '${by_name()}', by_name().str()]
++}
++
++pub fn texts_of_variables() []string {
++	ids := list()
++	named := by_name()
++	return ['${ids}', ids.str(), '${named}', named.str()]
++}
++
++pub fn public_list() []Id {
++	return list()
++}
++
++// `main` has an alias `Count` with a `str` method.
++pub struct Count {
++	n int
++}
++
++pub struct Base {
++	n int
++}
++
++// `main` has a struct `Embedding` with a `str` method.
++pub struct Embedding {
++	Base
++}
++
++// `main` has a sum type `Any` with a `str` method.
++pub type Any = Plain | int
++
++pub struct Holder {
++	count Count
++	plain Plain
++	any   Any
++	more  Any
++}
++
++// The types with the prefix `Twin` are the same, but no type of `main` has their names.
++pub struct TwinCount {
++	n int
++}
++
++pub struct TwinPlain {
++	n int
++}
++
++pub struct TwinEmbedding {
++	Base
++}
++
++pub type TwinAny = TwinPlain | int
++
++pub struct TwinHolder {
++	count TwinCount
++	plain TwinPlain
++	any   TwinAny
++	more  TwinAny
++}
++
++pub fn count() Count {
++	return Count{7}
++}
++
++pub fn twin_count() TwinCount {
++	return TwinCount{7}
++}
++
++pub fn embedding() Embedding {
++	return Embedding{Base{8}}
++}
++
++pub fn twin_embedding() TwinEmbedding {
++	return TwinEmbedding{Base{8}}
++}
++
++pub fn holder() Holder {
++	return Holder{
++		count: count()
++		plain: plain()
++		any:   plain()
++		more:  1
++	}
++}
++
++pub fn twin_holder() TwinHolder {
++	return TwinHolder{
++		count: twin_count()
++		plain: TwinPlain{6}
++		any:   TwinPlain{6}
++		more:  1
++	}
++}
+diff --git a/vlib/v/tests/aliases/alias_elements_of_printed_call_result_test.v b/vlib/v/tests/aliases/alias_elements_of_printed_call_result_test.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..1023dc00e2b464913d855826f33f55603df359ec
+--- /dev/null
++++ b/vlib/v/tests/aliases/alias_elements_of_printed_call_result_test.v
+@@ -0,0 +1,355 @@
++// The text of a container uses the `str` method of the alias of its elements, also when the
++// container is the result of a call and no variable holds it.
++import os
++import time
++
++type Id = int
++
++fn (i Id) str() string {
++	return 'Id(${int(i)})'
++}
++
++type Tag = string
++
++fn (t Tag) str() string {
++	return '#' + string(t)
++}
++
++type Key = Id
++
++type Ids = []Id
++
++type Plain = int
++
++type Value = string | []Id
++
++struct Holder[T] {
++	value T
++}
++
++fn (h Holder[T]) all() []T {
++	return [h.value]
++}
++
++struct Box {
++	ids  []Id
++	by   map[string]Id
++	pair [2]Id
++}
++
++struct Maker {
++	make fn () []Id = ids
++}
++
++fn (b Box) items() []Id {
++	return b.ids
++}
++
++fn ids() []Id {
++	return [Id(1), Id(2)]
++}
++
++fn rows() [][]Id {
++	return [[Id(1)], [Id(2)]]
++}
++
++fn pair() [2]Id {
++	return [Id(1), Id(2)]!
++}
++
++fn aliased_rows() []Ids {
++	return [Ids([Id(1)]), Ids([Id(2)])]
++}
++
++fn keys() []Key {
++	return [Key(Id(1))]
++}
++
++fn plain_list() []Plain {
++	return [Plain(1)]
++}
++
++fn plain_by_name() map[string]Plain {
++	return {
++		'k': Plain(1)
++	}
++}
++
++fn tag_list() []Tag {
++	return [Tag('t')]
++}
++
++fn waits() []time.Duration {
++	return [time.second, 2 * time.millisecond]
++}
++
++fn by_name() map[string]Id {
++	return {
++		'k': Id(3)
++	}
++}
++
++fn lists_by_name() map[string][]Id {
++	return {
++		'k': [Id(3)]
++	}
++}
++
++fn by_id() map[Id]string {
++	return {
++		Id(4): 'v'
++	}
++}
++
++fn tags() map[string]Tag {
++	return {
++		'k': Tag('t')
++	}
++}
++
++fn by_tag() map[Tag]int {
++	return {
++		Tag('t'): 1
++	}
++}
++
++fn maybe(ok bool) ?[]Id {
++	if !ok { return none }
++	return [Id(5)]
++}
++
++fn result() ![]Id {
++	return [Id(6)]
++}
++
++fn list_of[T](x T) []T {
++	return [x, x]
++}
++
++fn map_of[T](x T) map[string]T {
++	return {
++		'k': x
++	}
++}
++
++fn option_of[T](x T) ?[]T {
++	return [x]
++}
++
++fn test_interpolated_call() {
++	assert '${ids()}' == '[Id(1), Id(2)]'
++	assert '${rows()}' == '[[Id(1)], [Id(2)]]'
++	assert '${pair()}' == '[Id(1), Id(2)]'
++	assert '${maybe(true)}' == 'Option([Id(5)])'
++	assert '${maybe(false)}' == 'Option(none)'
++	assert '${maybe(true) or { [] }}' == '[Id(5)]'
++	assert '${result()!}' == '[Id(6)]'
++	assert '${Box{ ids: ids() }.items()}' == '[Id(1), Id(2)]'
++}
++
++fn test_str_method_of_call() {
++	assert ids().str() == '[Id(1), Id(2)]'
++	assert rows().str() == '[[Id(1)], [Id(2)]]'
++	assert pair().str() == '[Id(1), Id(2)]'
++	assert by_name().str() == "{'k': Id(3)}"
++	assert list_of(Id(7)).str() == '[Id(7), Id(7)]'
++	assert tag_list().str() == "['#t']"
++	assert list_of(Tag('t')).str() == "['#t', '#t']"
++	assert (if ids().len > 0 { ids() } else { []Id{} }).str() == '[Id(1), Id(2)]'
++}
++
++fn test_generic_call() {
++	assert '${list_of(Id(7))}' == '[Id(7), Id(7)]'
++	assert '${list_of[Id](7)}' == '[Id(7), Id(7)]'
++	assert '${option_of(Id(7))}' == 'Option([Id(7)])'
++	assert '${map_of(Id(7))}' == "{'k': Id(7)}"
++	assert '${Holder[Id]{7}.all()}' == '[Id(7)]'
++	assert '${list_of(7)}' == '[7, 7]'
++}
++
++fn test_variable_of_generic_call() {
++	list := list_of(Id(7))
++	assert '${list}' == '[Id(7), Id(7)]'
++	assert list.str() == '[Id(7), Id(7)]'
++	unwrapped := option_of(Id(7)) or { [] }
++	assert '${unwrapped}' == '[Id(7)]'
++}
++
++fn both_texts[T](x T) string {
++	list := list_of(x)
++	return '${list_of(x)} ${list} ${list_of(x).str()}'
++}
++
++fn derived_texts[T](x T) string {
++	mapped := map_of(x)
++	mut text := '${list_of(x).reverse()} ${mapped.values()}'
++	text += ' ${if mapped.len > 0 { list_of(x) } else { []T{} }}'
++	if found := option_of(x) {
++		text += ' ${found}'
++	}
++	return text
++}
++
++fn test_call_in_generic_function() {
++	assert both_texts(7) == '[7, 7] [7, 7] [7, 7]'
++	assert both_texts(Id(7)) == '[Id(7), Id(7)] [Id(7), Id(7)] [Id(7), Id(7)]'
++	assert both_texts(Tag('t')) == "['#t', '#t'] ['#t', '#t'] ['#t', '#t']"
++	assert derived_texts(7) == '[7, 7] [7] [7, 7] [7]'
++	assert derived_texts(Id(7)) == '[Id(7), Id(7)] [Id(7)] [Id(7), Id(7)] [Id(7)]'
++}
++
++fn test_map_with_alias() {
++	assert '${by_name()}' == "{'k': Id(3)}"
++	assert '${lists_by_name()}' == "{'k': [Id(3)]}"
++	assert '${by_id()}' == "{Id(4): 'v'}"
++	assert '${tags()}' == "{'k': '#t'}"
++	assert '${by_tag()}' == "{'#t': 1}"
++	m := by_name()
++	assert '${m}' == "{'k': Id(3)}"
++	assert m.str() == "{'k': Id(3)}"
++	assert '${m.values()}' == '[Id(3)]'
++	assert '${by_id().keys()}' == '[Id(4)]'
++}
++
++fn test_array_method_of_call() {
++	assert ids().map(it.str()) == ['Id(1)', 'Id(2)']
++	assert list_of(Id(7)).map(it.str()) == ['Id(7)', 'Id(7)']
++	assert '${ids().filter(it == 1)}' == '[Id(1)]'
++	assert '${list_of(Id(7)).filter(it == 7)}' == '[Id(7), Id(7)]'
++	assert '${ids().reverse()}' == '[Id(2), Id(1)]'
++	assert '${ids().clone()}' == '[Id(1), Id(2)]'
++	assert '${ids()[..1]}' == '[Id(1)]'
++}
++
++fn test_variable() {
++	fixed := pair()
++	assert '${fixed}' == '[Id(1), Id(2)]'
++	assert fixed.str() == '[Id(1), Id(2)]'
++	texts := tag_list()
++	assert '${texts}' == "['#t']"
++	assert texts.str() == "['#t']"
++	assert '${tag_list()}' == "['#t']"
++	for _, list in lists_by_name() {
++		assert '${list}' == '[Id(3)]'
++	}
++	for i, row in aliased_rows() {
++		assert '${row}' == 'Ids([Id(${i + 1})])'
++	}
++	captured := ids()
++	captured_map := by_name()
++	text := fn [captured, captured_map] () string {
++		return '${captured} ${captured.str()} ${captured_map} ${captured_map.str()}'
++	}
++	assert text() == "[Id(1), Id(2)] [Id(1), Id(2)] {'k': Id(3)} {'k': Id(3)}"
++}
++
++fn change(mut list []Id, mut names []Tag) string {
++	list << Id(3)
++	names << Tag('u')
++	// The text of a `mut` parameter can start with `&`.
++	return '${list} ${list.str().trim_left('&')} ${names} ${names.str().trim_left('&')}'
++}
++
++fn test_captured_mut_variable() {
++	mut list := ids()
++	add := fn [mut list] () string {
++		list << Id(3)
++		// The text of a reference starts with `&`.
++		return '${list} ${list.str().trim_left('&')}'
++	}
++	assert add() == '[Id(1), Id(2), Id(3)] [Id(1), Id(2), Id(3)]'
++}
++
++fn test_mut_parameter() {
++	mut list := ids()
++	mut names := tag_list()
++	text := change(mut list, mut names)
++	assert text == "[Id(1), Id(2), Id(3)] [Id(1), Id(2), Id(3)] ['#t', '#u'] ['#t', '#u']"
++}
++
++fn test_value_of_a_branch() {
++	assert '${if ids().len > 0 { ids() } else { []Id{} }}' == '[Id(1), Id(2)]'
++	list := if ids().len > 0 { ids() } else { []Id{} }
++	assert '${list}' == '[Id(1), Id(2)]'
++	if found := maybe(true) {
++		assert '${found}' == '[Id(5)]'
++	}
++}
++
++fn test_function_value_call() {
++	make := ids
++	assert '${make()}' == '[Id(1), Id(2)]'
++	maker := Maker{}
++	assert '${maker.make()}' == '[Id(1), Id(2)]'
++}
++
++fn test_struct_field() {
++	box := Box{
++		ids:  ids()
++		by:   by_name()
++		pair: pair()
++	}
++	assert '${box.ids}' == '[Id(1), Id(2)]'
++	assert '${box.by}' == "{'k': Id(3)}"
++	assert '${box.pair}' == '[Id(1), Id(2)]'
++	assert box.by.str() == "{'k': Id(3)}"
++	assert box.pair.str() == '[Id(1), Id(2)]'
++}
++
++fn narrowed_texts(value Value) string {
++	text := match value {
++		[]Id { '${value}' }
++		else { '' }
++	}
++	if value is []Id {
++		return '${text} ${value} ${value.str()}'
++	}
++	return text
++}
++
++fn test_sum_type_variant() {
++	value := Value(ids())
++	assert narrowed_texts(value) == '[Id(1), Id(2)] [Id(1), Id(2)] [Id(1), Id(2)]'
++	assert '${value}'.contains('[Id(1), Id(2)]')
++}
++
++fn test_alias_of_alias() {
++	assert '${keys()}' == '[Id(1)]'
++	assert '${Ids(ids())}' == 'Ids([Id(1), Id(2)])'
++	assert '${aliased_rows()}' == '[Ids([Id(1)]), Ids([Id(2)])]'
++	assert aliased_rows().str() == '[Ids([Id(1)]), Ids([Id(2)])]'
++	rows := aliased_rows()
++	assert '${rows}' == '[Ids([Id(1)]), Ids([Id(2)])]'
++}
++
++fn test_alias_of_another_module() {
++	expected := '[1.000s, 2.000ms]'
++	assert '${waits()}' == expected
++	assert waits().str() == expected
++	list := waits()
++	assert '${list}' == expected
++}
++
++fn test_alias_without_str_method() {
++	assert '${plain_list()}' == '[1]'
++	assert plain_list().str() == '[1]'
++	assert '${plain_by_name()}' == "{'k': 1}"
++	m := plain_by_name()
++	assert '${m}' == "{'k': 1}"
++}
++
++fn test_println_and_dump() {
++	mut capture := os.stdio_capture() or { panic(err) }
++	println(ids())
++	println(maybe(true) or { [] })
++	println(by_name())
++	println(if ids().len > 0 { ids() } else { []Id{} })
++	dump(ids())
++	list := ids()
++	dump(list)
++	dump(aliased_rows())
++	out, err := capture.finish()
++	assert out.join('') == "[Id(1), Id(2)]\n[Id(5)]\n{'k': Id(3)}\n[Id(1), Id(2)]\n"
++	assert err.join('').count(': [Id(1), Id(2)]') == 2
++	assert err.join('').contains('aliased_rows(): [Ids([Id(1)]), Ids([Id(2)])]')
++}
+diff --git a/vlib/v/tests/aliases/alias_str_method_of_narrowed_value_test.v b/vlib/v/tests/aliases/alias_str_method_of_narrowed_value_test.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..d6ddfe8752ae35f9e2385680c3eeb23d8cf2b809
+--- /dev/null
++++ b/vlib/v/tests/aliases/alias_str_method_of_narrowed_value_test.v
+@@ -0,0 +1,120 @@
++// A value that is an alias in a sum type or in an option is printed with the `str` method of the
++// alias, also after a check that narrows the value to it.
++import os
++
++type Id = int
++
++fn (i Id) str() string {
++	return 'number ${int(i)}'
++}
++
++fn (i Id) hex() string {
++	return 'own hex'
++}
++
++type Key = Id
++
++type Tag = string
++
++fn (t Tag) str() string {
++	return '#' + string(t)
++}
++
++type Ids = []int
++
++fn (i Ids) str() string {
++	return '${i.len} ids'
++}
++
++type Plain = i64
++
++type Val = Id | Ids | Plain | Tag | f64
++
++type KeyVal = Key | string
++
++struct Box {
++	value ?Id
++	list  ?Ids
++}
++
++fn text_of_match(v Val) string {
++	return match v {
++		Id { '${v}' }
++		Ids { '${v}' }
++		Plain { '${v}' }
++		Tag { '${v}' }
++		f64 { '${v}' }
++	}
++}
++
++fn text_of_option(o ?Id) string {
++	if o != none {
++		return '${o} ${o.str()} ${o.hex()}'
++	}
++	return 'none'
++}
++
++fn test_sum_type_value() {
++	assert '${Val(Id(1))}' == 'Val(number 1)'
++	assert Val(Id(1)).str() == 'Val(number 1)'
++	assert '${[Val(Id(1)), Val(2.5)]}' == '[Val(number 1), Val(2.5)]'
++	assert '${Val(Tag('t'))}' == "Val('#t')"
++	assert '${Val(Ids([1, 2]))}' == 'Val(2 ids)'
++	assert '${Val(Plain(3))}' == 'Val(Plain(3))'
++	assert '${KeyVal(Key(4))}' == 'KeyVal(number 4)'
++}
++
++fn test_narrowed_sum_type_value() {
++	v := Val(Id(1))
++	if v is Id {
++		assert '${v}' == 'number 1'
++		assert v.str() == 'number 1'
++	}
++	if v !is Id {
++		assert false
++	} else {
++		assert '${v}' == 'number 1'
++	}
++	assert text_of_match(Id(1)) == 'number 1'
++	assert text_of_match(Ids([1, 2])) == '2 ids'
++	assert text_of_match(Plain(3)) == '3'
++	assert text_of_match(Tag('t')) == '#t'
++	assert text_of_match(2.5) == '2.5'
++}
++
++fn test_narrowed_option() {
++	o := ?Id(Id(3))
++	if o != none {
++		assert '${o}' == 'number 3'
++		assert o.str() == 'number 3'
++		assert o.hex() == 'own hex'
++	}
++	assert text_of_option(Id(4)) == 'number 4 number 4 own hex'
++	assert text_of_option(none) == 'none'
++	box := Box{
++		value: Id(5)
++		list:  Ids([1])
++	}
++	if box.value != none {
++		assert '${box.value}' == 'number 5'
++		assert box.value.str() == 'number 5'
++	}
++	if box.list != none {
++		assert '${box.list}' == '1 ids'
++	}
++}
++
++fn test_println_of_narrowed_value() {
++	v := Val(Id(1))
++	o := ?Id(Id(2))
++	mut capture := os.stdio_capture() or { panic(err) }
++	println(v)
++	if v is Id {
++		println(v)
++	}
++	if o != none {
++		println(o)
++	}
++	out, _ := capture.finish()
++	assert out.join('') == 'Val(number 1)\nnumber 1\nnumber 2\n'
++}
+diff --git a/vlib/v/tests/options/option_sumtype_unwrap_test.v b/vlib/v/tests/options/option_sumtype_unwrap_test.v
+index 0305e17729bc79998ba449d9ad5b96c50e0a01e3..4011944d45603a7b409629c92d427e7a5e2e1176 100644
+--- a/vlib/v/tests/options/option_sumtype_unwrap_test.v
++++ b/vlib/v/tests/options/option_sumtype_unwrap_test.v
+@@ -105,3 +105,44 @@ fn test_variadic_options_to_sumtype_array() {
+ 	elems := new_elems(0, none, 2)
+ 	assert '${elems}' == '[Elem(0), Elem(Empty{}), Elem(2)]'
+ }
++
++fn matched_id_text(id ?Id) string {
++	if id != none {
++		match id {
++			int { return 'int ${id}' }
++			string { return 'string ${id}' }
++			Null { return 'null ${id}' }
++		}
++	}
++	return 'none'
++}
++
++fn test_interpolation_of_a_matched_option_payload() {
++	assert matched_id_text(Id(7)) == 'int 7'
++	assert matched_id_text(Id('a')) == 'string a'
++	assert matched_id_text(Id(Null{})) == 'null Null{}'
++	assert matched_id_text(none) == 'none'
++}
++
++struct IdHolder {
++	id ?Id
++}
++
++fn (h IdHolder) text() string {
++	if h.id != none {
++		if h.id is int {
++			return 'int ${h.id:03}'
++		}
++	}
++	return 'other'
++}
++
++fn test_interpolation_of_a_narrowed_option_field() {
++	assert IdHolder{
++		id: Id(7)
++	}.text() == 'int 007'
++	assert IdHolder{
++		id: Id('a')
++	}.text() == 'other'
++	assert IdHolder{}.text() == 'other'
++}
+diff --git a/vlib/v/transform/array.v b/vlib/v/transform/array.v
+index 09fb0c49b5794e9bcf5113d14a4508130a3b5ad1..1182478d295c2ab8c383a2d3b24429949c52609f 100644
+--- a/vlib/v/transform/array.v
++++ b/vlib/v/transform/array.v
+@@ -2469,7 +2469,8 @@ fn (t &Transformer) normalize_type_alias_chain(typ_id u32) u32 {
+ 	if current == typ_id { return typ_id }
+ 	mut seen := map[u32]bool{}
+ 	seen[typ_id] = true
+-	for {
++	// Two aliases that name each other in containers give a new type in each step.
++	for _ in 0 .. 64 {
+ 		if current in seen { break }
+ 		seen[current] = true
+ 		next := t.normalize_type_alias(current)
+@@ -3323,8 +3324,9 @@ fn (mut t Transformer) materialize_array_callback(id NodeId, prefix string) (Nod
+ // array_receiver_raw_elem_type is the element type of the receiver of the array method
+ // `fn_node` as the source names it, when that is an alias of `elem_type`: `UUID` for a
+ // `[]UUID`, whose elements are lowered as `[16]u8`. An element bound with the alias keeps
+-// the methods of the alias, like its own `str`. Otherwise it is `elem_type`.
+-fn (t &Transformer) array_receiver_raw_elem_type(fn_node Node, elem_type_id u32) u32 {
++// the methods of the alias, like its own `str`. It is also a container whose text uses the
++// `str` method of an alias, like `[]UUID` for a `[][]UUID`. Otherwise it is `elem_type`.
++fn (mut t Transformer) array_receiver_raw_elem_type(fn_node Node, elem_type_id u32) u32 {
+ 	if fn_node.children_count == 0 { return elem_type_id }
+ 	receiver := t.first_child(fn_node)
+ 	mut raw := t.raw_var_type_for_expr(receiver) or { u32(0) }
+@@ -3341,6 +3343,10 @@ fn (t &Transformer) array_receiver_raw_elem_type(fn_node Node, elem_type_id u32)
+ 		raw = t.raw_checker_node_type(receiver)
+ 	}
+ 	raw = t.trim_pointer_type(raw)
++	// The type of a call can lack the alias, or still name a type parameter.
++	lowered := if t.is_fixed_array_type(raw) { raw } else { array_of(elem_type_id) }
++	named := t.type_with_element_aliases(receiver, lowered, raw)
++	if named != lowered { raw = named }
+ 	raw_elem := if is_array_type(raw) {
+ 		t.array_elem_type(raw)
+ 	} else if has_shape(raw, .leading_bracket) {
+@@ -3348,7 +3354,12 @@ fn (t &Transformer) array_receiver_raw_elem_type(fn_node Node, elem_type_id u32)
+ 	} else {
+ 		u32(0)
+ 	}
+-	if raw_elem == 0 || raw_elem == elem_type_id || !t.is_type_alias_name(raw_elem)
++	if raw_elem == 0 || raw_elem == elem_type_id { return elem_type_id }
++	if t.type_uses_alias_str_method(raw_elem)
++		&& t.normalize_type_alias_chain(raw_elem) == t.normalize_type_alias_chain(elem_type_id) {
++		return raw_elem
++	}
++	if !t.is_type_alias_name(raw_elem)
+ 		|| t.normalize_type_alias(raw_elem) != t.normalize_type_alias(elem_type_id) {
+ 		return elem_type_id
+ 	}
+diff --git a/vlib/v/transform/expr.v b/vlib/v/transform/expr.v
+index b9f412a8457b4dca912e5fd3793c5d3eac4fb07b..beee041e21fff44c9e955fc6a4f4c681d90cabd1 100644
+--- a/vlib/v/transform/expr.v
++++ b/vlib/v/transform/expr.v
+@@ -1414,6 +1414,221 @@ fn (t &Transformer) raw_alias_type_for_expr(id NodeId) u32 {
+ 	return 0
+ }
+ 
++// source_container_type returns the checker's type of a container value that is about to be
++// lowered: `[]Id`, of which the lowered node only keeps `[]int`.
++fn (t &Transformer) source_container_type(id NodeId) u32 {
++	if isnil(t.tc) { return 0 }
++	node := t.checked_node(id) or { return 0 }
++	typ := if node.kind == .ident && t.raw_var_type(node.value) != 0 {
++		// Without a record, as in a generic instance, the checker looks the name up in a scope
++		// that is not the one of this variable.
++		t.tc.type_name(t.tc.expr_type_reference(id) or { return 0 })
++	} else {
++		t.raw_checker_node_type(id)
++	}
++	return if type_has_elements(typ) { typ } else { u32(0) }
++}
++
++fn type_has_elements(typ u32) bool {
++	shape := source_type_shape(if is_pointer_type(typ) { raw_base(typ) } else { typ })
++	return shape.has(.leading_bracket) || shape.has(.map_type) || shape.has(.optional)
++}
++
++// type_with_element_aliases returns the container type `typ` of the value of `id` as the source
++// names it, when an alias in it has its own `str` method: `[]Id` for a value that is lowered as
++// `[]int`. `source_type` is the source_container_type of `id` from before it was lowered.
++fn (mut t Transformer) type_with_element_aliases(id NodeId, typ u32, source_type u32) u32 {
++	if isnil(t.tc) { return typ }
++	if !type_has_elements(typ) { return t.narrowed_type_with_str_alias(id, typ) }
++	mut value_id := id
++	mut node := t.checked_node(id) or { return typ }
++	for node.kind in [.paren, .or_expr] && node.children_count > 0 {
++		value_id = t.first_child(node)
++		node = t.checked_node(value_id) or { return typ }
++	}
++	mut named := u32(0)
++	if node.kind == .call {
++		// In a generic function the checker's type can belong to another instance.
++		named = t.raw_generic_call_return_type(value_id, node)
++	} else if sc := t.find_smartcast_for_expr(value_id) {
++		named = t.smartcast_target_type(sc)
++	}
++	return t.type_naming_str_aliases(named, typ) or {
++		t.type_naming_str_aliases(source_type, typ) or {
++			t.type_naming_str_aliases(t.operand_container_type(value_id), typ) or { typ }
++		}
++	}
++}
++
++// narrowed_type_with_str_alias returns the alias of a value that a check like `v is Id` or
++// `o != none` narrows, when the alias has its own `str` method. `typ` is the type that it names.
++fn (mut t Transformer) narrowed_type_with_str_alias(id NodeId, typ u32) u32 {
++	if t.smartcast_stack.len == 0 { return typ }
++	sc := t.find_smartcast_for_expr(id) or { return typ }
++	named := if sc.sum_type_name == option_unwrap_marker_id {
++		t.operand_container_type(id)
++	} else {
++		t.smartcast_target_type(sc)
++	}
++	return t.type_naming_str_aliases(named, typ) or { typ }
++}
++
++// operand_container_type returns the type of a container value from what it is made of: the
++// variable, the function that is called, the last value of a branch or the receiver of a builtin
++// method. The checker has no type for these nodes in a generic instance.
++fn (mut t Transformer) operand_container_type(id NodeId) u32 {
++	node := t.checked_node(id) or { return 0 }
++	if node.kind in [.ident, .selector] { return t.declared_place_type(id) }
++	if node.children_count == 0 { return 0 }
++	match node.kind {
++		.cast_expr {
++			return t.decl_param_type_in_module(node.source_value_id(), t.cur_module)
++		}
++		.prefix {
++			// A captured `mut n` is read as `*n`.
++			if node.op != .mul { return 0 }
++			return t.operand_container_type(t.first_child(node))
++		}
++		.paren, .or_expr, .expr_stmt {
++			return t.operand_container_type(t.first_child(node))
++		}
++		.block {
++			return t.operand_container_type(t.last_child(node))
++		}
++		.if_expr {
++			return if node.children_count > 1 {
++				t.operand_container_type(t.child(node, 1))
++			} else {
++				u32(0)
++			}
++		}
++		.call {
++			generic := t.raw_generic_call_return_type(id, node)
++			if generic != 0 { return generic }
++			if declared := t.raw_call_decl_return_type(id, node) {
++				return t.decl_param_type_in_module(declared, t.cur_module)
++			}
++			return t.builtin_method_container_type(node)
++		}
++		else {
++			return 0
++		}
++	}
++}
++
++// declared_place_type returns the type of a variable or a field as its declaration names it. A
++// bare `Id` in a declaration of an imported module is not the `Id` of main.
++fn (t &Transformer) declared_place_type(id NodeId) u32 {
++	node := t.checked_node(id) or { return 0 }
++	if node.kind == .ident {
++		return t.decl_param_type_in_module(t.raw_var_type(node.value), t.cur_module)
++	}
++	if node.kind != .selector { return 0 }
++	raw := t.raw_selector_field_type(id) or { return 0 }
++	owner := t.trim_pointer_type(t.original_expr_type(t.first_child(node)))
++	if !is_dotted_type(owner) { return raw }
++	return t.decl_param_type_in_module(raw, t.cur_module)
++}
++
++// builtin_method_container_type returns the type of `a.reverse()` or `m.values()` as the type of
++// the receiver names it.
++fn (mut t Transformer) builtin_method_container_type(call Node) u32 {
++	callee := t.first_child_node(call)
++	if callee.kind != .selector || callee.children_count == 0
++		|| callee.value !in ['clone', 'filter', 'keys', 'repeat', 'reverse', 'sorted', 'values'] {
++		return 0
++	}
++	receiver := t.trim_pointer_type(t.operand_container_type(t.first_child(callee)))
++	if receiver == 0 { return 0 }
++	if method := t.resolve_receiver_method_for_type(receiver, callee.value) {
++		if !is_builtin_collection_resolved_call(method) { return 0 }
++	}
++	if is_map_type(receiver) {
++		return match callee.value {
++			'keys' { array_of(t.map_key_type(receiver)) }
++			'values' { array_of(t.map_value_type(receiver)) }
++			'clone' { receiver }
++			else { u32(0) }
++		}
++	}
++	return if is_array_type(receiver) { receiver } else { u32(0) }
++}
++
++// type_naming_str_aliases returns the part of `candidate` that is `typ` written with an alias
++// that has its own `str` method. `candidate` can still have the option or reference around it.
++fn (mut t Transformer) type_naming_str_aliases(candidate u32, typ u32) ?u32 {
++	if candidate == 0 { return none }
++	mut named := t.trimmed_type_id(candidate)
++	for has_shape(named, .shared_type) && !has_shape(typ, .shared_type) {
++		named = t.trimmed_type_id(raw_base(named))
++	}
++	if is_pointer_type(named) && !is_pointer_type(typ) {
++		named = raw_base(named)
++	}
++	if has_shape(named, .optional) && !has_shape(typ, .optional) {
++		named = t.optional_base_type(named)
++	}
++	if is_pointer_type(typ) && !is_pointer_type(named) {
++		named = pointer_to(named)
++	}
++	if !t.type_uses_alias_str_method(named)
++		|| t.normalize_type_alias_chain(named) != t.normalize_type_alias_chain(typ) {
++		return none
++	}
++	return named
++}
++
++// name_container_variable keeps the type `named` of the source for the variable `name`, which is
++// declared with the lowered type of the container or with a pointer to it.
++fn (mut t Transformer) name_container_variable(name string, named u32) {
++	i := t.var_type_index(name)
++	if i < 0 { return }
++	binding := t.var_types[i]
++	is_ref := is_pointer_type(binding.typ)
++	raw_typ := if is_ref && !is_pointer_type(named) { pointer_to(named) } else { named }
++	if is_ref != is_pointer_type(raw_typ) { return }
++	t.clear_node_type_memo()
++	if t.var_type_undo_active {
++		t.var_type_undo_log << VarTypeUndo{
++			index:   i
++			binding: binding
++		}
++	}
++	t.var_types[i] = VarTypeBinding{
++		...binding
++		raw_typ: raw_typ
++	}
++}
++
++// type_uses_alias_str_method reports whether the text of a value of `typ` uses the `str` method
++// of an alias.
++fn (mut t Transformer) type_uses_alias_str_method(typ u32) bool {
++	mut seen := []u32{}
++	return t.type_uses_alias_str_method_inner(typ, mut seen)
++}
++
++fn (mut t Transformer) type_uses_alias_str_method_inner(typ u32, mut seen []u32) bool {
++	clean := t.trimmed_type_id(typ)
++	if clean == 0 { return false }
++	shape := source_type_shape(clean)
++	if shape.has(.map_type) {
++		return t.type_uses_alias_str_method_inner(t.map_key_type(clean), mut seen)
++			|| t.type_uses_alias_str_method_inner(t.map_value_type(clean), mut seen)
++	}
++	if shape.has(.array_type) || shape.has(.optional) || shape.has(.pointer) {
++		return t.type_uses_alias_str_method_inner(raw_base(clean), mut seen)
++	}
++	if shape.has(.leading_bracket) {
++		return t.type_uses_alias_str_method_inner(fixed_array_elem_type(clean), mut seen)
++	}
++	// Two aliases can name each other: `type Rows = []Cells` and `type Cells = []Rows`.
++	if clean in seen || !t.is_type_alias_name(clean) { return false }
++	if _, _, _ := t.find_alias_custom_str_method(clean) { return true }
++	_, target := t.lookup_str_alias(clean) or { return false }
++	seen << clean
++	return t.type_uses_alias_str_method_inner(target, mut seen)
++}
++
+ fn (t &Transformer) is_type_alias_name(type_id u32) bool {
+ 	if isnil(t.tc) || type_id == 0 { return false }
+ 	if !isnil(t.type_alias_name_cache) {
+diff --git a/vlib/v/transform/fn.v b/vlib/v/transform/fn.v
+index 7c728e6cccb5b4268a9e8d88ec749cfc7de8adde..40a64fc67aefe9ae1fe82f5ad51c5c7d6ca07ad1 100644
+--- a/vlib/v/transform/fn.v
++++ b/vlib/v/transform/fn.v
+@@ -9,6 +9,7 @@ const transform_identity_generic_t = source_type_id('T')
+ const transform_identity_void_ref = source_type_id('&void')
+ const transform_identity_voidptr_array = source_type_id('[]voidptr')
+ const transform_identity_rune_array = source_type_id('[]rune')
++const transform_identity_string_array = source_type_id('[]string')
+ const transform_identity_u8_array = source_type_id('[]u8')
+ const transform_identity_int_array = source_type_id('[]int')
+ const transform_identity_f32_array = source_type_id('[]f32')
+@@ -626,10 +627,16 @@ fn (t &Transformer) resolve_receiver_method_for_type_uncached(receiver_type_id u
+ 			current_module_array := '${t.cur_module}.[]${short_elem}.${method}'
+ 			if t.is_known_fn_name(current_module_array) { return current_module_array }
+ 		}
+-	} else if clean_shape.has(.dotted) {
++	} else if clean_shape.has(.dotted) && !clean_shape.has(.map_type)
++		&& !clean_shape.has(.leading_bracket) {
++		// The last part of `map[string]ids.Id` or `[2]ids.Id` is the type of the elements.
+ 		short_type := source_type_name(clean_syntax.unqualified())
+ 		short_method := '${short_type}.${method}'
+-		if t.is_known_fn_name(short_method) { return short_method }
++		if t.is_known_fn_name(short_method) && (clean_syntax.generic_app_valid()
++			|| name_has_generic_marker(short_type)
++			|| t.receiver_owns_method(clean_type_id, short_method)) {
++			return short_method
++		}
+ 		qualified_short_method := '${flat.source_type_name(clean_syntax.qualifier())}.${short_type}.${method}'
+ 		if t.is_known_fn_name(qualified_short_method) { return qualified_short_method }
+ 	}
+@@ -682,6 +689,15 @@ fn (t &Transformer) local_receiver_type_name(clean_type_id u32) u32 {
+ fn (t &Transformer) receiver_owns_method(clean_type_id u32, method_name string) bool {
+ 	if isnil(t.tc) { return true }
+ 	receiver := t.tc.parse_type(t.local_receiver_type_name(clean_type_id))
++	type_id := receiver.source_type_id()
++	if is_dotted_type(type_id) && t.type_authority_has(type_id) {
++		short_id := unqualified_type(type_id)
++		if source_type_id(method_name.all_before_last('.')) == short_id {
++			// `Item.str` is a method of a type `Item` of main. It is one of `other.Item` only for
++			// an alias of it, `type Item = other.Item`.
++			return type_id in t.alias_chain_target_names(short_id)
++		}
++	}
+ 	return t.tc.suffix_indexed_method_fits_receiver(receiver, method_name)
+ }
+ 
+@@ -5613,6 +5629,7 @@ fn (mut t Transformer) stringify_expr(expr_id NodeId, for_print bool) NodeId {
+ 	// the checker's source-level alias here so auto-str can still add `Alias(...)` while
+ 	// reading the pointee through the base representation.
+ 	raw_alias_type := t.raw_alias_type_for_expr(expr_id)
++	source_type := t.source_container_type(expr_id)
+ 	// An array of compile-time-known scalars renders as the same text either way,
+ 	// so fold it here rather than lowering it into the auto-str runtime.
+ 	if array_str := t.try_fold_comptime_array_str(expr_id) { return array_str }
+@@ -5682,6 +5699,7 @@ fn (mut t Transformer) stringify_expr(expr_id NodeId, for_print bool) NodeId {
+ 			typ = raw_alias_type
+ 		}
+ 	}
++	typ = t.type_with_element_aliases(expr_id, typ, source_type)
+ 	// `transform_expr` above already auto-dereferenced a `pointer_value_rvalues`
+ 	// ident (mutable for-in bindings, `@[heap]`-promoted locals, ...) to its value,
+ 	// but `typ` was resolved independently and still carries the storage `&T`.
+@@ -7417,7 +7435,7 @@ fn (mut t Transformer) alias_str_wrap(expr NodeId, alias_name_id u32, base_type_
+ 		}
+ 	}
+ 	resolved_base_id := t.alias_str_option_base_type(base_type_id) or {
+-		t.alias_str_resolved_base_type(base_type_id)
++		t.container_with_str_aliases(base_type_id, t.alias_str_resolved_base_type(base_type_id))
+ 	}
+ 	if is_ref && !t.is_optional_type_name(resolved_base_id)
+ 		&& t.alias_str_needs_name_wrapper(base_type_id) {
+@@ -7501,6 +7519,21 @@ fn (mut t Transformer) make_generic_str_method_call(method_name string, decl_key
+ }
+ 
+ fn (mut t Transformer) alias_custom_str_method_name(alias_name_id u32) ?string {
++	alias_name, method_name, generic_args := t.find_alias_custom_str_method(alias_name_id) or {
++		return none
++	}
++	if generic_args.len > 0 {
++		t.mark_generic_str_method_specialization(method_name, generic_args)
++	} else {
++		t.mark_fn_used_name('${alias_name}.str')
++		t.mark_fn_used_name('${c_name(alias_name)}__str')
++	}
++	return method_name
++}
++
++// find_alias_custom_str_method returns the name of the alias as it is declared, that of its own
++// `str` method and the generic arguments of the method, without marking the method as used.
++fn (mut t Transformer) find_alias_custom_str_method(alias_name_id u32) ?(string, string, []u32) {
+ 	if isnil(t.tc) { return none }
+ 	mut candidates := [alias_name_id]
+ 	if !is_dotted_type(alias_name_id) && t.cur_module.len > 0 && t.cur_module != 'main'
+@@ -7518,19 +7551,16 @@ fn (mut t Transformer) alias_custom_str_method_name(alias_name_id u32) ?string {
+ 		v_str_fn := '${qname}.str'
+ 		if method_name, generic_args_source_ids_2, _ := t.generic_str_method_specialization(v_str_fn,
+ 			qname_id, alias_target) {
+-			t.mark_generic_str_method_specialization(method_name, generic_args_source_ids_2)
+-			return method_name
++			return qname, method_name, generic_args_source_ids_2
+ 		}
+ 		known := t.fn_ret_types.contains(str_fn) || t.fn_ret_types.contains(v_str_fn)
+ 			|| (!isnil(t.tc) && (str_fn in t.tc.fn_ret_types || v_str_fn in t.tc.fn_ret_types))
+ 		if known {
+-			t.mark_fn_used_name(v_str_fn)
+-			t.mark_fn_used_name(str_fn)
+ 			// Preserve the declared method key so codegen applies its method name mapping.
+ 			if t.fn_ret_types.contains(v_str_fn) || v_str_fn in t.tc.fn_ret_types {
+-				return v_str_fn
++				return qname, v_str_fn, []u32{}
+ 			}
+-			return str_fn
++			return qname, str_fn, []u32{}
+ 		}
+ 	}
+ 	return none
+@@ -7649,6 +7679,18 @@ fn (t &Transformer) alias_str_option_base_type(base_type_id u32) ?u32 {
+ 	return none
+ }
+ 
++// container_with_str_aliases peels the aliases around a container type, but keeps those in its
++// elements that provide a custom `str()` method. Otherwise it returns the type `lowered`.
++fn (mut t Transformer) container_with_str_aliases(type_id u32, lowered u32) u32 {
++	if !type_has_elements(lowered) { return lowered }
++	mut named := t.trimmed_type_id(type_id)
++	for t.is_type_alias_name(named) {
++		_, target := t.lookup_str_alias(named) or { return lowered }
++		named = t.trimmed_type_id(target)
++	}
++	return t.type_naming_str_aliases(named, lowered) or { lowered }
++}
++
+ // optional_payload_alias_display_name returns the name an alias payload prints
+ // itself with inside an option. A bare `'${x}'` on an alias of a primitive shows
+ // just the underlying value, but the same value held in an option keeps the alias
+@@ -7987,8 +8029,8 @@ fn (mut t Transformer) struct_field_str_value(expr NodeId, raw_field_type_id u32
+ 	if declaring_alias_id, _ := t.alias_custom_str_method_in_chain(alias_name_source_id_6) {
+ 		if custom := t.alias_custom_str_call(expr, declaring_alias_id) { return custom }
+ 	}
+-	resolved_base_id := t.alias_str_resolved_base_type(base_type_id)
+-
++	resolved_base_id := t.container_with_str_aliases(base_type_id,
++		t.alias_str_resolved_base_type(base_type_id))
+ 	inner := t.wrap_string_conversion(expr, resolved_base_id)
+ 	if t.is_fn_stringify_type(base_type_id) || t.is_fn_stringify_type(resolved_base_id)
+ 		|| t.is_fn_stringify_type(alias_name_source_id_6) {
+@@ -8036,6 +8078,10 @@ fn (mut t Transformer) struct_str_field_needs_indent(field_type_id u32, decl_mod
+ 	// Fixed-array auto-str already uses the legacy field indentation level for its
+ 	// elements. Re-indenting it here would add four spaces that V1 does not emit.
+ 	if t.is_fixed_array_type(clean_id) { return false }
++	// A `str` method of a type of main with the same name does not print the field.
++	if t.is_struct_or_sum_type_of_module(clean_id, decl_module) {
++		clean_id = type_in_module(decl_module, clean_id)
++	}
+ 	if _, _ := t.lookup_str_alias(clean_id) { return false }
+ 	resolved_id := t.alias_str_resolved_base_type(clean_id)
+ 	// `field_type_id` is spelled in the struct's declaring module. Imported enums are
+@@ -8067,6 +8113,14 @@ fn (mut t Transformer) struct_str_field_needs_indent(field_type_id u32, decl_mod
+ 	return true
+ }
+ 
++// is_struct_or_sum_type_of_module reports whether the imported module `module_name` declares a
++// struct or a sum type with the bare name `name_id`.
++fn (t &Transformer) is_struct_or_sum_type_of_module(name_id u32, module_name string) bool {
++	if isnil(t.tc) || is_dotted_type(name_id) || !qualifies_names(module_name) { return false }
++	qualified_id := type_in_module(module_name, name_id)
++	return qualified_id in t.tc.structs || t.tc.sum_types.contains(qualified_id)
++}
++
+ // lower_multi_return_str formats a multi-return value as `(a, b, ...)`.
+ fn (mut t Transformer) lower_multi_return_str(expr NodeId, multi types.MultiReturn, typ_id u32) NodeId {
+ 	mut item_types := multi.types.clone()
+@@ -8637,7 +8691,7 @@ fn (mut t Transformer) build_sum_str_chain(base NodeId, tag NodeId, sum_name_id
+ 	variant := source_type_name(variant_comparison_type_id)
+ 	field := sum_field_name(variant)
+ 	variant_base_id := t.normalize_type_alias(variant_comparison_type_id)
+-	variant_base_type := variant_base_id
++	variant_base_type := t.container_with_str_aliases(variant_comparison_type_id, variant_base_id)
+ 	direct_pointer := t.sum_variant_is_direct_pointer(variant_comparison_type_id)
+ 	field_sel := t.make_selector_op(base, field, variant_comparison_type_id, .dot)
+ 	t.mark_generated_variant_access(field_sel, variant_comparison_type_id)
+@@ -8645,16 +8699,24 @@ fn (mut t Transformer) build_sum_str_chain(base NodeId, tag NodeId, sum_name_id
+ 	// the branch; earlier pending statements (e.g. the base temp decl from
+ 	// lower_sum_str) must stay with the caller so they precede the whole if-chain.
+ 	pending_start := t.pending_stmts.len
+-	mut value_text := if t.is_fixed_array_type(variant_base_id) {
+-		elem_type := fixed_array_elem_type(variant_base_type)
++	mut declaring_alias := u32(0)
++	if !direct_pointer {
++		if alias_id, _ := t.alias_custom_str_method_in_chain(variant_comparison_type_id) {
++			declaring_alias = alias_id
++		}
++	}
++	mut value_text := if declaring_alias != 0 {
++		t.wrap_string_conversion(field_sel, declaring_alias)
++	} else if t.is_fixed_array_type(variant_base_id) {
++		elem_type := fixed_array_elem_type(variant_base_id)
+ 		array_type := array_of(elem_type)
+ 		arr := t.make_array_storage_call('new_array_from_c_array', [
+-			t.make_fixed_array_len_expr(variant_base_type),
+-			t.make_fixed_array_len_expr(variant_base_type),
++			t.make_fixed_array_len_expr(variant_base_id),
++			t.make_fixed_array_len_expr(variant_base_id),
+ 			t.make_sizeof_type(elem_type),
+ 			field_sel,
+ 		], array_type)
+-		t.wrap_string_conversion(arr, array_type)
++		t.wrap_string_conversion(arr, array_of(fixed_array_elem_type(variant_base_type)))
+ 	} else if direct_pointer {
+ 		t.wrap_string_conversion(field_sel, (if variant_base_id != variant_comparison_type_id {
+ 			variant_base_type
+@@ -8691,15 +8753,21 @@ fn (mut t Transformer) build_sum_str_chain(base NodeId, tag NodeId, sum_name_id
+ 	}
+ 	// V prints a sum value as `SumName(payload_str)` — the payload's own str
+ 	// already carries its type name for structs; string/rune payloads are quoted.
+-	// An alias variant keeps its alias-name wrapper (`Res(Ints([1, 2]))`).
++	// An alias variant keeps its alias-name wrapper (`Res(Ints([1, 2]))`), except when the
++	// text comes from its own `str` method.
++	text_base_id := if declaring_alias != 0 {
++		t.normalize_type_alias_chain(variant_comparison_type_id)
++	} else {
++		variant_base_id
++	}
+ 	if source_type_syntax(variant_base_id).named_variant() {
+ 		// A named variant prints as `Expr.Count(3)` or `Expr.Void`, without the
+ 		// `SumName(...)` wrapper: the variant name already names the sum type.
+-	} else if variant_base_id == flat.source_type_string {
++	} else if text_base_id == flat.source_type_string {
+ 		value_text = t.string_plus(t.string_plus(t.make_string_literal("'"), value_text), t.make_string_literal("'"))
+-	} else if variant_base_id == flat.source_type_rune {
++	} else if text_base_id == flat.source_type_rune {
+ 		value_text = t.string_plus(t.string_plus(t.make_string_literal('`'), value_text), t.make_string_literal('`'))
+-	} else if variant_base_id != variant_comparison_type_id {
++	} else if variant_base_id != variant_comparison_type_id && declaring_alias == 0 {
+ 		display := source_type_name(unqualified_type(variant_comparison_type_id))
+ 		value_text = t.string_plus(t.string_plus(t.make_string_literal('${display}('), value_text), t.make_string_literal(')'))
+ 	}
+@@ -9669,6 +9737,15 @@ fn (mut t Transformer) lower_array_str_impl(arr_expr NodeId, base_type_id u32, f
+ 			elem_type = raw_base(selector_type)
+ 		}
+ 	}
++	// The temporary that holds the value of a call has its lowered type, without the aliases, and
++	// a variable of an imported module can have a bare `Id`, which is also a name of main.
++	named_elem := raw_base(base_type_id)
++	if elem_type != named_elem && t.type_uses_alias_str_method(named_elem)
++		&& (t.is_type_alias_name(named_elem) || !t.is_type_alias_name(elem_type)
++			|| !t.type_uses_alias_str_method(elem_type))
++		&& t.normalize_type_alias_chain(named_elem) == t.normalize_type_alias_chain(elem_type) {
++		elem_type = named_elem
++	}
+ 	base := if _ := t.generated_variant_access_type(arr_expr) {
+ 		t.stable_transformed_expr_for_reuse(arr_expr, base_type_id, 'arr')
+ 	} else {
+@@ -9858,8 +9935,10 @@ fn (mut t Transformer) lower_map_str(map_expr NodeId, map_type_id u32) NodeId {
+ 	if key_type_source_id_3 == 0 || value_type == 0 { return map_expr }
+ 	key_kind := t.map_str_kind_for_type(key_type_source_id_3)
+ 	value_kind := t.map_str_kind_for_type(value_type)
+-	if t.map_str_types_need_typed_lowering(key_type_source_id_3, value_type) {
+-		return t.lower_typed_map_str(map_expr, map_type_id, key_type_source_id_3, value_type)
++	key_alias, value_alias := t.map_str_alias_types(map_type_id)
++	if key_alias != 0 || value_alias != 0
++		|| t.map_str_types_need_typed_lowering(key_type_source_id_3, value_type) {
++		return t.lower_typed_map_str(map_expr, map_type_id, key_type_source_id_3, value_type, key_alias, value_alias)
+ 	}
+ 	lowered := if t.expr_is_transformed_deref(map_expr) {
+ 		t.stable_transformed_expr_for_reuse(map_expr, map_type_id, 'map_str_base')
+@@ -9870,6 +9949,21 @@ fn (mut t Transformer) lower_map_str(map_expr NodeId, map_type_id u32) NodeId {
+ 		t.make_int_literal(value_kind), t.make_int_literal(t.map_str_fixed_len_for_type(value_type))], flat.source_type_string)
+ }
+ 
++// map_str_alias_types returns the key and value types of a printed map as the source names them,
++// each only when an alias in it has its own `str` method. `map_type_parts` resolves the aliases.
++fn (mut t Transformer) map_str_alias_types(map_type_id u32) (u32, u32) {
++	mut named := t.trimmed_type_id(map_type_id)
++	for has_shape(named, .pointer) || has_shape(named, .shared_type) {
++		named = t.trimmed_type_id(raw_base(named))
++	}
++	if !is_map_type(named) || t.normalize_type_alias(named) == named { return u32(0), u32(0) }
++	key := t.map_key_type(named)
++	value := t.map_value_type(named)
++	key_alias := if t.type_uses_alias_str_method(key) { key } else { u32(0) }
++	value_alias := if t.type_uses_alias_str_method(value) { value } else { u32(0) }
++	return key_alias, value_alias
++}
++
+ fn (t &Transformer) map_str_types_need_typed_lowering(key_type_id u32, value_type_id u32) bool {
+ 	key_kind := t.map_str_kind_for_type(key_type_id)
+ 	value_kind := t.map_str_kind_for_type(value_type_id)
+@@ -9886,7 +9980,8 @@ fn (t &Transformer) expr_is_transformed_deref(id NodeId) bool {
+ 
+ // lower_typed_map_str handles map interpolation when v_map_str cannot stringify a typed
+ // key/value directly. It mirrors lower_array_str by recursing through wrap_string_conversion.
+-fn (mut t Transformer) lower_typed_map_str(map_expr NodeId, map_type_id u32, key_type_id u32, value_type_id u32) NodeId {
++// `key_alias` and `value_alias` are those of map_str_alias_types.
++fn (mut t Transformer) lower_typed_map_str(map_expr NodeId, map_type_id u32, key_type_id u32, value_type_id u32, key_alias u32, value_alias u32) NodeId {
+ 	src := t.node_value(map_expr)
+ 	base := t.stable_expr_for_reuse(map_expr)
+ 	mut prefix := []NodeId{}
+@@ -9918,11 +10013,19 @@ fn (mut t Transformer) lower_typed_map_str(map_expr NodeId, map_type_id u32, key
+ 	sep_stmt := t.append_string(result_name, t.make_string_literal(', '))
+ 	loop_body << t.make_if_with_skip_ownership_drops(sep_cond, t.make_block([sep_stmt]),
+ 		t.make_empty())
+-	key_str := t.map_str_loop_piece(key_name, key_type_id, key_kind, 0)
++	key_str := if key_alias != 0 {
++		t.map_str_alias_piece(key_name, key_alias)
++	} else {
++		t.map_str_loop_piece(key_name, key_type_id, key_kind, 0)
++	}
+ 	t.drain_pending(mut loop_body)
+ 	loop_body << t.append_string(result_name, key_str)
+ 	loop_body << t.append_string(result_name, t.make_string_literal(': '))
+-	value_str := t.map_str_loop_piece(value_name, value_type_id, value_kind, t.map_str_fixed_len_for_type(value_type_id))
++	value_str := if value_alias != 0 {
++		t.map_str_alias_piece(value_name, value_alias)
++	} else {
++		t.map_str_loop_piece(value_name, value_type_id, value_kind, t.map_str_fixed_len_for_type(value_type_id))
++	}
+ 	t.drain_pending(mut loop_body)
+ 	loop_body << t.append_string(result_name, value_str)
+ 	prefix << t.make_for_stmt(init, cond, post, loop_body, src)
+@@ -9951,6 +10054,20 @@ fn (mut t Transformer) map_str_loop_piece(name string, typ_id u32, kind int, fix
+ 	return piece
+ }
+ 
++// map_str_alias_piece quotes the text of an alias of a string or a rune, as in an array.
++fn (mut t Transformer) map_str_alias_piece(name string, alias_id u32) NodeId {
++	text := t.map_str_loop_piece(name, alias_id, 0, 0)
++	base := t.normalize_type_alias(alias_id)
++	quote := if base == flat.source_type_string {
++		"'"
++	} else if base == flat.source_type_rune {
++		'`'
++	} else {
++		return text
++	}
++	return t.string_plus(t.string_plus(t.make_string_literal(quote), text), t.make_string_literal(quote))
++}
++
+ // map_str_builtin_base_type keeps the legacy last-component rule for builtin spellings.
+ fn map_str_builtin_base_type(typ_id u32) u32 {
+ 	if !is_dotted_type(typ_id) { return typ_id }
+@@ -10950,6 +11067,21 @@ fn (t &Transformer) compiler_default_clone_type_needs_work_seen(typ_id u32, seen
+ 	return false
+ }
+ 
++// string_array_with_str_alias returns the source type of the receiver when `call_id` calls the
++// builtin `[]string.str` on a `[]Tag`: that method prints the strings without the `str` of `Tag`.
++fn (mut t Transformer) string_array_with_str_alias(call_id NodeId, base_id NodeId) ?u32 {
++	base_type := t.normalize_type_alias_chain(t.trim_pointer_type(t.node_type(base_id)))
++	if base_type != transform_identity_string_array || isnil(t.tc) { return none }
++	method := t.tc.resolved_call_name(call_id) or { '' }
++	if method != '[]string.str' && !is_builtin_collection_resolved_call(method)
++		&& t.is_known_fn_name(method) {
++		return none
++	}
++	named := t.type_with_element_aliases(base_id, base_type, t.source_container_type(base_id))
++	if named == base_type || t.is_known_fn_name('${source_type_name(named)}.str') { return none }
++	return named
++}
++
+ // try_lower_array_method_call supports try lower array method call handling for Transformer.
+ fn (mut t Transformer) try_lower_array_method_call(call_id NodeId, node Node) ?NodeId {
+ 	if node.children_count == 0 { return none }
+@@ -10962,6 +11094,14 @@ fn (mut t Transformer) try_lower_array_method_call(call_id NodeId, node Node) ?N
+ 			return smartcast_call
+ 		}
+ 		if smartcast_str := t.smartcast_sum_str_call(base_id) { return smartcast_str }
++		if named_type := t.string_array_with_str_alias(call_id, base_id) {
++			mut value := t.transform_expr(base_id)
++			if is_pointer_type(t.node_type(value)) {
++				// A `mut` parameter: the replaced method takes the value.
++				value = t.make_deref(value, named_type)
++			}
++			return t.wrap_string_conversion(value, named_type)
++		}
+ 		decoded_value_type := t.or_expr_receiver_unwrapped_type(base_id) or { u32(0) }
+ 		decoded_value_type_shape := source_type_shape(decoded_value_type)
+ 		decoded_value_is_concrete := decl_type_is_usable(decoded_value_type)
+@@ -11132,6 +11272,7 @@ fn (mut t Transformer) try_lower_array_method_call(call_id NodeId, node Node) ?N
+ 			new_base_type = array_of(recorded_elem_type)
+ 			t.annotate(new_base, new_base_type)
+ 		}
++		new_base_type = t.type_with_element_aliases(base_id, new_base_type, raw_base_type_id)
+ 		if is_array_type(new_base_type) {
+ 			if stringify_type_has_generic_placeholder(new_base_type) { return none }
+ 			return t.lower_array_str(new_base, new_base_type)
+@@ -11168,7 +11309,8 @@ fn (mut t Transformer) try_lower_array_method_call(call_id NodeId, node Node) ?N
+ 	if fn_node.value == 'str' && t.is_builder_receiver(base_id, base_type) { return none }
+ 	if fn_node.value == 'str' && is_pointer_type(base_type)
+ 		&& (is_array_type(clean_base_type) || t.is_fixed_array_type(clean_base_type)) {
+-		return t.lower_ref_collection_str(t.transform_expr(base_id), clean_base_type)
++		collection_type := t.type_with_element_aliases(base_id, clean_base_type, raw_base_type_id)
++		return t.lower_ref_collection_str(t.transform_expr(base_id), collection_type)
+ 	}
+ 	if t.is_fixed_array_type(clean_base_type) && fn_node.value == 'pointers'
+ 		&& array_builtin_method.len > 0 {
+@@ -11208,7 +11350,7 @@ fn (mut t Transformer) try_lower_array_method_call(call_id NodeId, node Node) ?N
+ 			stringify_type := if raw_alias_type_id != 0 {
+ 				raw_alias_type_id
+ 			} else {
+-				clean_base_type
++				t.type_with_element_aliases(base_id, clean_base_type, raw_base_type_id)
+ 			}
+ 			return t.wrap_string_conversion(receiver, stringify_type)
+ 		}
+@@ -11352,7 +11494,7 @@ fn (mut t Transformer) try_lower_array_method_call(call_id NodeId, node Node) ?N
+ 			stringify_type := if raw_alias_type_type != 0 {
+ 				raw_alias_type_type
+ 			} else {
+-				clean_base_type
++				t.type_with_element_aliases(base_id, clean_base_type, raw_base_type_id)
+ 			}
+ 			return t.wrap_string_conversion(receiver, stringify_type)
+ 		}
+@@ -12621,6 +12763,7 @@ fn (mut t Transformer) lift_fn_literal(_id NodeId, node Node) NodeId {
+ 	mut param_names := []string{}
+ 	mut capture_names := []string{}
+ 	mut capture_types := map[string]u32{}
++	mut capture_named_types := map[string]u32{}
+ 	mut context_field_types := map[string]u32{}
+ 	mut capture_by_ref := map[string]bool{}
+ 	mut capture_from_context := map[string]bool{}
+@@ -12742,6 +12885,8 @@ fn (mut t Transformer) lift_fn_literal(_id NodeId, node Node) NodeId {
+ 					&& is_known_type(normalized_capture_type) {
+ 					capture_type = normalized_capture_type
+ 				}
++				named_type := t.type_with_element_aliases(child_id, capture_type, 0)
++				if named_type != capture_type { capture_named_types[child.value] = named_type }
+ 				capture_names << child.value
+ 				capture_ids[child.value] = child_id
+ 				is_ref_capture := child.is_mut && !is_pointer_type(capture_type)
+@@ -12902,12 +13047,16 @@ fn (mut t Transformer) lift_fn_literal(_id NodeId, node Node) NodeId {
+ 	t.fn_body_locals_in_scope = true
+ 	outer_entry := t.begin_fn_entry()
+ 	mut new_body := []NodeId{}
+-	if capture_is_ref_param.len == 0 && capture_mut_pointer_params.len == 0 {
++	if capture_is_ref_param.len == 0 && capture_mut_pointer_params.len == 0
++		&& capture_named_types.len == 0 {
+ 		new_body = t.transform_stmts(lifted_body)
+ 	} else {
+ 		new_body = t.transform_stmts(lifted_body[..synthetic_decl_count])
+ 		// Transforming the synthetic capture declarations recreates their bindings.
+ 		// Restore reference-parameter identity before transforming the lifted body.
++		for capture_name, named_type in capture_named_types {
++			t.name_container_variable(capture_name, named_type)
++		}
+ 		for capture_name, _ in capture_is_ref_param {
+ 			t.mark_var_as_ref_param(capture_name)
+ 		}
+@@ -12915,6 +13064,9 @@ fn (mut t Transformer) lift_fn_literal(_id NodeId, node Node) NodeId {
+ 			// Restore the same implicit-reference semantics as the source parameter,
+ 			// including pointer replacement and captures made by nested closures.
+ 			t.set_var_type(capture_name, capture_types[capture_name])
++			if named_type := capture_named_types[capture_name] {
++				t.name_container_variable(capture_name, named_type)
++			}
+ 			t.mut_param_values[capture_name] = true
+ 			t.pointer_value_lvalues[capture_name] = true
+ 			t.pointer_value_rvalues[capture_name] = true
+@@ -13605,10 +13757,12 @@ fn (mut t Transformer) try_lower_pointer_str_method_call(call_id NodeId, node No
+ 		}
+ 		return t.lower_ref_str_prefixed(t.transform_expr(base_id), aggregate_id)
+ 	}
++	named_type := t.type_with_element_aliases(base_id, base_type, t.source_container_type(base_id))
+ 	if is_array_type(clean_type) || t.is_fixed_array_type(clean_type) {
+-		return t.lower_ref_collection_str(t.transform_expr(base_id), clean_type)
++		collection_type := if named_type == base_type { clean_type } else { raw_base(named_type) }
++		return t.lower_ref_collection_str(t.transform_expr(base_id), collection_type)
+ 	}
+-	return t.wrap_string_conversion(t.transform_expr(base_id), base_type)
++	return t.wrap_string_conversion(t.transform_expr(base_id), named_type)
+ }
+ 
+ fn (mut t Transformer) pointer_alias_direct_str_call(base_id NodeId, alias_name_id u32) ?NodeId {
+@@ -14919,10 +15073,12 @@ fn (mut t Transformer) try_lower_receiver_method_call(id NodeId, node Node) ?Nod
+ 		return t.make_call_typed('Array_rune__string', [receiver], flat.source_type_string)
+ 	}
+ 	if method == 'str' && t.is_array_transform_call(base_id) {
++		source_type := t.source_container_type(base_id)
+ 		base := t.transform_expr(base_id)
+ 		transformed_type := t.node_type(base)
+ 		if source_type_shape(transformed_type).has(.array_type) {
+-			return t.wrap_string_conversion(base, transformed_type)
++			return t.wrap_string_conversion(base, t.type_with_element_aliases(base_id,
++				transformed_type, source_type))
+ 		}
+ 	}
+ 	if method == 'str' && t.is_builder_receiver(base_id, base_type) {
+@@ -14974,7 +15130,8 @@ fn (mut t Transformer) try_lower_receiver_method_call(id NodeId, node Node) ?Nod
+ 	}
+ 	if method == 'str' && stringify_type_has_generic_placeholder(base_type) { return none }
+ 	if is_array_type(base_type) && method == 'str' {
+-		return t.wrap_string_conversion(t.transform_expr(base_id), base_type)
++		stringify_type := t.type_with_element_aliases(base_id, base_type, t.source_container_type(base_id))
++		return t.wrap_string_conversion(t.transform_expr(base_id), stringify_type)
+ 	}
+ 	if method == 'str' {
+ 		if t.is_enum_stringify_type(base_type) { return none }
+@@ -15003,16 +15160,18 @@ fn (mut t Transformer) try_lower_receiver_method_call(id NodeId, node Node) ?Nod
+ 				}
+ 				return t.lower_ref_str_prefixed(t.transform_expr(base_id), aggregate_id)
+ 			}
++			named_type := t.type_with_element_aliases(base_id, base_type, t.source_container_type(base_id))
+ 			if is_array_type(base_type) || t.is_fixed_array_type(base_type) {
+-				return t.lower_ref_collection_str(t.transform_expr(base_id), base_type)
++				return t.lower_ref_collection_str(t.transform_expr(base_id), named_type)
+ 			}
+-			return t.wrap_string_conversion(t.transform_expr(base_id), pointer_to(base_type))
++			return t.wrap_string_conversion(t.transform_expr(base_id), pointer_to(named_type))
+ 		}
+ 		mut stringify_type := t.raw_alias_type_for_expr(base_id)
+ 		if stringify_type == 0 {
+ 			stringify_type = t.pointer_value_expr_type(base_id) or {
+ 				t.raw_var_type_for_expr(base_id) or { base_type }
+ 			}
++			stringify_type = t.type_with_element_aliases(base_id, stringify_type, t.source_container_type(base_id))
+ 		}
+ 		return t.wrap_string_conversion(t.transform_expr(base_id), stringify_type)
+ 	}
+@@ -16981,6 +17140,9 @@ fn (t &Transformer) resolve_smartcast_target_receiver_method(base_id NodeId, met
+ 	if variant != 0 && variant !in receiver_types { receiver_types << variant }
+ 	for receiver_type in receiver_types {
+ 		if method_name := t.resolve_receiver_method_for_type(receiver_type, method) {
++			if sc.sum_type_name == option_unwrap_marker_id {
++				return t.option_alias_receiver_method(base_id, target, method) or { method_name }
++			}
+ 			return method_name
+ 		}
+ 		if alias_method := t.resolve_alias_receiver_method(receiver_type, method) {
+@@ -16993,6 +17155,20 @@ fn (t &Transformer) resolve_smartcast_target_receiver_method(base_id NodeId, met
+ 	return none
+ }
+ 
++// option_alias_receiver_method returns the method of the alias `Num` for a receiver `?Num` that is
++// narrowed by a check like `o != none`. The narrowed type is `target`, the type that `Num` names,
++// and it can have a method of the same name, like `str` or `hex`.
++fn (t &Transformer) option_alias_receiver_method(base_id NodeId, target u32, method string) ?string {
++	declared := t.declared_place_type(t.unwrap_parens(base_id))
++	if !t.is_optional_type_name(declared) { return none }
++	alias_id := t.optional_base_type(declared)
++	if !t.is_type_alias_name(alias_id)
++		|| t.normalize_type_alias_chain(alias_id) != t.normalize_type_alias_chain(target) {
++		return none
++	}
++	return t.resolve_receiver_method_for_type(alias_id, method)
++}
++
+ // sum_type_parents_for_variant supports sum type parents for variant handling for Transformer.
+ fn (t &Transformer) sum_type_parents_for_variant(variant_id u32) []u32 {
+ 	if parents := t.sum_variant_parents[variant_id] { return parents.clone() }
+diff --git a/vlib/v/transform/for.v b/vlib/v/transform/for.v
+index 34e6d804982408691b5ef7241aced00397043aaa..af80139ed69b8f5119c94a535d194def3c4433af 100644
+--- a/vlib/v/transform/for.v
++++ b/vlib/v/transform/for.v
+@@ -1319,9 +1319,14 @@ fn (mut t Transformer) lower_indexed_for_in(id NodeId, node Node, key_id NodeId,
+ 	}
+ 	mut elem_type := t.infer_for_in_elem_type(actual_iter_type, node)
+ 	if elem_type == 0 { return [id] }
++	mut named_elem_type := u32(0)
+ 	if declared_elem_id := t.declared_for_in_elem_type(container_id, node) {
+ 		if t.normalize_type_alias(declared_elem_id) == t.normalize_type_alias(elem_type) {
+ 			elem_type = declared_elem_id
++		} else {
++			// `type Ids = []Id` is an alias around another one: the element is lowered as
++			// `[]int`, but its text is the one of `Ids`.
++			named_elem_type = t.type_naming_str_aliases(declared_elem_id, elem_type) or { u32(0) }
+ 		}
+ 	}
+ 	mut idx_name := key.value
+@@ -1428,6 +1433,7 @@ fn (mut t Transformer) lower_indexed_for_in(id NodeId, node Node, key_id NodeId,
+ 		index_decls << t.make_guard_value_decls(key.value, t.make_ident(idx_name), flat.source_type_int)
+ 	}
+ 	elem_decls := t.make_guard_value_decls(elem_name, elem_expr, elem_var_type)
++	if named_elem_type != 0 { t.name_container_variable(elem_name, named_elem_type) }
+ 	mut transformed_body := []NodeId{}
+ 	if elem_is_mut && elem_needs_ref {
+ 		had_pointer_value_lvalue := t.pointer_value_lvalues[elem_name] or { false }
+diff --git a/vlib/v/transform/if.v b/vlib/v/transform/if.v
+index 6c3ca371d7f5041240daf3ef9bb5da653ce7c94e..cb340e1a3baa0c1ee6e3d9cee555c9bed0aa66bb 100644
+--- a/vlib/v/transform/if.v
++++ b/vlib/v/transform/if.v
+@@ -404,6 +404,7 @@ fn (mut t Transformer) try_expand_if_guard_with_tail(node Node, tail GuardReturn
+ 	if !t.is_optional_type_name(rhs_type) { return none }
+ 	rhs_type = t.qualify_optional_type(rhs_type)
+ 	value_type := t.optional_base_type(rhs_type)
++	named_type := t.type_with_element_aliases(rhs_id, value_type, 0)
+ 
+ 	tmp_name := t.new_temp(if_guard_temp_prefix)
+ 	mut rhs_expr, source_clear := t.transform_if_guard_wrapper_source(rhs_id, rhs_type)
+@@ -446,6 +447,7 @@ fn (mut t Transformer) try_expand_if_guard_with_tail(node Node, tail GuardReturn
+ 	}
+ 	if value_decls.len == 0 && lhs.value != '_' && value_type != flat.source_type_void {
+ 		value_decls << t.make_guard_value_decls(lhs.value, t.make_named_selector(tmp_name, 'value', value_type), value_type)
++		if named_type != value_type { t.name_container_variable(lhs.value, named_type) }
+ 		binding_names << lhs.value
+ 	}
+ 
+@@ -1877,6 +1879,7 @@ fn (mut t Transformer) build_if_value_guard_chain(if_node Node, target_name stri
+ 	if !t.is_optional_type_name(rhs_type) { return none }
+ 	rhs_type = t.qualify_optional_type(rhs_type)
+ 	value_type := t.optional_base_type(rhs_type)
++	named_type := t.type_with_element_aliases(rhs_id, value_type, 0)
+ 
+ 	tmp_name := t.new_temp(if_guard_temp_prefix)
+ 	rhs_expr, source_clear := t.transform_if_guard_wrapper_source(rhs_id, rhs_type)
+@@ -1908,6 +1911,7 @@ fn (mut t Transformer) build_if_value_guard_chain(if_node Node, target_name stri
+ 	}
+ 	if value_decls.len == 0 && lhs.value != '_' && value_type != flat.source_type_void {
+ 		value_decls << t.make_guard_value_decls(lhs.value, t.make_named_selector(tmp_name, 'value', value_type), value_type)
++		if named_type != value_type { t.name_container_variable(lhs.value, named_type) }
+ 	}
+ 	t.preserve_guard_binding_mutability(if_node, value_decls)
+ 	then_block0 := t.if_value_branch_block(t.child(if_node, 1), target_name, target_type_id)
+diff --git a/vlib/v/transform/transform.v b/vlib/v/transform/transform.v
+index f2536fff8d4d71e8fe44d39617ccbd64452ee718..e0afd92f622de1b5072b3f96399a82d73fcd497d 100644
+--- a/vlib/v/transform/transform.v
++++ b/vlib/v/transform/transform.v
+@@ -8438,15 +8438,23 @@ fn (mut t Transformer) transform_string_interp_part(child_id NodeId) NodeId {
+ 	if format == '' {
+ 		if folded := t.try_fold_comptime_array_str(expr_id) { return folded }
+ 	}
++	source_type := t.source_container_type(expr_id)
+ 	// route a value `match`/`if` interpolation operand ...
+ 	mut transformed := t.transform_value_operand(expr_id)
+ 	// The source annotation remains `?T` inside `if value != none`, but the
+ 	// transformed expression is the narrowed `.value` selector. Prefer that
+ 	// smartcast type so interpolation stringifies `T`, not a second Option wrapper.
+ 	mut typ := u32(0)
++	// An `is` check or a `match` can narrow the unwrapped payload again. The operand is then
++	// `v.value._int`: neither the type of the payload nor the declared `?T` is its type.
++	mut payload_is_narrowed := false
+ 	for sc in t.smartcasts_for_expr(expr_id) {
+ 		if sc.sum_type_name == option_unwrap_marker_id {
+ 			typ = sc.variant_name
++			payload_is_narrowed = false
++		} else if typ != 0 {
++			typ = 0
++			payload_is_narrowed = true
+ 		}
+ 	}
+ 	expr_node := t.node_value(expr_id)
+@@ -8475,7 +8483,7 @@ fn (mut t Transformer) transform_string_interp_part(child_id NodeId) NodeId {
+ 			}
+ 		}
+ 	}
+-	if typ == 0 && expr_node.kind == .ident {
++	if typ == 0 && !payload_is_narrowed && expr_node.kind == .ident {
+ 		raw_var_type_id := t.raw_var_type(expr_node.value_text())
+ 		if t.is_optional_type_name(raw_var_type_id) {
+ 			typ = raw_var_type_id
+@@ -8484,7 +8492,7 @@ fn (mut t Transformer) transform_string_interp_part(child_id NodeId) NodeId {
+ 	if typ == 0 {
+ 		typ = t.declared_selector_pointer_alias_type(expr_id) or { u32(0) }
+ 	}
+-	if typ == 0 {
++	if typ == 0 && !payload_is_narrowed {
+ 		raw_type := t.raw_expr_type_without_smartcast(expr_id)
+ 		if t.is_optional_type_name(raw_type) {
+ 			typ = raw_type
+@@ -8572,6 +8580,7 @@ fn (mut t Transformer) transform_string_interp_part(child_id NodeId) NodeId {
+ 		// borrowed aggregate must be cloned (or was already rejected) by the checker.
+ 		transformed = t.clone_borrowed_projection(expr_id, transformed, typ)
+ 	}
++	typ = t.type_with_element_aliases(expr_id, typ, source_type)
+ 	return t.wrap_formatted_string_conversion(transformed, typ, format)
+ }
+ 
+@@ -14673,6 +14682,7 @@ fn (mut t Transformer) transform_dump_expr(node Node) NodeId {
+ 	if node.children_count == 0 { return t.make_empty() }
+ 	child_id := t.first_child(node)
+ 	mut typ := t.node_type(child_id)
++	source_type := t.source_container_type(child_id)
+ 	mut has_active_smartcast := false
+ 	dump_smartcasts := t.smartcasts_for_expr(child_id)
+ 	if dump_smartcasts.len > 0 {
+@@ -14775,7 +14785,7 @@ fn (mut t Transformer) transform_dump_expr(node Node) NodeId {
+ 		value_text := if child_node.kind == .none_expr {
+ 			t.make_string_literal('none')
+ 		} else {
+-			t.dump_value_string(value, typ)
++			t.dump_value_string(value, t.type_with_element_aliases(child_id, typ, source_type))
+ 		}
+ 		mut path := t.cur_file
+ 		mut line := 0
+@@ -20679,6 +20689,10 @@ fn (mut t Transformer) transform_decl_assign_body(id NodeId, node Node) []NodeId
+ 						raw_typ = op_raw_typ
+ 					}
+ 				}
++				if raw_typ == typ
++					&& rhs.kind in [.call, .cast_expr, .or_expr, .if_expr, .match_stmt] {
++					raw_typ = t.type_with_element_aliases(rhs_id, typ, t.source_container_type(rhs_id))
++				}
+ 				// `mut items := []shared T{}`: the checker's type has no `shared` element
+ 				// modifier, but the elements are lock wrappers, also in closures capturing it.
+ 				if rhs.kind in [.array_init, .array_literal]
+@@ -24292,7 +24306,17 @@ fn (mut t Transformer) transform_value_operand(id NodeId) NodeId {
+ 			typ = t.resolve_expr_type(id)
+ 		}
+ 		if is_nonvoid_type(typ) {
+-			return t.materialize_scalar_select_operand(t.transform_expr_for_type(id, typ))
++			named := if type_has_elements(typ) {
++				t.type_with_element_aliases(id, typ, t.source_container_type(id))
++			} else {
++				typ
++			}
++			value := t.materialize_scalar_select_operand(t.transform_expr_for_type(id, typ))
++			if named != typ {
++				temporary := t.checked_node(t.unwrap_parens(value)) or { return value }
++				if temporary.kind == .ident { t.name_container_variable(temporary.value, named) }
++			}
++			return value
+ 		}
+ 	}
+ 	return t.transform_expr(id)

@@ -1,0 +1,10 @@
+FAIL: fn main.check: assert v == Val(Id(2))
+   left value: v = Val(Id(1))
+  right value: Val(Id(2))
+FAIL: fn main.check: assert v == Val('s')
+   left value: v = Val(Id(1))
+  right value: Val('s') = Val(s)
+FAIL: fn main.check: assert v == Id(3)
+   left value: v = Id(1)
+  right value: Id(3)
+done

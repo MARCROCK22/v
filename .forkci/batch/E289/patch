@@ -1,0 +1,63 @@
+diff --git a/vlib/v/compiler_tests/assert_failure_values_test.v b/vlib/v/compiler_tests/assert_failure_values_test.v
+index 5108cbc66d3f62598caa4845b31bf2aa960f66e9..79d8f7f8e4278d3da1958fc4f1c863ac1580d0c2 100644
+--- a/vlib/v/compiler_tests/assert_failure_values_test.v
++++ b/vlib/v/compiler_tests/assert_failure_values_test.v
+@@ -32,6 +32,18 @@ fn test_failed_assert_reports_operands_with_hidden_calls_once() {
+ 	assert output.contains('calls: 4\n'), output
+ }
+ 
++// test_failed_assert_continues_in_generic_functions checks `@[assert_continues]` on a generic
++// function and on a method of a generic struct.
++fn test_failed_assert_continues_in_generic_functions() {
++	result := run_assert_failure_source('continues_generic.v')
++	assert result.exit_code == 0, result.output
++	output := result.output.replace('\r\n', '\n')
++	assert output.contains('   left value: a = 1\n  right value: b = 2\n'), output
++	assert output.contains('   left value: a = a\n  right value: b = b\n'), output
++	assert output.contains('   left value: b.value = 3\n  right value: value = 4\n'), output
++	assert output.trim_space().ends_with('done'), output
++}
++
+ const assert_cases_dir = os.join_path(os.vtmp_dir(), 'v_assert_cases_${os.getpid()}')
+ 
+ fn testsuite_begin() {
+diff --git a/vlib/v/compiler_tests/testdata/assert_failure/continues_generic.v b/vlib/v/compiler_tests/testdata/assert_failure/continues_generic.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..f2aabe273fe8bd1747b94b8e91c348361c32f741
+--- /dev/null
++++ b/vlib/v/compiler_tests/testdata/assert_failure/continues_generic.v
+@@ -0,0 +1,20 @@
++struct Box[T] {
++	value T
++}
++
++@[assert_continues]
++fn (b Box[T]) check(value T) {
++	assert b.value == value
++}
++
++@[assert_continues]
++fn check[T](a T, b T) {
++	assert a == b
++}
++
++fn main() {
++	check(1, 2)
++	check('a', 'b')
++	Box[int]{3}.check(4)
++	println('done')
++}
+diff --git a/vlib/v/gen/c/fn.v b/vlib/v/gen/c/fn.v
+index 8dd34187e40f12e157b486d2630626cc87982c02..115fd03f2c092fdc493299dd4ffa0e1012de8ebd 100644
+--- a/vlib/v/gen/c/fn.v
++++ b/vlib/v/gen/c/fn.v
+@@ -6139,7 +6139,8 @@ fn (mut g FlatGen) gen_fn_in_module(node_id flat.NodeId, node flat.Node, module_
+ 	} else {
+ 		g.tc.cur_file
+ 	}
+-	g.cur_fn_assert_continues = g.tc.declaration_has_attribute(node_id, 'assert_continues')
++	// The attributes of an instance of a generic function are found through its source position.
++	g.cur_fn_assert_continues = g.fn_decl_attributes(node_id).any(cgen_attr_name_view(it) == 'assert_continues')
+ 	g.cur_fn_manualfree = node.skip_ownership_drops()
+ 		|| g.tc.declaration_has_attribute(node_id, 'manualfree')
+ 		|| g.tc.ownership_fn_keeps_value_semantics(node)

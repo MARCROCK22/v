@@ -1,0 +1,27 @@
+diff --git a/vlib/v/types/checker.v b/vlib/v/types/checker.v
+index c2f9036..84e8d18 100644
+--- a/vlib/v/types/checker.v
++++ b/vlib/v/types/checker.v
+@@ -8186,6 +8186,8 @@ fn (tc &TypeChecker) private_declaration_any_file(name string) ?DeclarationVisib
+ 	if visibility := tc.declaration_visibility_candidate(visible_mutation_fn_lookup_name(declaration_name)) {
+ 		return tc.private_visibility_or_none(visibility)
+ 	}
++	// `Item.str` without its module is a method of main. It is not the one of `other.Item`.
++	names_main := declaration_name.starts_with('main.')
+ 	mut shortened := declaration_name
+ 	for {
+ 		dot := shortened.index_u8(`.`)
+@@ -8197,10 +8199,10 @@ fn (tc &TypeChecker) private_declaration_any_file(name string) ?DeclarationVisib
+ 			break
+ 		}
+ 		shortened = tail
+-		if visibility := tc.declaration_visibility_candidate(shortened) {
+-			return tc.private_visibility_or_none(visibility)
++		visibility := tc.declaration_visibility_candidate(shortened) or {
++			tc.declaration_visibility_candidate(visible_mutation_fn_lookup_name(shortened)) or { continue }
+ 		}
+-		visibility := tc.declaration_visibility_candidate(visible_mutation_fn_lookup_name(shortened)) or { continue }
++		if !names_main && visibility.module_name in ['', 'main'] { continue }
+ 		return tc.private_visibility_or_none(visibility)
+ 	}
+ 	return none

@@ -1,0 +1,5 @@
+     Left value (len: 7): `[Id(1)]`
+    Right value (len: 7): `[Id(9)]`
+        Message: x: [Id(1)]
+     Left value (len: 5): `Id(1)`
+    Right value (len: 5): `Id(2)`

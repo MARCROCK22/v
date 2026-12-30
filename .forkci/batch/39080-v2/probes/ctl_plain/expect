@@ -1,0 +1,28 @@
+FAIL: fn main.check: assert a == Plain(2)
+   left value: a = 1
+  right value: Plain(2) = 2
+FAIL: fn main.check: assert b == [Plain(2)]
+   left value: b = [1]
+  right value: [Plain(2)] = [2]
+FAIL: fn main.check: assert c == Named{4}
+   left value: c = named 3
+  right value: Named{4} = named 4
+FAIL: fn main.check: assert d == [Named{6}]
+   left value: d = [named 5]
+  right value: [Named{6}] = [named 6]
+FAIL: fn main.check: assert s == 'y'
+   left value: s = x
+  right value: 'y' = y
+FAIL: fn main.check: assert [s] == ['z']
+   left value: [s] = ['x']
+  right value: ['z']
+FAIL: fn main.check: assert r == `q`
+   left value: r = `r`
+  right value: `q`
+FAIL: fn main.check: assert t == false
+   left value: t = true
+  right value: false
+FAIL: fn main.check: assert e == .blue
+   left value: e = red
+  right value: .blue = blue
+done

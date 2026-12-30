@@ -1,0 +1,91 @@
+diff --git a/vlib/v/compiler_tests/autofree_json2_hook_call_test.v b/vlib/v/compiler_tests/autofree_json2_hook_call_test.v
+index a3ef72244be111365a6891cb1c4b15add35afed7..db79405861b55e207d146a4909a6b3123bdf46e2 100644
+--- a/vlib/v/compiler_tests/autofree_json2_hook_call_test.v
++++ b/vlib/v/compiler_tests/autofree_json2_hook_call_test.v
+@@ -46,3 +46,51 @@ fn test_autofree_does_not_redirect_module_calls_to_main() {
+ 	result := os.exec([@VEXE, '-autofree', '-gc', 'none', 'run', dir])
+ 	assert result.exit_code == 0, result.output
+ }
++
++// An instance of a generic function of a module calls the `str` method of the type of main.
++fn test_autofree_module_calls_methods_of_main_types() {
++	dir := os.join_path(os.vtmp_dir(), 'autofree_main_method_${os.getpid()}')
++	os.mkdir_all(os.join_path(dir, 'show'))!
++	defer { os.rmdir_all(dir) or {} }
++	os.write_file(os.join_path(dir, 'v.mod'), "Module { name: 'main_method' }\n")!
++	os.write_file(os.join_path(dir, 'show', 'show.v'), "module show
++
++pub fn text[T](x T) string {
++	return '\${x}, ' + x.str()
++}
++")!
++	os.write_file(os.join_path(dir, 'main.v'), "module main
++
++import show
++
++type Id = int
++
++fn (i Id) str() string {
++	return 'Id(\${int(i)})'
++}
++
++type Tag = string
++
++fn (t Tag) str() string {
++	return '#' + string(t)
++}
++
++struct Point {
++	x int
++}
++
++fn (p Point) str() string {
++	return 'point \${p.x}'
++}
++
++fn main() {
++	println(show.text(Id(1)))
++	println(show.text(Tag('a')))
++	println(show.text(Point{2}))
++}
++")!
++	result := os.exec([@VEXE, '-autofree', 'run', dir])
++	assert result.exit_code == 0, result.output
++	assert result.output.trim_space().split_into_lines() == ['Id(1), Id(1)', '#a, #a',
++		'point 2, point 2'], result.output
++}
+diff --git a/vlib/v/gen/c/fn.v b/vlib/v/gen/c/fn.v
+index 8dd34187e40f12e157b486d2630626cc87982c02..42afcdc6f9f7470f1c24ddac482ed52d086607c6 100644
+--- a/vlib/v/gen/c/fn.v
++++ b/vlib/v/gen/c/fn.v
+@@ -2247,13 +2247,13 @@ fn (mut g FlatGen) direct_call_name_uncached(name string) string {
+ 			return legacy_c_name
+ 		}
+ 	}
+-	// Comptime-expanded calls in a library module can name a method of a
+-	// main-module type without the `main.` qualifier (e.g. `Name.from_json_string`).
+-	// Under -autofree its definition is `main__Name_from_json_string`.
++	// Comptime-expanded calls and instances of generic functions in a library module can
++	// name a method of a main-module type without the `main.` qualifier (e.g.
++	// `Name.from_json_string`). Under -autofree its definition is `main__Name_from_json_string`.
+ 	if g.tc.autofree_mode && g.tc.cur_module !in ['', 'main'] {
+ 		legacy_name := name.trim_string_left('main.')
+ 		if legacy_name.count('.') == 1
+-			&& flat.source_type_id(legacy_name.all_before('.')) in g.tc.structs {
++			&& g.is_type_with_methods(flat.source_type_id(legacy_name.all_before('.'))) {
+ 			candidate := g.qualified_fn_name_in_module_c('main', legacy_name)
+ 			if candidate != g.cname(name) && g.c_fn_symbol_exists(candidate) {
+ 				return candidate
+@@ -2263,6 +2263,12 @@ fn (mut g FlatGen) direct_call_name_uncached(name string) string {
+ 	return g.cname(name)
+ }
+ 
++// is_type_with_methods reports whether `name_id` is a struct, an alias, a sum type or an enum.
++fn (g &FlatGen) is_type_with_methods(name_id u32) bool {
++	return name_id in g.tc.structs || g.tc.type_aliases.contains(name_id)
++		|| g.tc.sum_types.contains(name_id) || name_id in g.tc.enum_names
++}
++
+ fn (g &FlatGen) enum_method_c_name_in_module(module_name string, name string) ?string {
+ 	// Most direct calls are plain functions. Reject them before selecting a
+ 	// context or probing a cache; self-host cgen reaches this path hundreds of

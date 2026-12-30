@@ -1,0 +1,9 @@
+param ok
+cast ok
+loop ok
+ref ok
+option ok
+closure ok
+local ok
+field ok
+main 4

@@ -1,0 +1,7 @@
+BASE_SHA=8b5595c7eeecc1e94fedbda81ae32bc64e9a4a28
+BASE_RUN_CFG=52624607664
+OSES='ubuntu-24.04'
+FLAGS='default|-cc gcc|-autofree|-no-parallel'
+NEW_PROD=0
+NEAR='vlib/v/compiler_tests/assert_failure_output_order_test.v vlib/v/compiler_tests/test_suite_hook_file_result_test.v vlib/v/compiler_tests/test_file_harness_codegen_test.v vlib/v/tests/generics vlib/v/gen/c'
+

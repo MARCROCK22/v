@@ -1,0 +1,5 @@
+Val(Plain(1)) Val(Plains([2])) Val(Other(named 3)) Val(Point{     x: 4 })
+1 1 2
+[2] 1
+named 3 3
+5 5 6

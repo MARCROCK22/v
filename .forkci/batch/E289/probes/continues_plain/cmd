@@ -1,0 +1,1 @@
+"$V" $F -o ./prog . && { ./prog 2> err; echo "rc $?"; grep -aoE 'FAIL.*' err; true; }

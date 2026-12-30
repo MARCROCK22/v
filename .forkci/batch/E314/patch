@@ -1,0 +1,79 @@
+diff --git a/vlib/v/compiler_tests/type_checker_errors_test.v b/vlib/v/compiler_tests/type_checker_errors_test.v
+index dbea7c3c4e596d3a7107f1092cd4f39446f186c8..91b01be6c3f2b450355ad0cb1666eb07d58d2f4b 100644
+--- a/vlib/v/compiler_tests/type_checker_errors_test.v
++++ b/vlib/v/compiler_tests/type_checker_errors_test.v
+@@ -447,6 +447,8 @@ fn test_type_checker_reports_core_semantic_errors() {
+ 		TypeCheckerRejection{'nested_local_redefinition', 'fn main() {\n\ta := 10\n\t{\n\t\ta := 20\n\t}\n}\n', 'redefinition of `a`'},
+ 		TypeCheckerRejection{'bad_container_recursive_alias', 'type A = []A\n\nfn main() {}\n', 'recursive declarations of aliases are not allowed - the alias `A` is used in the array'},
+ 		TypeCheckerRejection{'bad_cyclic_recursive_aliases', 'type A = B\ntype B = A\n\nfn main() {}\n', 'alias `A` forms a cycle through `B`'},
++		TypeCheckerRejection{'bad_cyclic_array_aliases', 'type A = []B\ntype B = []A\n\nfn main() {}\n', 'alias `A` forms a cycle through `[]B`'},
++		TypeCheckerRejection{'bad_cyclic_map_aliases', 'type A = map[string]B\ntype B = [2]&A\n\nfn main() {}\n', 'alias `B` forms a cycle through `[2]&A`'},
+ 		// Regression tests for the post-PR review fixes: fixed-array literals must match
+ 		// the expected fixed length, and genuine fixed-array if-branches of different
+ 		// lengths must mismatch — while bare array literals stay length-agnostic.
+diff --git a/vlib/v/types/checker.v b/vlib/v/types/checker.v
+index c2f90368a2aa491c8c6a672b4494d0acbeabe767..eada91c2bda7ac027e917555a7e281bc6a41f60e 100644
+--- a/vlib/v/types/checker.v
++++ b/vlib/v/types/checker.v
+@@ -4615,7 +4615,8 @@ fn (mut tc TypeChecker) check_alias_declaration_cycles_of(entries []i32, start_m
+ 			continue
+ 		}
+ 		target_id := trimmed_source_type_id(node.typ)
+-		if !flat.source_type_syntax(target_id).named_type() || !tc.alias_chain_reaches(qname_id, target_id, 0) {
++		mut seen := []u32{}
++		if !tc.alias_target_reaches(qname_id, qname_id, target_id, false, mut seen) {
+ 			continue
+ 		}
+ 		tc.recursive_alias_names[name_id] = true
+@@ -4631,21 +4632,42 @@ fn (mut tc TypeChecker) check_alias_declaration_cycles_of(entries []i32, start_m
+ 	}
+ }
+ 
+-fn (tc &TypeChecker) alias_chain_reaches(start u32, current u32, depth int) bool {
+-	mut dependency_id := current
+-	if !tc.type_aliases.contains(dependency_id) && !flat.source_type_shape(current).has(.dotted) {
+-		if flat.source_type_shape(start).has(.dotted) {
+-			dependency_id = flat.source_type_composition_two(.qualified, flat.source_type_syntax(start).qualifier(), current)
+-		}
++// alias_target_reaches reports whether `type_id`, the target of the alias `owner`, leads back to
++// the alias `start`. This is `type A = B` with `type B = A`, and the same through the elements of arrays and
++// maps, like `type A = []B` with `type B = map[string]A`.
++fn (tc &TypeChecker) alias_target_reaches(start u32, owner u32, type_id u32, in_container bool, mut seen []u32) bool {
++	clean_id := trimmed_source_type_id(type_id)
++	shape := flat.source_type_shape(clean_id)
++	syntax := flat.source_type_syntax(clean_id)
++	if shape.has(.array_type) || (in_container && shape.has(.pointer)) {
++		return tc.alias_target_reaches(start, owner, syntax.raw_base(), true, mut seen)
++	}
++	if shape.has(.leading_bracket) {
++		return syntax.first_bracket_closed()
++			&& tc.alias_target_reaches(start, owner, syntax.first_bracket_base(), true, mut seen)
++	}
++	if shape.has(.map_type) {
++		return syntax.bracket_closed()
++			&& (tc.alias_target_reaches(start, owner, syntax.bracket_raw_inner(), true, mut seen)
++			|| tc.alias_target_reaches(start, owner, syntax.bracket_suffix(), true, mut seen))
++	}
++	if !syntax.named_type() {
++		return false
++	}
++	mut dependency_id := clean_id
++	if !shape.has(.dotted) && flat.source_type_shape(owner).has(.dotted) {
++		// A bare name is one of the module of `owner`, never an alias of main.
++		dependency_id = flat.source_type_composition_two(.qualified, flat.source_type_syntax(owner).qualifier(), clean_id)
+ 	}
+ 	if dependency_id == start {
+ 		return true
+ 	}
+-	if depth >= tc.type_aliases.ids.len {
++	if dependency_id in seen {
+ 		return false
+ 	}
+-	target := trimmed_source_type_id(tc.type_aliases.type_id(dependency_id) or { return false })
+-	return flat.source_type_syntax(target).named_type() && tc.alias_chain_reaches(start, target, depth + 1)
++	target := tc.type_aliases.type_id(dependency_id) or { return false }
++	seen << dependency_id
++	return tc.alias_target_reaches(start, dependency_id, target, in_container, mut seen)
+ }
+ 
+ fn recursive_alias_container(name_id u32, type_id u32) string {

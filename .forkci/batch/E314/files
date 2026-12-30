@@ -1,0 +1,2 @@
+vlib/v/compiler_tests/type_checker_errors_test.v
+vlib/v/types/checker.v

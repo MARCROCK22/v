@@ -1,0 +1,176 @@
+diff --git a/vlib/v/tests/autofree_method_of_generic_call_test.v b/vlib/v/tests/autofree_method_of_generic_call_test.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..4fae32e0d4a1fc239f777fb7fdee09b613a74cf0
+--- /dev/null
++++ b/vlib/v/tests/autofree_method_of_generic_call_test.v
+@@ -0,0 +1,119 @@
++// vtest vflags: -autofree
++// In a generic function, `text(wrap(x).str())` was an `undefined ident: x` error with -autofree:
++// a parameter or a local `x` is an argument of a generic call, and a method of its result gives the
++// argument of another call.
++// Here `same` has no instance for a string: with one, `same(x).str()` of an int is the bug #38921.
++struct Holder[T] {
++	value T
++}
++
++fn (h Holder[T]) get() T {
++	return h.value
++}
++
++fn (h Holder[T]) text() string {
++	return text(wrap(h.value).str())
++}
++
++fn text(s string) string {
++	return s
++}
++
++fn length(n int) int {
++	return n
++}
++
++fn wrap[T](x T) []T {
++	return [x]
++}
++
++fn same[T](x T) T {
++	return x
++}
++
++fn hold[T](x T) Holder[T] {
++	return Holder[T]{
++		value: x
++	}
++}
++
++fn text_of_array[T](x T) string {
++	return text(wrap(x).str())
++}
++
++fn text_of_value[T](x T) string {
++	return text(same(x).str())
++}
++
++fn text_of_nested_call[T](x T) string {
++	return text(wrap(same(x)).str())
++}
++
++fn text_of_method_result[T](x T) string {
++	return text(hold(x).get().str())
++}
++
++fn text_of_local[T](x T) string {
++	y := x
++	return text(wrap(y).str())
++}
++
++fn text_of_mut_param[T](mut items []T) string {
++	items << items[0]
++	return text(wrap(items).str())
++}
++
++fn length_of_text[T](x T) int {
++	return length(wrap(x).str().len)
++}
++
++fn join_all[T](items []T) string {
++	return text(same(items).map(it.str()).join('-'))
++}
++
++fn text_of_map[T](x T) string {
++	return [1, 2].map(wrap(x).str()).join('-')
++}
++
++// `copy_of` has only an instance for a string, for the reason above.
++fn copy_of[T](x T) T {
++	return x
++}
++
++fn join_copies[T](x T) string {
++	return [1, 2].map(copy_of(x)).join('-')
++}
++
++fn text_of_each[T](items []T) string {
++	mut texts := []string{}
++	for item in items {
++		texts << text(wrap(item).str())
++	}
++	return texts.join(' ')
++}
++
++fn test_method_of_a_generic_call_with_a_parameter() {
++	assert text_of_array(1) == '[1]'
++	assert text_of_array('a') == "['a']"
++	assert text_of_value(2) == '2'
++	assert text_of_value(true) == 'true'
++	assert text_of_nested_call(3) == '[3]'
++	assert text_of_method_result(4) == '4'
++	assert hold(5).text() == '[5]'
++	assert length_of_text(12) == 4
++	mut items := [6]
++	assert text_of_mut_param(mut items) == '[[6, 6]]'
++}
++
++fn test_method_of_a_generic_call_with_a_local() {
++	assert text_of_local(1) == '[1]'
++	assert text_of_local('a') == "['a']"
++	assert join_all([1, 2]) == '1-2'
++	assert text_of_each([1, 2]) == '[1] [2]'
++}
++
++fn test_generic_call_with_a_parameter_in_map() {
++	assert text_of_map(1) == '[1]-[1]'
++	assert text_of_map('a') == "['a']-['a']"
++	assert join_copies('a') == 'a-a'
++}
+diff --git a/vlib/v/types/checker_tail.v b/vlib/v/types/checker_tail.v
+index fafbec7a3b4e733df8ceae9f0895e8ab8700207e..fbc3577480acaad63f84e0eb1ae368818fc14030 100644
+--- a/vlib/v/types/checker_tail.v
++++ b/vlib/v/types/checker_tail.v
+@@ -9679,6 +9679,28 @@ fn (tc &TypeChecker) collection_receiver_method(candidate Type, receiver &Type,
+ 	return none
+ }
+ 
++// check_node_for_type checks `id` to learn its type. The transformer also asks for the types of
++// calls, after the bodies are checked. No function scope is open then, so the parameter `x` of
++// `wrap(x).str()` would be an undefined ident: such a check reports nothing.
++fn (mut tc TypeChecker) check_node_for_type(id flat.NodeId) {
++	bodies_are_checked := tc.trust_checked_expr_types || tc.check_concrete_generic_bodies
++		|| tc.monomorphize_for_diagnostics
++	if !bodies_are_checked || tc.fn_context.node_id >= 0 {
++		tc.check_node(id)
++		return
++	}
++	saved_diagnostic_fast := tc.valid_diagnostic_fast
++	error_count := tc.errors.len
++	notice_count := tc.notices.len
++	pending_count := tc.pending_ierror_errors.len
++	tc.valid_diagnostic_fast = true
++	tc.check_node(id)
++	tc.valid_diagnostic_fast = saved_diagnostic_fast
++	tc.errors.trim(error_count)
++	tc.notices.trim(notice_count)
++	tc.pending_ierror_errors.trim(pending_count)
++}
++
+ @[direct_array_access]
+ fn (mut tc TypeChecker) resolve_call_info_uncached(id flat.NodeId, node flat.Node) ?CallInfo {
+ 	fn_node := tc.first_child_node(&node)?
+@@ -9797,7 +9819,7 @@ fn (mut tc TypeChecker) resolve_call_info_uncached(id flat.NodeId, node flat.Nod
+ 				false
+ 			}
+ 			if !checked {
+-				tc.check_node(base_id)
++				tc.check_node_for_type(base_id)
+ 				tc.receiver_checked_by_resolve[int(base_id)] = true
+ 			}
+ 		}
+@@ -19160,7 +19182,7 @@ fn (mut tc TypeChecker) array_map_return_elem_type(node flat.Node) Type {
+ 		$if ownership ? {
+ 			tc.ownership_begin_suppressed_checks()
+ 		}
+-		tc.check_node(arg_id)
++		tc.check_node_for_type(arg_id)
+ 		$if ownership ? {
+ 			tc.ownership_end_suppressed_checks()
+ 		}

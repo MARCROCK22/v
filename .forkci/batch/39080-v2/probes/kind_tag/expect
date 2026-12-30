@@ -1,0 +1,10 @@
+FAIL: fn main.check: assert a == Tag('b')
+   left value: a = #a
+  right value: Tag('b') = #b
+FAIL: fn main.check: assert a == b
+   left value: a = #a
+  right value: b = #b
+FAIL: fn main.check: assert [a] == [b, a]
+   left value: [a] = [#a]
+  right value: [b, a] = [#b, #a]
+done

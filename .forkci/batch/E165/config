@@ -1,0 +1,8 @@
+BASE_SHA=8b5595c7eeecc1e94fedbda81ae32bc64e9a4a28
+BASE_RUN_CFG=52624607664
+OSES='ubuntu-24.04'
+FLAGS='default|-autofree|-autofree -gc none'
+PROBE_FLAGS='default|-autofree'
+NEW_PROD=0
+NEAR='vlib/v/compiler_tests/autofree_call_resolution_test.v vlib/v/compiler_tests/autofree_call_result_arg_test.v vlib/v/compiler_tests/autofree_string_alias_return_test.v vlib/v/compiler_tests/autofree_literal_and_generic_temporary_args_test.v vlib/v/tests/autofree_cross_module_generic_destructor_test.v vlib/v/tests/autofree_module_method vlib/v/tests/autofree_interface_of_alias_test.v vlib/v/tests/autofree_comptime_methods_generic_map_test.v vlib/v/gen/c vlib/json2/tests'
+

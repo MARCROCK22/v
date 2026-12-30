@@ -1,0 +1,10 @@
+FAIL: fn main.check: assert a == Level(2)
+   left value: a = level 1
+  right value: Level(2) = level 2
+FAIL: fn main.check: assert a == b
+   left value: a = level 1
+  right value: b = level 2
+FAIL: fn main.check: assert [a] == [b, a]
+   left value: [a] = [level 1]
+  right value: [b, a] = [level 2, level 1]
+done
