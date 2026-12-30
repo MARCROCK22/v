@@ -1,0 +1,4 @@
+"$V" $F run . 2> err.log
+rc=$?
+grep -aE -A4 'error:|panic|signal|Address' err.log | head -40 >&2
+exit $rc
