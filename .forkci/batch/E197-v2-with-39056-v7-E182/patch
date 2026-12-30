@@ -1,0 +1,851 @@
+diff --git a/vlib/v/compiler_tests/noalloc_contract_test.v b/vlib/v/compiler_tests/noalloc_contract_test.v
+index d43787ad0c..071f3dbbdc 100644
+--- a/vlib/v/compiler_tests/noalloc_contract_test.v
++++ b/vlib/v/compiler_tests/noalloc_contract_test.v
+@@ -380,6 +380,31 @@ fn main() { _ = identity[int](2) }
+ 			source:   '@[noalloc]
+ fn stringify[T](value T) string { return value.str() }
+ fn main() { _ = stringify[int](2) }
++'
++		}
++		NoallocCase{
++			name:     'generic_method_with_type_arguments'
++			accepted: true
++			source:   'enum Color { red green }
++type Value = Color | int
++struct Point { n int }
++fn (c Color) num[T](x T) int { return int(x) + 1 }
++fn (v Value) num[T](x T) int { return int(x) + 2 }
++fn (p Point) num[T](x T) int { return int(x) + p.n }
++@[noalloc]
++fn handler(c Color, v Value, p Point) int { return c.num[int](1) + v.num[int](1) + p.num[int](1) }
++fn main() { _ = handler(Color.green, Value(1), Point{}) }
++'
++		}
++		NoallocCase{
++			name:     'generic_method_value'
++			accepted: false
++			isolated: true
++			source:   'enum Color { red green }
++fn (c Color) num[T](x T) int { return int(x) + 1 }
++@[noalloc]
++fn handler(c Color) int { method := c.num[int]; return method(1) }
++fn main() { _ = handler(Color.green) }
+ '
+ 		}
+ 		NoallocCase{
+diff --git a/vlib/v/compiler_tests/nosuspend_contract_test.v b/vlib/v/compiler_tests/nosuspend_contract_test.v
+index 21a31329b0..e047a81c51 100644
+--- a/vlib/v/compiler_tests/nosuspend_contract_test.v
++++ b/vlib/v/compiler_tests/nosuspend_contract_test.v
+@@ -27,6 +27,31 @@ fn test_nosuspend_contracts_in_build_and_check() {
+ 			accepted: true
+ 			source:   'fn double(n int) int { return n * 2 }\n@[nosuspend]\nfn handler(n int) int { return double(n) + 1 }\nfn main() { _ = handler(2) }\n'
+ 		},
++		NosuspendCase{
++			name:     'generic_method_with_type_arguments'
++			accepted: true
++			source:   'enum Color { red green }
++type Value = Color | int
++struct Point { n int }
++fn (c Color) num[T](x T) int { return int(x) + 1 }
++fn (v Value) num[T](x T) int { return int(x) + 2 }
++fn (p Point) num[T](x T) int { return int(x) + p.n }
++@[nosuspend]
++fn handler(c Color, v Value, p Point) int { return c.num[int](1) + v.num[int](1) + p.num[int](1) }
++fn main() { _ = handler(Color.green, Value(1), Point{}) }
++'
++		},
++		NosuspendCase{
++			name:     'generic_method_value'
++			accepted: false
++			isolated: true
++			source:   'enum Color { red green }
++fn (c Color) num[T](x T) int { return int(x) + 1 }
++@[nosuspend]
++fn handler(c Color) int { method := c.num[int]; return method(1) }
++fn main() { _ = handler(Color.green) }
++'
++		},
+ 		NosuspendCase{
+ 			name:     'direct_spawn'
+ 			accepted: false
+diff --git a/vlib/v/gen/c/fn.v b/vlib/v/gen/c/fn.v
+index 8dd34187e4..f47930e447 100644
+--- a/vlib/v/gen/c/fn.v
++++ b/vlib/v/gen/c/fn.v
+@@ -4649,6 +4649,18 @@ fn selector_has_builtin_value_type(type_id u32) bool {
+ 			&& flat.source_type_shape(type_id).has(.builtin_alias))
+ }
+ 
++// method_value_instance is the instance of a generic method that the selector `id` of
++// a value names, `Color[int].tag` for `c.tag[int]` (see
++// types.TypeChecker.remember_method_value_call), and none for any other selector.
++fn (g &FlatGen) method_value_instance(id flat.NodeId, receiver_name_id u32, method string) ?string {
++	name := g.resolved_call_name(id) or { return none }
++	if !name.ends_with('].${method}') || name !in g.tc.fn_param_types
++		|| name == '${flat.source_type_name(receiver_name_id)}.${method}' {
++		return none
++	}
++	return name
++}
++
+ // gen_method_value_closure handles a method used as a *value* (e.g. `game.draw`
+ // passed where a `fn ()` callback is expected) rather than called. A plain struct
+ // field access can't represent the bound receiver, so it stores the receiver in a
+@@ -4676,7 +4688,9 @@ fn (mut g FlatGen) gen_method_value_closure(selector_id flat.NodeId, base_id fla
+ 		receiver_name_id = clean.source_type_id()
+ 	} else if clean is types.Interface {
+ 		receiver_name_id = clean.source_type_id()
+-		is_interface_receiver = true
++		// The instance of a generic method of an interface is not dispatched.
++		instance := g.method_value_instance(selector_id, receiver_name_id, method)
++		is_interface_receiver = instance == none
+ 	} else if clean is types.Alias {
+ 		receiver_name_id = clean.source_type_id()
+ 		base_receiver_name_id := clean.base_type.source_type_id()
+@@ -4697,6 +4711,9 @@ fn (mut g FlatGen) gen_method_value_closure(selector_id flat.NodeId, base_id fla
+ 				receiver_name_id = flat.source_type_id(alias_method.all_before_last('.'))
+ 			}
+ 		}
++	} else if (clean is types.Enum || clean is types.SumType)
++		&& g.method_value_instance(selector_id, clean.source_type_id(), method) != none {
++		receiver_name_id = clean.source_type_id()
+ 	} else {
+ 		alias_method := g.find_alias_method(clean.source_type_id(), method) or { return false }
+ 		receiver_name_id = flat.source_type_id(alias_method.all_before_last('.'))
+diff --git a/vlib/v/tests/generics/generic_method_value_type_args_test.v b/vlib/v/tests/generics/generic_method_value_type_args_test.v
+index 719d8607ad..ff52b68fac 100644
+--- a/vlib/v/tests/generics/generic_method_value_type_args_test.v
++++ b/vlib/v/tests/generics/generic_method_value_type_args_test.v
+@@ -66,6 +66,57 @@ fn test_a_generic_method_value_is_passed_as_a_function() {
+ 	assert apply(h.first[int], [4, 5]) == 4
+ }
+ 
++// https://github.com/vlang/v/issues/39177
++enum Color {
++	red
++	blue
++}
++
++fn (c Color) tag[T](x T) string {
++	return '${c}:${x}'
++}
++
++type ColorOrInt = Color | int
++
++fn (c ColorOrInt) label[T](x T) string {
++	return if c is Color { 'color:${x}' } else { 'int:${x}' }
++}
++
++interface Titled {
++	title string
++}
++
++fn (t Titled) quoted[T](x T) string {
++	return '${t.title}:${x}'
++}
++
++struct Book {
++	title string
++}
++
++type Offset = int
++
++fn (o Offset) add[T](x T) string {
++	return '${int(o)}+${x}'
++}
++
++fn test_a_generic_method_value_binds_a_receiver_that_is_no_struct() {
++	mut c := Color.blue
++	tag := c.tag[int]
++	c = .red
++	assert tag(5) == 'blue:5'
++	assert c.tag[string]('x') == 'red:x'
++	color_or_int := ColorOrInt(c)
++	label := color_or_int.label[int]
++	assert label(5) == 'color:5'
++	titled := Titled(Book{ title: 'b' })
++	quoted := titled.quoted[int]
++	assert quoted(5) == 'b:5'
++	offset := Offset(3)
++	add := offset.add[string]
++	assert add('x') == '3+x'
++}
++
+ fn test_a_constrained_generic_method_value_takes_a_type_of_its_constraint() {
+ 	h := Host{}
+ 	l := h.longest[User]
+@@ -88,3 +139,67 @@ fn test_a_generic_method_value_binds_a_pointer_receiver() {
+ 	tagged := h.tagged[int]
+ 	assert tagged(5) == '3:5'
+ }
++
++type HostOrInt = Host | int
++
++fn narrowed_by_is(x HostOrInt) string {
++	if x is Host {
++		tagged := x.tagged[int]
++		return tagged(5)
++	}
++	return 'int'
++}
++
++fn narrowed_by_match(x HostOrInt) string {
++	return match x {
++		Host {
++			tagged := x.tagged[int]
++			tagged(5)
++		}
++		int {
++			'int'
++		}
++	}
++}
++
++fn narrowed_by_a_return(x HostOrInt) string {
++	if x !is Host {
++		return 'int'
++	}
++	tagged := x.tagged[int]
++	return tagged(5)
++}
++
++fn narrowed_option(x ?Host) string {
++	if x != none {
++		tagged := x.tagged[int]
++		return tagged(5)
++	}
++	return 'none'
++}
++
++fn narrowed_argument(x HostOrInt) int {
++	return if x is Host { apply(x.first[int], [4, 5]) } else { 0 }
++}
++
++fn narrowed_call(x HostOrInt) string {
++	return if x is Host { x.tagged[int](5) + x.tagged('s') } else { 'int' }
++}
++
++fn test_a_generic_method_value_binds_a_narrowed_receiver() {
++	h := Host{
++		offset: 3
++	}
++	assert narrowed_by_is(h) == '3:5'
++	assert narrowed_by_match(h) == '3:5'
++	assert narrowed_by_a_return(h) == '3:5'
++	assert narrowed_option(h) == '3:5'
++	assert narrowed_argument(h) == 4
++	assert narrowed_by_is(1) == 'int'
++	assert narrowed_option(none) == 'none'
++}
++
++fn test_a_generic_method_with_type_arguments_is_called_on_a_narrowed_receiver() {
++	assert narrowed_call(Host{ offset: 3 }) == '3:53:s'
++	assert narrowed_call(1) == 'int'
++}
+diff --git a/vlib/v/tests/generics/generics_from_modules/genericmodule/equality.v b/vlib/v/tests/generics/generics_from_modules/genericmodule/equality.v
+index 313148a2a6..551cd0afd4 100644
+--- a/vlib/v/tests/generics/generics_from_modules/genericmodule/equality.v
++++ b/vlib/v/tests/generics/generics_from_modules/genericmodule/equality.v
+@@ -76,3 +76,32 @@ pub fn own_records() []Record {
+ 		name: 'own'
+ 	}]
+ }
++
++// Holder keeps a value.
++pub struct Holder[T] {
++pub:
++	value T
++}
++
++// pass returns `u`.
++pub fn (h Holder[T]) pass[U](u U) U {
++	return u
++}
++
++// own_label passes a Detail of this module through a method named without a call.
++pub fn own_label[A](a A) string {
++	h := Holder[A]{
++		value: a
++	}
++	pass := h.pass[Detail]
++	return pass(Detail{ label: 'own' }).label
++}
++
++// passed passes `a` through a method named without a call.
++pub fn passed[A](a A) A {
++	h := Holder[A]{
++		value: a
++	}
++	pass := h.pass[A]
++	return pass(a)
++}
+diff --git a/vlib/v/tests/generics/generics_from_modules/method_value_in_generic_body_test.v b/vlib/v/tests/generics/generics_from_modules/method_value_in_generic_body_test.v
+index f9700c4691..70c3f57e4a 100644
+--- a/vlib/v/tests/generics/generics_from_modules/method_value_in_generic_body_test.v
++++ b/vlib/v/tests/generics/generics_from_modules/method_value_in_generic_body_test.v
+@@ -11,3 +11,15 @@ fn test_a_method_of_a_generic_struct_of_another_module_named_without_a_call_in_a
+ 	assert peek(genericmodule.box(6)) == 6
+ 	assert peek(genericmodule.box('six')) == 'six'
+ }
++
++// Detail has the name of a type of genericmodule.
++struct Detail {
++	n int
++}
++
++fn test_a_type_argument_that_has_the_name_of_a_type_of_the_other_module() {
++	assert genericmodule.own_label(5) == 'own'
++	assert genericmodule.own_label(Detail{6}) == 'own'
++	assert genericmodule.passed(Detail{7}).n == 7
++	assert genericmodule.passed([Detail{8}])[0].n == 8
++}
+diff --git a/vlib/v/tests/generics/method_value_in_generic_body_test.v b/vlib/v/tests/generics/method_value_in_generic_body_test.v
+index 5b81354027..ca95d88a5e 100644
+--- a/vlib/v/tests/generics/method_value_in_generic_body_test.v
++++ b/vlib/v/tests/generics/method_value_in_generic_body_test.v
+@@ -103,3 +103,158 @@ fn test_a_promoted_method_named_without_a_call_in_a_generic_body() {
+ 		item: 9
+ 	}) == 'base 2'
+ }
++
++struct Host {
++	offset int
++}
++
++fn (h Host) tagged[T](x T) string {
++	return '${h.offset}:${x}'
++}
++
++fn (h Host) first[T](xs []T) T {
++	return xs[0]
++}
++
++fn (b Box[T]) paired[U](u U) string {
++	return '${b.item}/${T.name}/${u}/${U.name}'
++}
++
++struct HostUser {
++	Host
++	names []string
++}
++
++fn written_type[A](a A) string {
++	b := Box[string]{
++		item: 'q'
++	}
++	f := b.paired[int]
++	return '${f(1)} ${a}'
++}
++
++fn own_type[A](a A) string {
++	b := Box[A]{
++		item: a
++	}
++	f := b.paired[A]
++	g := b.paired[string]
++	return '${f(a)} ${g('w')}'
++}
++
++fn on_a_parameter[A](b &Box[A], h Host, a A) string {
++	f := b.paired[bool]
++	g := h.tagged[A]
++	return '${f(true)} ${g(a)}'
++}
++
++fn on_a_mut_parameter[A](mut b Box[A], mut h Host, a A) string {
++	f := b.paired[A]
++	g := h.tagged[A]
++	return '${f(a)} ${g(a)}'
++}
++
++fn as_argument[A](h Host, xs []A) A {
++	return call_with(h.first[A], xs)
++}
++
++fn stored_result[A](h Host, xs []A) string {
++	first := h.first[A]
++	x := first(xs)
++	return '${x} ${first(xs)}'
++}
++
++fn (h Host) steps[T](x T, n int) int {
++	if n == 0 {
++		return 0
++	}
++	next := h.steps[T]
++	return 1 + next(x, n - 1)
++}
++
++struct Fields {
++	n int
++	s string
++}
++
++fn steps_of[A](a A) int {
++	h := Host{}
++	f := h.steps[A]
++	return f(a, 3)
++}
++
++fn steps_of_fields[T](v T) int {
++	mut sum := 0
++	$for field in T.fields {
++		sum += steps_of(v.$(field.name))
++	}
++	return sum
++}
++
++fn call_with[A](f fn ([]A) A, xs []A) A {
++	return f(xs)
++}
++
++fn promoted[A](a A) string {
++	u := HostUser{
++		Host:  Host{4}
++		names: ['x', 'y']
++	}
++	f := u.tagged[A]
++	i := 1
++	return '${f(a)} ${u.names[i]}'
++}
++
++fn test_a_method_with_type_arguments_named_without_a_call_in_a_generic_body() {
++	assert written_type(1.5) == 'q/string/1/int 1.5'
++	assert written_type('s') == 'q/string/1/int s'
++	assert own_type(2) == '2/int/2/int 2/int/w/string'
++	assert own_type('t') == 't/string/t/string t/string/w/string'
++}
++
++fn test_the_receiver_is_a_parameter_or_embeds_the_method() {
++	assert on_a_parameter(&Box[int]{ item: 3 }, Host{7}, 5) == '3/int/true/bool 7:5'
++	assert on_a_parameter(&Box[string]{ item: 'b' }, Host{8}, 'c') == 'b/string/true/bool 8:c'
++	mut host := Host{9}
++	mut numbers := Box[int]{
++		item: 3
++	}
++	assert on_a_mut_parameter(mut numbers, mut host, 5) == '3/int/5/int 9:5'
++	mut words := Box[string]{
++		item: 'b'
++	}
++	assert on_a_mut_parameter(mut words, mut host, 'c') == 'b/string/c/string 9:c'
++	assert as_argument(Host{}, [6, 7]) == 6
++	assert as_argument(Host{}, ['d', 'e']) == 'd'
++	assert stored_result(Host{}, [6, 7]) == '6 6'
++	assert stored_result(Host{}, ['d', 'e']) == 'd d'
++	assert promoted(9) == '4:9 y'
++	assert promoted('z') == '4:z y'
++}
++
++type HostAlias = Host
++type HostAliasAlias = HostAlias
++
++fn (h HostAlias) tagged[T](x T) string {
++	return 'alias ${h.offset}:${x}'
++}
++
++fn tagged_of_aliases[A](a A) string {
++	h := Host{1}
++	on_type := h.tagged[A]
++	alias := HostAlias(h)
++	on_alias := alias.tagged[A]
++	second := HostAliasAlias(HostAlias(h))
++	on_second := second.tagged[A]
++	first := second.first[A]
++	return '${on_type(a)} ${on_alias(a)} ${on_second(a)} ${first([a])}'
++}
++
++fn test_the_method_of_an_alias_comes_before_the_one_of_its_type() {
++	assert tagged_of_aliases(2) == '1:2 alias 1:2 alias 1:2 2'
++	assert tagged_of_aliases('s') == '1:s alias 1:s alias 1:s s'
++}
++
++fn test_a_recursive_method_whose_instance_is_asked_for_in_a_comptime_for() {
++	assert steps_of_fields(Fields{1, 'x'}) == 6
++}
+diff --git a/vlib/v/transform/fn.v b/vlib/v/transform/fn.v
+index 7c728e6ccc..de8bffbce1 100644
+--- a/vlib/v/transform/fn.v
++++ b/vlib/v/transform/fn.v
+@@ -13428,6 +13428,10 @@ fn (mut t Transformer) try_lower_smartcast_target_receiver_method_call(_call_id
+ 			if t.receiver_method_name_is_open_generic(resolved) { return none }
+ 		}
+ 	}
++	// A call with explicit type arguments is a new node here, without that name.
++	if node.call_type_args().len > 0 && t.receiver_method_name_is_open_generic(method_name) {
++		return none
++	}
+ 	if array_method_stays_in_cgen(fn_node.value) {
+ 		array_method := t.array_builtin_method_name(fn_node.value) or { '' }
+ 		if method_name == array_method { return none }
+diff --git a/vlib/v/transform/monomorphize.v b/vlib/v/transform/monomorphize.v
+index f745a6e6d8..1388cf5586 100644
+--- a/vlib/v/transform/monomorphize.v
++++ b/vlib/v/transform/monomorphize.v
+@@ -598,9 +598,7 @@ fn (mut t Transformer) explicit_generic_method_value_specialization(id NodeId, n
+ 	if isnil(t.tc) || node.children_count < 2 || node.value_text() == 'range' { return none }
+ 	selector := t.first_child_node(node)
+ 	if !is_selector(selector) { return none }
+-	// The generic method the check resolved it to.
+-	method_key := t.tc.resolved_call_name(id) or { return none }
+-	if (t.tc.fn_generic_params[method_key] or { []u32{} }).len == 0 {
++	decl := t.explicit_generic_method_value_decl(id, node, *selector, module_name, decls) or {
+ 		return none
+ 	}
+ 	// The checker resolved the index as a method value. The selector alone can
+@@ -612,19 +610,6 @@ fn (mut t Transformer) explicit_generic_method_value_specialization(id NodeId, n
+ 		|| t.type_arg_id_has_enclosing_generic_param(id, receiver_type) {
+ 		return none
+ 	}
+-	mut decl_key := ''
+-	for candidate in generic_call_name_spellings(method_key) {
+-		key := generic_fn_decl_base_value(candidate)
+-		if key in decls {
+-			decl_key = key
+-			break
+-		}
+-	}
+-	if decl_key == '' {
+-		decl_key = t.generic_resolved_call_decl_key(method_key, *selector, node, module_name,
+-			decls) or { return none }
+-	}
+-	decl := decls[decl_key] or { return none }
+ 	param_names := t.generic_fn_param_names(decl.node, decl.module)
+ 	receiver_params := t.generic_receiver_param_names(decl)
+ 	declaring_receiver := t.generic_method_value_declaring_receiver(receiver_type, decl,
+@@ -634,7 +619,16 @@ fn (mut t Transformer) explicit_generic_method_value_specialization(id NodeId, n
+ 		receiver_param := t.a.child_node(&decl.node, 0)
+ 		t.infer_generic_receiver_suffix_args(receiver_param.typ, declaring_receiver.typ, mut fixed)
+ 	}
+-	explicit := normalize_generic_args(type_args, module_name)
++	mut explicit := normalize_generic_args(type_args, module_name)
++	if t.cloning_generic_fn_depth > 0 {
++		for i, arg in explicit {
++			// The clone spells a type of the caller `main.Shape` where this module has a
++			// `Shape` too: the bare name was written here, and names the one of this module.
++			if t.lock_colliding_main_generic_type_text(arg, module_name) != arg {
++				explicit[i] = t.qualify_generic_arg_for_decl_module(arg, module_name)
++			}
++		}
++	}
+ 	own := param_names.filter(it !in receiver_params)
+ 	mut args := []u32{cap: param_names.len}
+ 	if explicit.len == param_names.len {
+@@ -660,6 +654,105 @@ fn (mut t Transformer) explicit_generic_method_value_specialization(id NodeId, n
+ 	return decl, scoped_source_ids.clone()
+ }
+ 
++// explicit_generic_method_value_decl returns the declaration of the generic
++// method that `selector`, the base of the index `node`, names on a value: the
++// one the check resolved the index to, or in the clone of a generic body, which
++// is not checked with its concrete types, the one of the cloned receiver.
++fn (mut t Transformer) explicit_generic_method_value_decl(id NodeId, node Node, selector Node, module_name string, decls map[string]GenericFnDecl) ?GenericFnDecl {
++	method_key := t.tc.resolved_call_name(id) or {
++		if t.cloning_generic_fn_depth == 0 { return none }
++		return t.cloned_generic_method_value_decl(node, selector, module_name, decls)
++	}
++	if (t.tc.fn_generic_params[method_key] or { []u32{} }).len == 0 {
++		return none
++	}
++	if decl := generic_method_decl(method_key, decls) { return decl }
++	decl_key := t.generic_resolved_call_decl_key(method_key, selector, node, module_name, decls) or {
++		return none
++	}
++	return decls[decl_key] or { return none }
++}
++
++// generic_method_decl returns the declaration of the generic method with the full name `key`.
++fn generic_method_decl(key string, decls map[string]GenericFnDecl) ?GenericFnDecl {
++	for candidate in generic_call_name_spellings(key) {
++		if decl := decls[generic_fn_decl_base_value(candidate)] { return decl }
++	}
++	return none
++}
++
++// cloned_generic_method_value_decl finds the generic method of the cloned index
++// `node`, `h.names[int]`, from the type of its receiver. An index with a value,
++// or on a field, is none.
++fn (mut t Transformer) cloned_generic_method_value_decl(node Node, selector Node, module_name string, decls map[string]GenericFnDecl) ?GenericFnDecl {
++	method := selector.value_text()
++	if method !in t.generic_receiver_methods_by_name { return none }
++	for type_arg in t.generic_index_type_args(node) {
++		if !t.explicit_generic_arg_is_known_type_id(type_arg, module_name) { return none }
++	}
++	receiver := t.first_child(selector)
++	if t.call_selector_base_is_namespace(receiver, method, '') { return none }
++	// A function of an imported module, also after a loop variable with the name of the module.
++	base_id := t.first_child(node)
++	for name in t.explicit_generic_fn_value_decl_candidates(base_id, base_id, selector, module_name) {
++		if generic_fn_decl_base_value(name) in decls { return none }
++	}
++	receiver_type := t.generic_call_arg_type_for_inference(receiver)
++	if receiver_type == 0 || t.generic_arg_is_unresolved(receiver_type) { return none }
++	struct_type := t.trim_all_pointer_type(t.normalize_type_alias_chain(receiver_type))
++	if _ := t.lookup_struct_field_type(struct_type, method) { return none }
++	receiver_name := t.checker_receiver_name(receiver_type)
++	mut owner := t.method_declaring_type(receiver_name, method, module_name, decls)
++	if owner == 0 {
++		// The method of an embedded struct is the one that the checker takes in a normal function.
++		struct_name := t.checker_receiver_name(struct_type)
++		embedded := t.tc.embedded_method_value_owner(struct_name, method) or { return none }
++		owner = t.method_declaring_type(embedded, method, module_name, decls)
++	}
++	return t.generic_method_decl_of_type(owner, method, module_name, decls)
++}
++
++// checker_receiver_name returns the name that the checker has for the type of a receiver.
++fn (t &Transformer) checker_receiver_name(typ u32) u32 {
++	receiver := t.trim_all_pointer_type(typ)
++	if qualifies_names(t.cur_module) && !is_dotted_type(receiver) {
++		own := type_in_module(t.cur_module, receiver)
++		if t.tc.type_aliases.contains(own) || own in t.tc.interface_names { return own }
++	}
++	name := flat.source_type_name(t.local_receiver_type_name(receiver))
++	return source_type_id(name.trim_string_left('main.'))
++}
++
++// method_declaring_type returns the type that declares `method` for a receiver of the type
++// `name`: as in the checker, an alias before the type that it aliases. It is 0 if there is none.
++fn (t &Transformer) method_declaring_type(name u32, method string, module_name string, decls map[string]GenericFnDecl) u32 {
++	mut owner := name
++	for _ in 0 .. 16 {
++		if _ := t.generic_method_decl_of_type(owner, method, module_name, decls) { return owner }
++		if '${flat.source_type_name(owner)}.${method}' in t.tc.fn_param_types { return owner }
++		target := t.tc.type_aliases.type_id(owner) or { return 0 }
++		owner = t.trim_all_pointer_type(target)
++	}
++	return 0
++}
++
++// generic_method_decl_of_type returns the declaration of the generic method `method` of the
++// type `owner`, without the methods of its aliases or of the type that it aliases.
++fn (t &Transformer) generic_method_decl_of_type(owner u32, method string, module_name string, decls map[string]GenericFnDecl) ?GenericFnDecl {
++	if !source_type_shape(owner).has(.bracketed) {
++		return generic_method_decl('${flat.source_type_name(owner)}.${method}', decls)
++	}
++	for key in t.generic_receiver_methods_by_name[method] or { return none } {
++		decl := decls[key] or { continue }
++		declared := source_type_id(key.all_before_last('.'))
++		if !t.tc.type_aliases.contains(declared)
++			&& t.generic_receiver_decl_matches_type(owner, decl, module_name) {
++			return decl
++		}
++	}
++	return none
++}
++
+ struct GenericMethodValueReceiver {
+ 	typ  u32
+ 	path []FieldInfo
+@@ -739,12 +832,21 @@ fn (mut t Transformer) bind_explicit_generic_method_value(id NodeId, node Node,
+ 
+ 	mut asked := false
+ 	if !t.generic_specialization_registered(decl, concrete_args_source_ids) {
+-		t.request_generic_fn_specialization(decl, concrete_args_source_ids)
++		if t.cloning_generic_fn_depth == 0 || t.defer_nested_generic_emissions {
++			t.request_generic_fn_specialization(decl, concrete_args_source_ids)
++		} else if !t.generic_specialization_in_progress(decl, concrete_args_source_ids) {
++			t.generated_fn_used_names(decl, t.emit_generic_fn_specialization(decl, concrete_args_source_ids), concrete_args_source_ids)
++		}
+ 		asked = true
+ 	}
+ 	spec_value := specialized_generic_fn_value(decl.node.value_text(), concrete_args_source_ids)
+ 	spec_name := transform_qualified_fn_name(decl.module, spec_value)
+ 	t.record_generic_specialization_args_for_names([spec_name, c_name(spec_name)], concrete_args_source_ids)
++	if spec_name !in t.tc.fn_param_types {
++		// An instance that is still being cloned, as that of a recursive method, has no
++		// signature yet.
++		t.register_specialized_fn_signature_value(decl, spec_value, concrete_args_source_ids)
++	}
+ 	// The type of the value: the instance without its receiver, which it binds.
+ 	params := t.tc.fn_param_types[spec_name] or {
+ 		t.tc.fn_param_types[spec_value] or { []types.Type{} }
+@@ -767,9 +869,13 @@ fn (mut t Transformer) bind_explicit_generic_method_value(id NodeId, node Node,
+ 		pos:            node.pos
+ 		source_value:   selector.source_value
+ 		value:          selector.value
+-		typ:            t.semantic_type_name(method_type)
++		typ:            t.lock_colliding_main_generic_type_text(t.semantic_type_name(method_type), module_name)
+ 	})
+-	t.tc.remember_method_value_call(id, spec_name)
++	if isnil(t.tc.fork_overlay) {
++		t.tc.remember_method_value_call(id, spec_name)
++	} else {
++		t.set_generated_resolved_call(id, spec_name)
++	}
+ 	return asked
+ }
+ 
+@@ -11959,6 +12065,12 @@ fn (mut t Transformer) clone_generic_node_from(node Node, args_ids []u32, is_roo
+ 			t.pop_smartcast()
+ 		}
+ 		t.generic_typeof_smartcasts.trim(typeof_smartcasts_len)
++		if t.cloning_comptime_for_depth == 0 && !t.skip_generics && t.valid_node_id(child)
++			&& t.a.nodes[child].kind == .index && (node.kind != .call || i > 0) {
++			// `h.names[int]` that is not the callee of a call is a method value. The
++			// declaration of a local takes its type from it.
++			t.bind_explicit_generic_method_value(child, t.a.nodes[child], t.cur_module, t.cached_generic_fn_decls()) or {}
++		}
+ 		t.generic_clone_children[scratch_start + i] = child
+ 		if node.kind == .if_expr && i == 0 {
+ 			t.unwrap_cloned_if_guard_binding(child)
+diff --git a/vlib/v/transform/transform.v b/vlib/v/transform/transform.v
+index f2536fff8d..c757b330de 100644
+--- a/vlib/v/transform/transform.v
++++ b/vlib/v/transform/transform.v
+@@ -25702,7 +25702,7 @@ fn (mut t Transformer) transform_index_expr(id NodeId, node Node) NodeId {
+ 	if !isnil(t.tc) && t.first_child_node(node).kind == .selector {
+ 		if method := t.tc.resolved_call_name(id) {
+ 			if method in t.tc.fn_generic_params {
+-				return id
++				return t.transform_generic_method_value(id, node, method)
+ 			}
+ 		}
+ 	}
+@@ -25732,6 +25732,27 @@ fn (mut t Transformer) transform_index_expr(id NodeId, node Node) NodeId {
+ 	return value
+ }
+ 
++// transform_generic_method_value lowers the receiver of the index `node`, a generic method named
++// with its type arguments and without a call, `h.first[int]`. The monomorphization binds the
++// method to that receiver. A name that is not narrowed stays as it is.
++fn (mut t Transformer) transform_generic_method_value(id NodeId, node Node, method string) NodeId {
++	selector := *t.first_child_node(node)
++	receiver := t.first_child(selector)
++	if t.selector_base_is_ident_receiver(receiver) && t.smartcasts_for_expr(receiver).len == 0 {
++		return id
++	}
++	lowered := t.transform_selector_base_expr(receiver)
++	if lowered == receiver { return id }
++	mut children := [t.copy_node_with_children(selector, [lowered])]
++	for i in 1 .. node.children_count {
++		children << t.child(node, i)
++	}
++	result := t.copy_node_with_children(node, children)
++	t.annotate(result, t.node_type(id))
++	t.set_generated_resolved_call(result, method)
++	return result
++}
++
+ fn (mut t Transformer) transform_index_storage(id NodeId, node Node) NodeId {
+ 	if lowered := t.try_lower_map_index_expr(id, node) { return lowered }
+ 	if lowered := t.lower_gated_scalar_index(node) {
+@@ -27027,6 +27048,15 @@ fn (mut t Transformer) transform_selector_expr(id NodeId, node Node) NodeId {
+ 		payload:        selector_metadata.payload
+ 	})
+ 	t.copy_cloned_resolution(id, result)
++	if is_method_value {
++		// That leaves out generic names. A method value with type arguments, `h.first[int]`,
++		// is recorded with the name of its instance, which only this name finds.
++		if name := t.tc.resolved_call_name(id) {
++			if name in t.tc.fn_param_types && t.generic_callee_is_specialization(name) {
++				t.set_generated_resolved_call(result, name)
++			}
++		}
++	}
+ 	return result
+ }
+ 
+diff --git a/vlib/v/types/checker_noalloc.v b/vlib/v/types/checker_noalloc.v
+index 5a6b07a868..d4ed37def7 100644
+--- a/vlib/v/types/checker_noalloc.v
++++ b/vlib/v/types/checker_noalloc.v
+@@ -690,6 +690,13 @@ fn (mut s NoAllocScan) check_argument_storage(call flat.Node, target NoAllocFunc
+ 	}
+ }
+ 
++// first_child_is_callee reports whether the first child of `node` names the function of a
++// call: the callee of a call, or in `h.first[int](xs)` the method in the index that is the callee.
++fn (tc &TypeChecker) first_child_is_callee(node &flat.Node, callee_position bool) bool {
++	return node.kind == .call || (callee_position && node.kind == .index && node.children_count > 0
++		&& tc.a.child_node(node, 0).kind == .selector)
++}
++
+ fn (mut s NoAllocScan) walk(id flat.NodeId, decl NoAllocFunction, chain []string, anchor flat.NodeId,
+ 	parameters map[string]u32, mutable_arrays map[string]bool, callee_position bool,
+ 	borrowed_address bool) {
+@@ -1016,7 +1023,7 @@ fn (mut s NoAllocScan) walk(id flat.NodeId, decl NoAllocFunction, chain []string
+ 		s.report(id, chain, anchor, reason)
+ 	}
+ 	for i in 0 .. node.children_count {
+-		if node.kind == .call && i == 0 {
++		if i == 0 && s.tc.first_child_is_callee(node, callee_position) {
+ 			s.walk(s.tc.a.child(node, i), decl, chain, anchor, parameters, mutable_arrays, true,
+ 				false)
+ 		} else {
+diff --git a/vlib/v/types/checker_nosuspend.v b/vlib/v/types/checker_nosuspend.v
+index f063c654dd..0d4bbc80e4 100644
+--- a/vlib/v/types/checker_nosuspend.v
++++ b/vlib/v/types/checker_nosuspend.v
+@@ -791,7 +791,7 @@ fn (mut s NoSuspendScan) walk(id flat.NodeId, decl NoSuspendFunction, chain []st
+ 		s.report(id, chain, anchor, reason)
+ 	}
+ 	for i in 0 .. node.children_count {
+-		if node.kind == .call && i == 0 {
++		if i == 0 && s.tc.first_child_is_callee(node, callee_position) {
+ 			s.walk(s.tc.a.child(node, i), decl, chain, anchor, mut bindings, true)
+ 		} else {
+ 			s.walk(s.tc.a.child(node, i), decl, chain, anchor, mut bindings, false)
+diff --git a/vlib/v/types/checker_tail_stmt.v b/vlib/v/types/checker_tail_stmt.v
+index 6dd8416c15..12e861e2f8 100644
+--- a/vlib/v/types/checker_tail_stmt.v
++++ b/vlib/v/types/checker_tail_stmt.v
+@@ -7244,6 +7244,12 @@ pub fn (tc &TypeChecker) expr_is_method_value(id flat.NodeId) bool {
+ 		if (receiver is Alias && '${receiver.name()}.${node.value}' in tc.fn_param_types) || tc.interface_receiver_method_call_info(iname_id, node.value) != none {
+ 			return true
+ 		}
++	} else if clean is Enum || clean is SumType {
++		// A generic method is a value with its type arguments, `c.tag[int]` (see
++		// check_generic_method_value). The checker refuses other methods as values.
++		return (tc.fn_has_generic_params('${clean.name()}.${node.value}')
++			|| tc.resolve_generic_struct_method(clean.source_type_id(), node.value) != none)
++			&& tc.selector_type(id, node) == none
+ 	}
+ 	return false
+ }
+@@ -7874,6 +7880,10 @@ fn (mut tc TypeChecker) check_selector(id flat.NodeId, node flat.Node) {
+ 			&& (tc.fn_generic_params[generic_method_key] or { []u32{} }).len > 0 {
+ 			if receiver !is Struct
+ 				|| tc.resolve_generic_struct_method(receiver.source_type_id(), node.value) == none {
++				if typ := tc.bound_generic_method_value_type(id, node) {
++					tc.register_synth_type(id, typ)
++					return
++				}
+ 				tc.record_value_error(.unsupported_generic, 'cannot use `${tc.source_text_for_node(id)}` as a generic function value', id)
+ 				tc.register_synth_type(id, tc.fn_type_from_key(generic_method_key) or {
+ 					builtin_void_type
+@@ -8049,6 +8059,10 @@ fn (mut tc TypeChecker) check_selector(id flat.NodeId, node flat.Node) {
+ 			}
+ 		}
+ 	}
++	if typ := tc.bound_generic_method_value_type(id, node) {
++		tc.register_synth_type(id, typ)
++		return
++	}
+ 	if typ := tc.selector_type(id, node) {
+ 		tc.register_synth_type(id, typ)
+ 		return
+@@ -21977,6 +21991,22 @@ fn (mut tc TypeChecker) check_generic_method_value(id flat.NodeId, node flat.Nod
+ 	}, info.is_variadic))
+ }
+ 
++// bound_generic_method_value_type returns the type of a generic method named with
++// its type arguments, `h.first[int]`, that the transform has bound to its receiver
++// in the instance of a generic body: that of the method of those types without the
++// receiver, which the transform left on the selector.
++fn (tc &TypeChecker) bound_generic_method_value_type(id flat.NodeId, node flat.Node) ?Type {
++	name := tc.resolved_call_name(id) or { return none }
++	if node.typ == 0 || !tc.specialized_generic_fns[name] {
++		return none
++	}
++	typ := *tc.parse_type(node.typ)
++	if typ is FnType {
++		return Type(typ)
++	}
++	return none
++}
++
+ // check_generic_method_value_constraints checks the type arguments of the
+ // generic method value `node` (see check_generic_method_value) against the
+ // constraints of the type parameters of the method `name`, as

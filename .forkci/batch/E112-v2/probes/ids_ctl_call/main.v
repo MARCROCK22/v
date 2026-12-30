@@ -1,0 +1,19 @@
+struct Holder[T] {
+	value T
+}
+
+fn (h Holder[T]) pair[U](u U) string {
+	return '${h.value}|${u}'
+}
+
+fn (h Holder[T]) names[U](_ U) string {
+	return '${T.name},${U.name}'
+}
+
+type Id = int
+type Ids = Holder[Id]
+
+fn main() {
+	i := Ids{Id(1)}
+	println(i.pair[Id](Id(2)))
+}

@@ -1,0 +1,12 @@
+Point
+int,Point
+&Point
+int,&Point
+[]int
+int,[]int
+map[string]int
+int,map[string]int
+Holder[int]
+int,Holder[int]
+Color
+int,Color

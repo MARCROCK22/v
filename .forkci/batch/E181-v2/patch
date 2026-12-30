@@ -1,0 +1,201 @@
+diff --git a/vlib/v/tests/generics/generic_function_argument_inference_test.v b/vlib/v/tests/generics/generic_function_argument_inference_test.v
+index 652ceffaf78be33f61c71029dda18be7660c0a84..e040ea0082fa7c5644de65df4826417b22c154f3 100644
+--- a/vlib/v/tests/generics/generic_function_argument_inference_test.v
++++ b/vlib/v/tests/generics/generic_function_argument_inference_test.v
+@@ -24,3 +24,68 @@ fn test_generic_function_argument_inference() {
+ 	v := vec5_from(-1.0)
+ 	assert v.generic_new(math.abs) == v.abs_oldstyle()
+ }
++
++struct Once[T] {
++	value T
++mut:
++	done bool
++}
++
++fn (mut o Once[T]) next() ?T {
++	if o.done {
++		return none
++	}
++	o.done = true
++	return o.value
++}
++
++fn kind[U](x U) string {
++	return '${U.name} ${x}'
++}
++
++fn same[U](x U) U {
++	return x
++}
++
++fn mapped[T](x T) []string {
++	return [x].map(kind(it))
++}
++
++fn mapped_twice[T](x T) [][]string {
++	return [[x]].map(it.map(kind(it)))
++}
++
++fn sorted_down[T](x T, y T) []T {
++	return [x, y].sorted(same(a) > same(b))
++}
++
++fn kinds_of_iterator[T](x T) []string {
++	mut kinds := []string{}
++	once := Once[T]{
++		value: x
++	}
++	for v in once {
++		kinds << kind(v)
++	}
++	return kinds
++}
++
++fn kind_after_map[T](x T) string {
++	it := 1.5
++	kinds := [x].map(kind(it))
++	return kinds[0] + ', ' + kind(it)
++}
++
++fn test_a_name_of_an_array_method_is_an_argument_in_a_generic_function() {
++	assert mapped('s') == ['string s']
++	assert mapped(1) == ['int 1']
++	assert mapped_twice(1) == [['int 1']]
++	assert sorted_down('a', 'b') == ['b', 'a']
++	assert sorted_down(1.5, 2.5) == [2.5, 1.5]
++	assert kind_after_map(1) == 'int 1, f64 1.5'
++}
++
++fn test_the_variable_of_an_iterator_is_an_argument_in_a_generic_function() {
++	assert kinds_of_iterator('s') == ['string s']
++	assert kinds_of_iterator(1) == ['int 1']
++}
+diff --git a/vlib/v/transform/monomorphize.v b/vlib/v/transform/monomorphize.v
+index f745a6e6d8882cf746b99bd4c5fb5e1524fedc34..11a7a4e54e462782ca671724290b33edbc562379 100644
+--- a/vlib/v/transform/monomorphize.v
++++ b/vlib/v/transform/monomorphize.v
+@@ -11928,7 +11928,11 @@ fn (mut t Transformer) clone_generic_node_from(node Node, args_ids []u32, is_roo
+ 	for _ in 0 .. node.children_count {
+ 		t.generic_clone_children << flat.empty_node
+ 	}
++	mut outer := []VarTypeBinding{}
+ 	for i in 0 .. node.children_count {
++		if i == 1 && node.kind == .call {
++			t.bind_cloned_array_names(node, t.generic_clone_children[scratch_start], mut outer)
++		}
+ 		mut match_smartcasts := 0
+ 		typeof_smartcasts_len := t.generic_typeof_smartcasts.len
+ 		// Receiver calls are retargeted while the generic tree is cloned. Preserve
+@@ -11964,9 +11968,12 @@ fn (mut t Transformer) clone_generic_node_from(node Node, args_ids []u32, is_roo
+ 			t.unwrap_cloned_if_guard_binding(child)
+ 		}
+ 		if node.kind == .for_in_stmt && i == 2 {
+-			t.seed_cloned_generic_for_in_bindings(node, t.generic_clone_children[scratch_start], t.generic_clone_children[scratch_start + 1], child)
++			t.seed_cloned_generic_for_in_bindings(node, t.generic_clone_children[scratch_start], t.generic_clone_children[scratch_start + 1], child, mut outer)
+ 		}
+ 	}
++	for binding in outer {
++		t.restore_var_type_binding(binding)
++	}
+ 	mut children := t.generic_clone_children[scratch_start..scratch_start + node.children_count].clone()
+ 	if is_comptime_for {
+ 		t.cloning_comptime_for_vars = t.cloning_comptime_for_vars[..t.cloning_comptime_for_vars.len - 1]
+@@ -12554,14 +12561,9 @@ fn comptime_pointer_type_binding(cond string) ?(string, string) {
+ 	return binding, trimmed_transform_text(actual[1..])
+ }
+ 
+-fn (mut t Transformer) seed_cloned_generic_for_in_bindings(node Node, key_id NodeId, val_id NodeId, container_id NodeId) {
++fn (mut t Transformer) seed_cloned_generic_for_in_bindings(node Node, key_id NodeId, val_id NodeId, container_id NodeId, mut outer []VarTypeBinding) {
+ 	if !t.valid_node_id(container_id) { return }
+-	raw_iter_type_id := t.generic_clone_decl_alias_type(container_id)
+-	iter_type := (if t.generic_type_text_contains_alias(raw_iter_type_id, t.cur_module) {
+-		t.trim_all_pointer_type(raw_iter_type_id)
+-	} else {
+-		t.normalized_node_type(container_id)
+-	})
++	iter_type := t.cloned_iterable_type(container_id)
+ 	if iter_type == 0 || t.generic_arg_is_unresolved(iter_type) { return }
+ 	container := if is_map_type(iter_type) {
+ 		iter_type
+@@ -12591,12 +12593,79 @@ fn (mut t Transformer) seed_cloned_generic_for_in_bindings(node Node, key_id Nod
+ 			t.infer_for_in_elem_type(container, node)
+ 		}
+ 	}
+-	if elem == 0 { return }
++	if elem == 0 {
++		// `for v in x` calls `x.next()`.
++		if info := t.iterator_for_in_info(iter_type) {
++			t.bind_cloned_name(t.node_value(item_id).value, info.elem_type, mut outer)
++		}
++		return
++	}
+ 	if indexed && node.op == .amp { elem = pointer_to(elem) }
+ 	t.annotate(item_id, elem)
+ 	t.set_var_type(t.node_value(item_id).value, elem)
+ }
+ 
++// bind_cloned_array_names binds `it`, or `a` and `b` of a sort, to the element type of the
++// receiver while a generic clone copies the argument of `xs.map(f(it))`.
++fn (mut t Transformer) bind_cloned_array_names(call Node, callee_id NodeId, mut outer []VarTypeBinding) {
++	callee := t.checked_node(callee_id) or { return }
++	if callee.kind != .selector || callee.children_count == 0 { return }
++	is_sort := callee.value in ['sort', 'sorted']
++	if !is_sort && callee.value !in ['any', 'all', 'count', 'filter', 'map'] { return }
++	// A lambda or a function literal names the elements. An `it` in it is the one around the call.
++	if t.child_value(call, 1).kind in [.lambda_expr, .fn_literal] { return }
++	receiver := t.first_child(callee)
++	typ := t.cloned_iterable_type(receiver)
++	array := t.clean_map_type(typ)
++	if !is_array_type(array) && !t.is_fixed_array_type(array) { return }
++	// An alias of an array can have its own method with this name.
++	if typ != array && t.declared_receiver_method(typ, callee.value) != none { return }
++	mut elem := t.infer_for_in_elem_type(typ, call)
++	if elem == 0 {
++		elem = t.declared_for_in_elem_type(receiver, call) or {
++			t.infer_for_in_elem_type(array, call)
++		}
++	}
++	names := if is_sort { ['a', 'b'] } else { ['it'] }
++	for name in names {
++		t.bind_cloned_name(name, elem, mut outer)
++	}
++}
++
++// bind_cloned_name binds `name` and adds its binding from before to `outer`.
++fn (mut t Transformer) bind_cloned_name(name string, typ u32, mut outer []VarTypeBinding) {
++	if typ == 0 || t.generic_arg_is_unresolved(typ) { return }
++	i := t.var_type_index(name)
++	outer << if i >= 0 {
++		t.var_types[i]
++	} else {
++		VarTypeBinding{
++			name: name
++		}
++	}
++	t.set_var_type_with_raw(name, t.normalize_type_alias(typ), typ)
++}
++
++fn (mut t Transformer) restore_var_type_binding(binding VarTypeBinding) {
++	if binding.typ == 0 {
++		t.unset_var_type(binding.name)
++		return
++	}
++	t.set_var_type_with_raw(binding.name, binding.typ, binding.raw_typ)
++	// The setter makes a new binding, without the marks of the old one.
++	t.var_types[t.var_type_index(binding.name)] = binding
++}
++
++// cloned_iterable_type returns the type of a container in a generic clone.
++fn (mut t Transformer) cloned_iterable_type(container_id NodeId) u32 {
++	raw_type := t.generic_clone_decl_alias_type(container_id)
++	return if t.generic_type_text_contains_alias(raw_type, t.cur_module) {
++		t.trim_all_pointer_type(raw_type)
++	} else {
++		t.normalized_node_type(container_id)
++	}
++}
++
+ // generic_comptime_base_type is the concrete type that the identifier or the `typeof` marker
+ // `id` names in a specialization. A program type that a generic parameter puts into it is
+ // locked before the name is resolved: the module of the generic function can have a type of

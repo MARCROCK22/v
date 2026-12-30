@@ -1,0 +1,235 @@
+diff --git a/vlib/v/compiler_tests/noalloc_contract_test.v b/vlib/v/compiler_tests/noalloc_contract_test.v
+index d43787ad0c76eb207b55896d06eb839ef3651738..071f3dbbdc699a7ccc597fb0c3414157532778c2 100644
+--- a/vlib/v/compiler_tests/noalloc_contract_test.v
++++ b/vlib/v/compiler_tests/noalloc_contract_test.v
+@@ -380,6 +380,31 @@ fn main() { _ = identity[int](2) }
+ 			source:   '@[noalloc]
+ fn stringify[T](value T) string { return value.str() }
+ fn main() { _ = stringify[int](2) }
++'
++		}
++		NoallocCase{
++			name:     'generic_method_with_type_arguments'
++			accepted: true
++			source:   'enum Color { red green }
++type Value = Color | int
++struct Point { n int }
++fn (c Color) num[T](x T) int { return int(x) + 1 }
++fn (v Value) num[T](x T) int { return int(x) + 2 }
++fn (p Point) num[T](x T) int { return int(x) + p.n }
++@[noalloc]
++fn handler(c Color, v Value, p Point) int { return c.num[int](1) + v.num[int](1) + p.num[int](1) }
++fn main() { _ = handler(Color.green, Value(1), Point{}) }
++'
++		}
++		NoallocCase{
++			name:     'generic_method_value'
++			accepted: false
++			isolated: true
++			source:   'enum Color { red green }
++fn (c Color) num[T](x T) int { return int(x) + 1 }
++@[noalloc]
++fn handler(c Color) int { method := c.num[int]; return method(1) }
++fn main() { _ = handler(Color.green) }
+ '
+ 		}
+ 		NoallocCase{
+diff --git a/vlib/v/compiler_tests/nosuspend_contract_test.v b/vlib/v/compiler_tests/nosuspend_contract_test.v
+index 21a31329b04742a4bfbdd3b667abcba1d055bde5..e047a81c510705207073b6338a74b29b9ad4d17f 100644
+--- a/vlib/v/compiler_tests/nosuspend_contract_test.v
++++ b/vlib/v/compiler_tests/nosuspend_contract_test.v
+@@ -27,6 +27,31 @@ fn test_nosuspend_contracts_in_build_and_check() {
+ 			accepted: true
+ 			source:   'fn double(n int) int { return n * 2 }\n@[nosuspend]\nfn handler(n int) int { return double(n) + 1 }\nfn main() { _ = handler(2) }\n'
+ 		},
++		NosuspendCase{
++			name:     'generic_method_with_type_arguments'
++			accepted: true
++			source:   'enum Color { red green }
++type Value = Color | int
++struct Point { n int }
++fn (c Color) num[T](x T) int { return int(x) + 1 }
++fn (v Value) num[T](x T) int { return int(x) + 2 }
++fn (p Point) num[T](x T) int { return int(x) + p.n }
++@[nosuspend]
++fn handler(c Color, v Value, p Point) int { return c.num[int](1) + v.num[int](1) + p.num[int](1) }
++fn main() { _ = handler(Color.green, Value(1), Point{}) }
++'
++		},
++		NosuspendCase{
++			name:     'generic_method_value'
++			accepted: false
++			isolated: true
++			source:   'enum Color { red green }
++fn (c Color) num[T](x T) int { return int(x) + 1 }
++@[nosuspend]
++fn handler(c Color) int { method := c.num[int]; return method(1) }
++fn main() { _ = handler(Color.green) }
++'
++		},
+ 		NosuspendCase{
+ 			name:     'direct_spawn'
+ 			accepted: false
+diff --git a/vlib/v/gen/c/fn.v b/vlib/v/gen/c/fn.v
+index 8dd34187e40f12e157b486d2630626cc87982c02..f47930e44784875d8ea5a3ac18bb8419e45969cd 100644
+--- a/vlib/v/gen/c/fn.v
++++ b/vlib/v/gen/c/fn.v
+@@ -4649,6 +4649,18 @@ fn selector_has_builtin_value_type(type_id u32) bool {
+ 			&& flat.source_type_shape(type_id).has(.builtin_alias))
+ }
+ 
++// method_value_instance is the instance of a generic method that the selector `id` of
++// a value names, `Color[int].tag` for `c.tag[int]` (see
++// types.TypeChecker.remember_method_value_call), and none for any other selector.
++fn (g &FlatGen) method_value_instance(id flat.NodeId, receiver_name_id u32, method string) ?string {
++	name := g.resolved_call_name(id) or { return none }
++	if !name.ends_with('].${method}') || name !in g.tc.fn_param_types
++		|| name == '${flat.source_type_name(receiver_name_id)}.${method}' {
++		return none
++	}
++	return name
++}
++
+ // gen_method_value_closure handles a method used as a *value* (e.g. `game.draw`
+ // passed where a `fn ()` callback is expected) rather than called. A plain struct
+ // field access can't represent the bound receiver, so it stores the receiver in a
+@@ -4676,7 +4688,9 @@ fn (mut g FlatGen) gen_method_value_closure(selector_id flat.NodeId, base_id fla
+ 		receiver_name_id = clean.source_type_id()
+ 	} else if clean is types.Interface {
+ 		receiver_name_id = clean.source_type_id()
+-		is_interface_receiver = true
++		// The instance of a generic method of an interface is not dispatched.
++		instance := g.method_value_instance(selector_id, receiver_name_id, method)
++		is_interface_receiver = instance == none
+ 	} else if clean is types.Alias {
+ 		receiver_name_id = clean.source_type_id()
+ 		base_receiver_name_id := clean.base_type.source_type_id()
+@@ -4697,6 +4711,9 @@ fn (mut g FlatGen) gen_method_value_closure(selector_id flat.NodeId, base_id fla
+ 				receiver_name_id = flat.source_type_id(alias_method.all_before_last('.'))
+ 			}
+ 		}
++	} else if (clean is types.Enum || clean is types.SumType)
++		&& g.method_value_instance(selector_id, clean.source_type_id(), method) != none {
++		receiver_name_id = clean.source_type_id()
+ 	} else {
+ 		alias_method := g.find_alias_method(clean.source_type_id(), method) or { return false }
+ 		receiver_name_id = flat.source_type_id(alias_method.all_before_last('.'))
+diff --git a/vlib/v/tests/generics/generic_method_value_type_args_test.v b/vlib/v/tests/generics/generic_method_value_type_args_test.v
+index 719d8607ad25360678880458a251a076402bfa5c..8492be22dc855ce808558b59c3d4364d0e60ade9 100644
+--- a/vlib/v/tests/generics/generic_method_value_type_args_test.v
++++ b/vlib/v/tests/generics/generic_method_value_type_args_test.v
+@@ -66,6 +66,57 @@ fn test_a_generic_method_value_is_passed_as_a_function() {
+ 	assert apply(h.first[int], [4, 5]) == 4
+ }
+ 
++// https://github.com/vlang/v/issues/39177
++enum Color {
++	red
++	blue
++}
++
++fn (c Color) tag[T](x T) string {
++	return '${c}:${x}'
++}
++
++type ColorOrInt = Color | int
++
++fn (c ColorOrInt) label[T](x T) string {
++	return if c is Color { 'color:${x}' } else { 'int:${x}' }
++}
++
++interface Titled {
++	title string
++}
++
++fn (t Titled) quoted[T](x T) string {
++	return '${t.title}:${x}'
++}
++
++struct Book {
++	title string
++}
++
++type Offset = int
++
++fn (o Offset) add[T](x T) string {
++	return '${int(o)}+${x}'
++}
++
++fn test_a_generic_method_value_binds_a_receiver_that_is_no_struct() {
++	mut c := Color.blue
++	tag := c.tag[int]
++	c = .red
++	assert tag(5) == 'blue:5'
++	assert c.tag[string]('x') == 'red:x'
++	color_or_int := ColorOrInt(c)
++	label := color_or_int.label[int]
++	assert label(5) == 'color:5'
++	titled := Titled(Book{ title: 'b' })
++	quoted := titled.quoted[int]
++	assert quoted(5) == 'b:5'
++	offset := Offset(3)
++	add := offset.add[string]
++	assert add('x') == '3+x'
++}
++
+ fn test_a_constrained_generic_method_value_takes_a_type_of_its_constraint() {
+ 	h := Host{}
+ 	l := h.longest[User]
+diff --git a/vlib/v/types/checker_noalloc.v b/vlib/v/types/checker_noalloc.v
+index 5a6b07a868cdedb3cdd9f849ecd8e1c6ebaa44a0..d4ed37def75092f18271cdf09950afce9ccf5c63 100644
+--- a/vlib/v/types/checker_noalloc.v
++++ b/vlib/v/types/checker_noalloc.v
+@@ -690,6 +690,13 @@ fn (mut s NoAllocScan) check_argument_storage(call flat.Node, target NoAllocFunc
+ 	}
+ }
+ 
++// first_child_is_callee reports whether the first child of `node` names the function of a
++// call: the callee of a call, or in `h.first[int](xs)` the method in the index that is the callee.
++fn (tc &TypeChecker) first_child_is_callee(node &flat.Node, callee_position bool) bool {
++	return node.kind == .call || (callee_position && node.kind == .index && node.children_count > 0
++		&& tc.a.child_node(node, 0).kind == .selector)
++}
++
+ fn (mut s NoAllocScan) walk(id flat.NodeId, decl NoAllocFunction, chain []string, anchor flat.NodeId,
+ 	parameters map[string]u32, mutable_arrays map[string]bool, callee_position bool,
+ 	borrowed_address bool) {
+@@ -1016,7 +1023,7 @@ fn (mut s NoAllocScan) walk(id flat.NodeId, decl NoAllocFunction, chain []string
+ 		s.report(id, chain, anchor, reason)
+ 	}
+ 	for i in 0 .. node.children_count {
+-		if node.kind == .call && i == 0 {
++		if i == 0 && s.tc.first_child_is_callee(node, callee_position) {
+ 			s.walk(s.tc.a.child(node, i), decl, chain, anchor, parameters, mutable_arrays, true,
+ 				false)
+ 		} else {
+diff --git a/vlib/v/types/checker_nosuspend.v b/vlib/v/types/checker_nosuspend.v
+index f063c654dd3e533e88f7987aeba3768b7102ceea..0d4bbc80e4b6af041ee8563b2aea11025ea8c137 100644
+--- a/vlib/v/types/checker_nosuspend.v
++++ b/vlib/v/types/checker_nosuspend.v
+@@ -791,7 +791,7 @@ fn (mut s NoSuspendScan) walk(id flat.NodeId, decl NoSuspendFunction, chain []st
+ 		s.report(id, chain, anchor, reason)
+ 	}
+ 	for i in 0 .. node.children_count {
+-		if node.kind == .call && i == 0 {
++		if i == 0 && s.tc.first_child_is_callee(node, callee_position) {
+ 			s.walk(s.tc.a.child(node, i), decl, chain, anchor, mut bindings, true)
+ 		} else {
+ 			s.walk(s.tc.a.child(node, i), decl, chain, anchor, mut bindings, false)
+diff --git a/vlib/v/types/checker_tail_stmt.v b/vlib/v/types/checker_tail_stmt.v
+index 6dd8416c15be7ae6814c208821d0bb46750b5f99..6a17e10ee09df8af6c288e90f7cef4802440b261 100644
+--- a/vlib/v/types/checker_tail_stmt.v
++++ b/vlib/v/types/checker_tail_stmt.v
+@@ -7244,6 +7244,12 @@ pub fn (tc &TypeChecker) expr_is_method_value(id flat.NodeId) bool {
+ 		if (receiver is Alias && '${receiver.name()}.${node.value}' in tc.fn_param_types) || tc.interface_receiver_method_call_info(iname_id, node.value) != none {
+ 			return true
+ 		}
++	} else if clean is Enum || clean is SumType {
++		// A generic method is a value with its type arguments, `c.tag[int]` (see
++		// check_generic_method_value). The checker refuses other methods as values.
++		return (tc.fn_has_generic_params('${clean.name()}.${node.value}')
++			|| tc.resolve_generic_struct_method(clean.source_type_id(), node.value) != none)
++			&& tc.selector_type(id, node) == none
+ 	}
+ 	return false
+ }

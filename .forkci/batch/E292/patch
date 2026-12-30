@@ -1,0 +1,504 @@
+diff --git a/vlib/v/tests/main_type_named_like_module_type_in_generics/main_test.v b/vlib/v/tests/main_type_named_like_module_type_in_generics/main_test.v
+index 3de7832abfb3138d27650a5438ef7fd1a8913d34..e569e33082e78b767ec3a2978669bad27de7986a 100644
+--- a/vlib/v/tests/main_type_named_like_module_type_in_generics/main_test.v
++++ b/vlib/v/tests/main_type_named_like_module_type_in_generics/main_test.v
+@@ -13,6 +13,16 @@ fn (g JGen) draw() !Json {
+ 	return Json{7}
+ }
+ 
++pub fn Json.size_hint() int {
++	return 7
++}
++
++fn test_generic_fn_calls_static_method_of_main_type() {
++	assert namelib.own_size_hint() == 100
++	assert namelib.size_hint_of[Json]() == 7
++	assert namelib.double_size_hint_of[Json]() == 14
++}
++
+ fn test_generic_fn_param_keeps_main_type_identity() {
+ 	assert namelib.check[Json](namelib.Config[Json]{ n: 7 }) == 7
+ }
+diff --git a/vlib/v/tests/main_type_named_like_module_type_in_generics/namelib/namelib.v b/vlib/v/tests/main_type_named_like_module_type_in_generics/namelib/namelib.v
+index 4b5c862d2b5c873c204015ba4a2aebd86dbd6b04..ccced50431d6deacd1bc6983f408962cdf6fbcc6 100644
+--- a/vlib/v/tests/main_type_named_like_module_type_in_generics/namelib/namelib.v
++++ b/vlib/v/tests/main_type_named_like_module_type_in_generics/namelib/namelib.v
+@@ -14,6 +14,23 @@ fn run[T](cfg Config[T]) int {
+ 	return cfg.n
+ }
+ 
++fn Json.size_hint() int {
++	return 100
++}
++
++pub fn own_size_hint() int {
++	return Json.size_hint()
++}
++
++pub fn size_hint_of[T]() int {
++	return T.size_hint()
++}
++
++pub fn double_size_hint_of[T]() int {
++	value := T.size_hint()
++	return value + T.size_hint()
++}
++
+ pub interface Gen[T] {
+ 	draw() !T
+ }
+diff --git a/vlib/v/tests/module_type_named_like_main_type/module_type_named_like_main_type_test.v b/vlib/v/tests/module_type_named_like_main_type/module_type_named_like_main_type_test.v
+index 09ee6cc090bb17a33147ea5a6fb1b7f6ec0cfd61..ed5c43e29b4ac288e14b28cbe246caec1014935d 100644
+--- a/vlib/v/tests/module_type_named_like_main_type/module_type_named_like_main_type_test.v
++++ b/vlib/v/tests/module_type_named_like_main_type/module_type_named_like_main_type_test.v
+@@ -98,3 +98,45 @@ fn test_main_types_named_like_module_types() {
+ 	ms := Sum('str')
+ 	assert ms is string
+ }
++
++// https://github.com/vlang/v/issues/39128
++// `samename` calls its own static methods, not the ones that `main` declares for its types with
++// the same names. The one of `Color` is private, so the call of it did not compile.
++fn Color.count() int {
++	return 1
++}
++
++pub fn Foo.make(a string) Foo {
++	return Foo{
++		b: a.len
++	}
++}
++
++fn test_module_calls_its_own_static_methods() {
++	assert samename.static_count() == 2
++	assert samename.static_foo().a == 'made call'
++	assert samename.static_count_value() == 2
++	assert samename.static_foo_value().a == 'made value'
++	assert samename.static_foo_map(['x', 'y']).map(it.a) == ['made x', 'made y']
++}
++
++fn test_defaults_of_a_module_struct_call_the_static_methods_of_the_module() {
++	d := samename.StaticDefaults{}
++	assert d.count == 2
++	assert d.foo.a == 'made default'
++}
++
++fn test_generic_functions_of_a_module_call_its_own_static_methods() {
++	assert samename.static_count_in_generic(7) == '7 2'
++	assert samename.static_count_in_generic('s') == 's 2'
++	assert samename.static_foo_in_generic(5).a == 'made 5'
++}
++
++fn test_main_calls_its_own_static_methods() {
++	assert Color.count() == 1
++	assert Foo.make('abc').b == 3
++	f := Foo.make
++	assert f('ab').b == 2
++	assert samename.Color.count() == 2
++	assert samename.Foo.make('x').a == 'made x'
++}
+diff --git a/vlib/v/tests/module_type_named_like_main_type/samename/samename.v b/vlib/v/tests/module_type_named_like_main_type/samename/samename.v
+index 5d650f963d25789bbb1f3e9b12e3bd0b61628745..a7474ec876ab3226fb5d928543f51e8c87f3eb5e 100644
+--- a/vlib/v/tests/module_type_named_like_main_type/samename/samename.v
++++ b/vlib/v/tests/module_type_named_like_main_type/samename/samename.v
+@@ -26,3 +26,51 @@ pub type Sum = Foo | int
+ pub fn (f Foo) speak() string {
+ 	return 'mod ${f.a}'
+ }
++
++pub fn Color.count() int {
++	return 2
++}
++
++pub fn Foo.make(a string) Foo {
++	return Foo{
++		a: 'made ${a}'
++	}
++}
++
++// The names `Color` and `Foo` are the ones of this module in all of these places.
++pub struct StaticDefaults {
++pub:
++	count int = Color.count()
++	foo   Foo = Foo.make('default')
++}
++
++pub fn static_count() int {
++	return Color.count()
++}
++
++pub fn static_foo() Foo {
++	return Foo.make('call')
++}
++
++pub fn static_count_value() int {
++	f := Color.count
++	return f()
++}
++
++pub fn static_foo_value() Foo {
++	f := Foo.make
++	return f('value')
++}
++
++pub fn static_foo_map(names []string) []Foo {
++	return names.map(Foo.make)
++}
++
++pub fn static_count_in_generic[T](x T) string {
++	return '${x} ${Color.count()}'
++}
++
++pub fn static_foo_in_generic[T](x T) Foo {
++	f := Foo.make
++	return f('${x}')
++}
+diff --git a/vlib/v/transform/fn.v b/vlib/v/transform/fn.v
+index 7c728e6cccb5b4268a9e8d88ec749cfc7de8adde..95c82ca35647f8f6b1046e16622f81fdb0cbdcd8 100644
+--- a/vlib/v/transform/fn.v
++++ b/vlib/v/transform/fn.v
+@@ -65,7 +65,7 @@ fn (t &Transformer) resolve_call_name(node Node) string {
+ 			name := fn_node.value
+ 			if t.var_type(name) != 0 { return name }
+ 			// Try qualified with current module
+-			if qualifies_names(t.cur_module) {
++			if qualifies_names(t.cur_module) && !t.is_static_fn_of_main(name) {
+ 				qname := '${t.cur_module}.${name}'
+ 				if t.is_known_fn_name(qname) { return qname }
+ 			}
+@@ -115,8 +115,21 @@ fn (t &Transformer) resolve_call_name(node Node) string {
+ 	}
+ }
+ 
++// is_static_fn_of_main reports whether a function of another module calls the static method `name`
++// of a type of `main` or `builtin`. Only the clone of a `T.method()` call has such a name. It is
++// resolved already, also if the module has a type and a method with the same names.
++fn (t &Transformer) is_static_fn_of_main(name string) bool {
++	return name.contains_u8(`@`) && name.contains(flat.static_type_method_name_marker)
++		&& !name.contains_u8(`.`) && qualifies_names(t.cur_module) && t.is_known_fn_name(name)
++}
++
+ fn (t &Transformer) local_fn_decl_return_type(name string) ?u32 {
+ 	if name == '' { return none }
++	if t.is_static_fn_of_main(name) {
++		ret_id := t.receiver_method_return_type(name, 0)
++		if ret_id == 0 { return none }
++		return t.lock_colliding_main_generic_type_text(ret_id, t.cur_module)
++	}
+ 	module_key := transform_fn_module_key(t.cur_module, name)
+ 	if ret_id := t.fn_ret_types_by_module.type_id(module_key) { return ret_id }
+ 	qname := transform_qualified_fn_name(t.cur_module, name)
+@@ -2704,7 +2717,8 @@ fn (t &Transformer) call_name_for_node(id NodeId, node Node) string {
+ 					// called from every module; remember per module which short names
+ 					// have no qualified declaration instead of spelling and looking
+ 					// up two candidates each time.
+-					if t.module_declares_qualified_fn(short_name) {
++					if t.module_declares_qualified_fn(short_name)
++						&& !t.is_static_fn_of_main(name) {
+ 						return '${t.cur_module}.${short_name}'
+ 					}
+ 				}
+@@ -3034,7 +3048,8 @@ fn (t &Transformer) static_assoc_fn_name(base_id NodeId, method string) ?string
+ 			&& base.source_value_id() != unqualified_type(clean_base_type) {
+ 			return none
+ 		}
+-		for type_name in t.static_assoc_type_candidates(base.source_value_id()) {
++		module_name := t.source_module_of(base_id)
++		for type_name in t.static_assoc_type_candidates(base.source_value_id(), module_name) {
+ 			name := flat.encode_static_type_method_name(source_type_name(type_name), method)
+ 			if t.is_known_fn_name(name) { return name }
+ 		}
+@@ -3043,8 +3058,8 @@ fn (t &Transformer) static_assoc_fn_name(base_id NodeId, method string) ?string
+ 		inner := t.a.node(inner_id)
+ 		if inner.kind == .ident {
+ 			if t.static_assoc_ident_is_value(inner_id) { return none }
+-			type_ident := '${inner.value}.${base.value}'
+-			for type_name in t.static_assoc_type_candidates(source_type_id(type_ident)) {
++			type_id := source_type_id('${inner.value}.${base.value}')
++			for type_name in t.static_assoc_type_candidates(type_id, t.cur_module) {
+ 				name := flat.encode_static_type_method_name(source_type_name(type_name), method)
+ 				if t.is_known_fn_name(name) { return name }
+ 			}
+@@ -3196,7 +3211,18 @@ fn (t &Transformer) is_import_alias_ident(id NodeId) bool {
+ 	return true
+ }
+ 
+-fn (t &Transformer) static_assoc_type_candidates(type_id u32) []u32 {
++// source_module_of returns the module of the file that has the node. The default value of a field
++// can be lowered into a function of another module, but its names belong to its own file.
++fn (t &Transformer) source_module_of(id NodeId) string {
++	if isnil(t.tc) { return t.cur_module }
++	file := t.a.source_files[t.a.node(id).pos.id] or { return t.cur_module }
++	return t.tc.file_modules[file.name] or { '' }
++}
++
++// static_assoc_type_candidates lists the types that `type_id` can name in `module_name`. The
++// types of `main` have no module in their names, so the bare name is left out if the file imports
++// a type with that name or the module declares one.
++fn (t &Transformer) static_assoc_type_candidates(type_id u32, module_name string) []u32 {
+ 	if type_id == 0 {
+ 		return []u32{}
+ 	}
+@@ -3204,14 +3230,24 @@ fn (t &Transformer) static_assoc_type_candidates(type_id u32) []u32 {
+ 	if imported := t.selective_import_type_name_for_file(t.cur_file, type_id) {
+ 		t.add_static_assoc_type_candidate(mut candidates, imported)
+ 	}
+-	t.add_static_assoc_type_candidate(mut candidates, type_id)
+-	if !is_dotted_type(type_id) && t.cur_module.len > 0 && t.cur_module != 'main'
+-		&& t.cur_module != 'builtin' {
+-		t.add_static_assoc_type_candidate(mut candidates, type_in_module(t.cur_module, type_id))
++	mut is_type_of_module := false
++	if qualifies_names(module_name) && !is_dotted_type(type_id) {
++		own_type := type_in_module(module_name, type_id)
++		if t.is_static_assoc_type_name(own_type)
++			|| (!isnil(t.tc) && own_type in t.tc.struct_generic_params) {
++			t.add_static_assoc_type_candidate(mut candidates, own_type)
++		}
++		is_type_of_module = candidates.len > 0
+ 	}
+-	if !isnil(t.tc) {
+-		qname := t.tc.qualify_type_name(type_id)
+-		t.add_static_assoc_type_candidate(mut candidates, qname)
++	if !is_type_of_module {
++		t.add_static_assoc_type_candidate(mut candidates, type_id)
++		if !is_dotted_type(type_id) && qualifies_names(t.cur_module) {
++			t.add_static_assoc_type_candidate(mut candidates, type_in_module(t.cur_module, type_id))
++		}
++		if !isnil(t.tc) {
++			qname := t.tc.qualify_type_name(type_id)
++			t.add_static_assoc_type_candidate(mut candidates, qname)
++		}
+ 	}
+ 	mut result := []u32{}
+ 	for candidate in candidates {
+diff --git a/vlib/v/transform/monomorphize.v b/vlib/v/transform/monomorphize.v
+index f745a6e6d8882cf746b99bd4c5fb5e1524fedc34..91c8c6aa7c76b30c7549eee3e980d720910cf119 100644
+--- a/vlib/v/transform/monomorphize.v
++++ b/vlib/v/transform/monomorphize.v
+@@ -8752,6 +8752,7 @@ fn (t &Transformer) generic_call_is_static_assoc_selector(node Node, decl Generi
+ 
+ fn (t &Transformer) generic_static_assoc_type_candidates(base_id NodeId) []u32 {
+ 	base := t.node_value(base_id)
++	module_name := t.source_module_of(base_id)
+ 	mut candidates := []u32{}
+ 	if base.kind == .ident {
+ 		if base.value_text() == 'C' || t.ident_is_import_alias(base.value_text()) {
+@@ -8770,7 +8771,7 @@ fn (t &Transformer) generic_static_assoc_type_candidates(base_id NodeId) []u32 {
+ 	}
+ 	mut result := []u32{}
+ 	for candidate in candidates {
+-		for type_name in t.static_assoc_type_candidates(candidate) {
++		for type_name in t.static_assoc_type_candidates(candidate, module_name) {
+ 			if type_name !in result {
+ 				result << type_name
+ 			}
+@@ -9055,7 +9056,8 @@ fn (t &Transformer) syntactic_static_call_return_type(id NodeId) u32 {
+ 		}
+ 	}
+ 	if callee.value_text() == 'new' {
+-		for type_name in t.static_assoc_type_candidates(source_type_id(owner)) {
++		module_name := t.source_module_of(t.first_child(callee))
++		for type_name in t.static_assoc_type_candidates(source_type_id(owner), module_name) {
+ 			return type_name
+ 		}
+ 		if t.syntactic_new_owner_is_type_like(base, owner) { return source_type_id(owner) }
+@@ -11522,6 +11524,24 @@ fn (t &Transformer) subtree_references_comptime_for_vars(id NodeId) bool {
+ 	return false
+ }
+ 
++// record_cloned_static_call records the static method that a cloned `T.method()` calls. Without it,
++// C generation prefers a method with this name in the module of the generic function.
++fn (mut t Transformer) record_cloned_static_call(source Node, clone_id NodeId) {
++	if clone_id < 0 || isnil(t.tc) || !is_call(source) || source.children_count == 0
++		|| !is_selector(t.first_child_node(source)) {
++		return
++	}
++	clone := t.node_value(clone_id)
++	if clone.kind != .call || clone.children_count == 0 { return }
++	callee := t.first_child_node(clone)
++	if callee.kind != .ident { return }
++	name := callee.value_text()
++	if t.is_static_fn_of_main(name) && !t.cloned_call_has_exact_generic_callee(int(clone_id))
++		&& !t.resolved_call_is_generic_fn(name) {
++		t.set_generated_resolved_call(clone_id, name)
++	}
++}
++
+ @[direct_array_access]
+ fn (mut t Transformer) clone_generic_node_with_return_context(id NodeId, args_ids []u32, return_context_id u32) NodeId {
+ 	node := t.checked_node(id) or { return id }
+@@ -11530,6 +11550,7 @@ fn (mut t Transformer) clone_generic_node_with_return_context(id NodeId, args_id
+ 		t.tc.note_generated_ownership_copy(id, clone_id)
+ 	}
+ 	t.copy_cloned_resolution(id, clone_id)
++	t.record_cloned_static_call(node, clone_id)
+ 	if node.kind == .decl_assign {
+ 		cloned_decl := t.node_value(clone_id)
+ 		if cloned_decl.children_count > 2 && t.multi_assign_rhs_count(cloned_decl) == 1 {
+@@ -13419,12 +13440,20 @@ fn (mut t Transformer) retarget_cloned_static_assoc_call(node Node, mut children
+ 	if base.kind != .ident || !is_generic_fn_placeholder_name(base.value_text()) { return 0 }
+ 	idx := t.active_generic_param_index(base.value_text())
+ 	if idx < 0 || idx >= args_ids.len { return 0 }
+-	owner := t.resolve_substituted_type_text(t.subst_type(args_ids[idx], args_ids))
+-	for type_name in t.static_assoc_type_candidates(owner) {
++	mut owner := t.resolve_substituted_type_text(t.subst_type(args_ids[idx], args_ids))
++	if flat.source_type_query(owner).has(.main_prefix) && !t.ident_is_import_alias('main') {
++		owner = source_type_syntax(owner).main_base()
++	}
++	// The type argument is resolved already: without a module, it is a type of `main`, also if
++	// the module of the generic function declares or imports a type with that name.
++	mut candidates := [owner]
++	candidates << t.static_assoc_type_candidates(owner, '')
++	for type_name in candidates {
+ 		static_fn := flat.encode_static_type_method_name(source_type_name(type_name), callee.value_text())
+ 		if t.is_known_fn_name(static_fn) {
+ 			children[0] = t.make_ident(static_fn)
+-			return t.receiver_method_return_type(static_fn, t.subst_type(node.typ, args_ids))
++			ret_id := t.receiver_method_return_type(static_fn, t.subst_type(node.typ, args_ids))
++			return t.lock_colliding_main_generic_type_text(ret_id, t.cur_module)
+ 		}
+ 	}
+ 	return 0
+diff --git a/vlib/v/transform/or.v b/vlib/v/transform/or.v
+index 0d89c428b0d520d7a7fb9ff7741f84db13835962..0c5da5046b51bc06f6d15d3e6cae9f0481dd466e 100644
+--- a/vlib/v/transform/or.v
++++ b/vlib/v/transform/or.v
+@@ -1238,6 +1238,7 @@ fn (t &Transformer) canonical_or_expr_types(expr_type_id u32) (u32, u32) {
+ fn (t &Transformer) call_declared_return_type_text(id NodeId) ?u32 {
+ 	if isnil(t.tc) { return none }
+ 	name := t.tc.resolved_call_name(id) or { return none }
++	if t.is_static_fn_of_main(name) { return t.local_fn_decl_return_type(name) }
+ 	if ret_id := t.tc.fn_ret_type_texts.type_id(name) {
+ 		resolved := t.tc.fn_signature_type(name, ret_id)
+ 		if resolved !is types.Unknown && resolved !is types.Void {
+diff --git a/vlib/v/transform/transform.v b/vlib/v/transform/transform.v
+index f2536fff8d4d71e8fe44d39617ccbd64452ee718..9ef031c25c88c6e8af4ebd1cb640149c3be5bdfa 100644
+--- a/vlib/v/transform/transform.v
++++ b/vlib/v/transform/transform.v
+@@ -25387,7 +25387,7 @@ fn (mut t Transformer) record_selected_compile_error_call(id NodeId, node Node)
+ fn (t &Transformer) is_disabled_fn_name(name string) bool {
+ 	if name in t.a.disabled_fns { return true }
+ 	if !name.contains('.') && t.cur_module.len > 0 && t.cur_module != 'main'
+-		&& t.cur_module != 'builtin' {
++		&& t.cur_module != 'builtin' && !t.is_static_fn_of_main(name) {
+ 		return '${t.cur_module}.${name}' in t.a.disabled_fns
+ 	}
+ 	return false
+@@ -30711,6 +30711,10 @@ fn (t &Transformer) raw_call_decl_return_type(id NodeId, node Node) ?u32 {
+ 	if isnil(t.tc) { return none }
+ 	mut checked_name := ''
+ 	if name := t.tc.resolved_call_name(id) {
++		if t.is_static_fn_of_main(name) {
++			raw_id := t.raw_return_type_for_fn_name(name, node) or { return none }
++			return t.lock_colliding_main_generic_type_text(raw_id, t.cur_module)
++		}
+ 		if raw_id := t.raw_return_type_for_fn_name(name, node) { return raw_id }
+ 		checked_name = name
+ 	}
+diff --git a/vlib/v/types/checker_tail.v b/vlib/v/types/checker_tail.v
+index fafbec7a3b4e733df8ceae9f0895e8ab8700207e..6d613ef0798a28e7a509e6a06c3caa29737f6d1d 100644
+--- a/vlib/v/types/checker_tail.v
++++ b/vlib/v/types/checker_tail.v
+@@ -18560,16 +18560,19 @@ fn (mut tc TypeChecker) resolve_generic_call_arg_type(id flat.NodeId) Type {
+ 	if type_contains_unknown(typ) && node.kind == .selector && node.children_count > 0 {
+ 		base := tc.a.child_node(node, 0)
+ 		if base.kind == .ident && !tc.ident_resolves_to_value(base.value) {
+-			method_key := '${base.value}.${node.value}'
+-			if method_type := tc.fn_type_from_key(method_key) {
+-				if _ := tc.private_declaration(method_key) {
+-					tc.record_error_at(.unknown_fn, 'method `${method_key}` is private', id,
+-						tc.node_value_diagnostic_pos(id))
+-					return builtin_void_type
++			// A type of `main` can have the bare name of a type of this module.
++			if tc.static_assoc_scope_types(base.source_value_id()).len == 0 {
++				method_key := '${base.value}.${node.value}'
++				if method_type := tc.fn_type_from_key(method_key) {
++					if _ := tc.private_declaration(method_key) {
++						tc.record_error_at(.unknown_fn, 'method `${method_key}` is private', id,
++							tc.node_value_diagnostic_pos(id))
++						return builtin_void_type
++					}
++					tc.remember_resolved_fn_value(id, method_key)
++					tc.remember_expr_type(id, method_type)
++					return method_type
+ 				}
+-				tc.remember_resolved_fn_value(id, method_key)
+-				tc.remember_expr_type(id, method_type)
+-				return method_type
+ 			}
+ 			for type_id in tc.static_assoc_type_candidates(base.source_value_id()) {
+ 				qualified_key := '${flat.source_type_name(type_id)}.${node.value}'
+diff --git a/vlib/v/types/checker_tail_stmt.v b/vlib/v/types/checker_tail_stmt.v
+index 6dd8416c15be7ae6814c208821d0bb46750b5f99..41eabead8a86523f9e2217716e222f1a42c3247e 100644
+--- a/vlib/v/types/checker_tail_stmt.v
++++ b/vlib/v/types/checker_tail_stmt.v
+@@ -10578,9 +10578,14 @@ fn (tc &TypeChecker) static_assoc_fn_key_for_base(type_ident_id u32, method stri
+ 		return none
+ 	}
+ 	mut direct_candidates := []u32{}
+-	tc.add_static_assoc_type_candidate(mut direct_candidates, type_ident_id)
+-	tc.add_static_assoc_type_candidate(mut direct_candidates,
+-		tc.qualify_type_name(type_ident_id))
++	for type_id in tc.static_assoc_scope_types(type_ident_id) {
++		tc.add_static_assoc_type_candidate(mut direct_candidates, type_id)
++	}
++	if direct_candidates.len == 0 {
++		tc.add_static_assoc_type_candidate(mut direct_candidates, type_ident_id)
++		tc.add_static_assoc_type_candidate(mut direct_candidates,
++			tc.qualify_type_name(type_ident_id))
++	}
+ 	for type_id in direct_candidates {
+ 		key := flat.encode_static_type_method_name(flat.source_type_name(type_id), method)
+ 		if tc.fn_signature_known(key) {
+@@ -10648,6 +10653,25 @@ fn (tc &TypeChecker) fn_key_is_static_associated(key string) bool {
+ 	return tc.static_associated_fn_keys[key]
+ }
+ 
++// static_assoc_scope_types lists the types that a name without a module means in a module other
++// than `main`: one that the file imports, and one that the module declares. The types of `main`
++// are stored without a module, so a lookup of the bare name would find them first.
++fn (tc &TypeChecker) static_assoc_scope_types(name_id u32) []u32 {
++	mut type_ids := []u32{}
++	if tc.cur_module in ['', 'main', 'builtin'] || flat.source_type_shape(name_id).has(.dotted) {
++		return type_ids
++	}
++	if imported_id := tc.resolve_selective_import_type_symbol_id(name_id) {
++		type_ids << imported_id
++	}
++	own_id := tc.qualify_type_name(name_id)
++	// Monomorphization removes the templates of generic structs from `structs`.
++	if own_id != name_id && (tc.type_symbol_known(own_id) || own_id in tc.struct_generic_params) {
++		type_ids << own_id
++	}
++	return type_ids
++}
++
+ @[direct_array_access]
+ fn (tc &TypeChecker) static_assoc_type_candidates(type_ident_id u32) []u32 {
+ 	if type_ident_id == 0 {
+@@ -10679,14 +10703,19 @@ fn (tc &TypeChecker) static_assoc_type_candidates(type_ident_id u32) []u32 {
+ 	// Import aliases are keyed by symbol strings.
+ 	type_ident := flat.source_type_name(type_ident_id)
+ 	mut candidates := []u32{}
+-	tc.add_static_assoc_type_candidate(mut candidates, type_ident_id)
+-	if resolved_id := tc.resolve_selective_import_type_symbol_id(type_ident_id) {
+-		tc.add_static_assoc_type_candidate(mut candidates, resolved_id)
++	for type_id in tc.static_assoc_scope_types(type_ident_id) {
++		tc.add_static_assoc_type_candidate(mut candidates, type_id)
+ 	}
+-	if resolved := tc.resolve_import_alias(type_ident) {
+-		tc.add_static_assoc_type_candidate(mut candidates, flat.source_type_id(resolved))
++	if candidates.len == 0 {
++		tc.add_static_assoc_type_candidate(mut candidates, type_ident_id)
++		if resolved_id := tc.resolve_selective_import_type_symbol_id(type_ident_id) {
++			tc.add_static_assoc_type_candidate(mut candidates, resolved_id)
++		}
++		if resolved := tc.resolve_import_alias(type_ident) {
++			tc.add_static_assoc_type_candidate(mut candidates, flat.source_type_id(resolved))
++		}
++		tc.add_static_assoc_type_candidate(mut candidates, tc.qualify_type_name(type_ident_id))
+ 	}
+-	tc.add_static_assoc_type_candidate(mut candidates, tc.qualify_type_name(type_ident_id))
+ 	mut result := []u32{}
+ 	for candidate_id in candidates {
+ 		if tc.static_assoc_type_known(candidate_id) && candidate_id !in result {

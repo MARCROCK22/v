@@ -1,0 +1,13 @@
+vlib/v/compiler_tests/noalloc_contract_test.v
+vlib/v/compiler_tests/nosuspend_contract_test.v
+vlib/v/gen/c/fn.v
+vlib/v/tests/generics/generic_method_value_type_args_test.v
+vlib/v/tests/generics/generics_from_modules/genericmodule/equality.v
+vlib/v/tests/generics/generics_from_modules/method_value_in_generic_body_test.v
+vlib/v/tests/generics/method_value_in_generic_body_test.v
+vlib/v/transform/fn.v
+vlib/v/transform/monomorphize.v
+vlib/v/transform/transform.v
+vlib/v/types/checker_noalloc.v
+vlib/v/types/checker_nosuspend.v
+vlib/v/types/checker_tail_stmt.v
