@@ -1,0 +1,14 @@
+fn run[T](x T) {
+	f := fn [T](x T) []T {
+		return [x, x]
+	}
+	t := spawn f(x)
+	println(t)
+	r := t.wait()
+	println(r.len)
+}
+
+fn main() {
+	run(1)
+	run('s')
+}

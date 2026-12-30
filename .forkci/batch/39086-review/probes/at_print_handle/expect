@@ -1,0 +1,4 @@
+thread([]int)
+2
+thread([]string)
+2

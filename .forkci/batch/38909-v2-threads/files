@@ -1,0 +1,4 @@
+vlib/v/tests/generics/generic_local_closure_returning_container_test.v
+vlib/v/transform/fn_value_scope_test.v
+vlib/v/transform/monomorphize.v
+vlib/v/transform/type_propagation.v

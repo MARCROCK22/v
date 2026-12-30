@@ -1,0 +1,1 @@
+"$V" $F test threads_test.v > out.log 2>&1 && echo pass || { grep -m3 -E "error|assert" out.log; echo fail; }
