@@ -1,0 +1,66 @@
+diff --git a/vlib/v/transform/map.v b/vlib/v/transform/map.v
+index b9a859c4259f45f73438a8f333632227ad504808..ca225e1c3f222d68178e1b12d8c2159922685120 100644
+--- a/vlib/v/transform/map.v
++++ b/vlib/v/transform/map.v
+@@ -645,20 +645,6 @@ fn (t &Transformer) const_expr_for_ident(id NodeId) ?NodeId {
+ 	return none
+ }
+ 
+-// const_map_source_for_ident picks the container a `const` map identifier should
+-// lower to. Constants are emitted once into a module-scope C global, so an
+-// ordinary reference to the identifier reuses that map; substituting the
+-// initializer instead would rebuild the whole literal (a `new_map` plus one
+-// `map__set`, hash and key clone per entry) at every lookup. Inside a constant's
+-// own initializer the global is not assigned yet, so the initializer expression
+-// is still the only valid source there.
+-fn (t &Transformer) const_map_source_for_ident(id NodeId) NodeId {
+-	if t.in_const_init {
+-		return t.const_expr_for_ident(id) or { id }
+-	}
+-	return id
+-}
+-
+ // lower_map_membership_expr builds lower map membership expr data for transform.
+ fn (mut t Transformer) lower_map_membership_expr(map_id NodeId, key_id NodeId, map_type_id u32) ?NodeId {
+ 	clean_type := t.clean_map_type(map_type_id)
+@@ -677,7 +663,6 @@ fn (mut t Transformer) lower_map_membership_expr(map_id NodeId, key_id NodeId, m
+ 		}
+ 	}
+ 	if key_type == 0 { return none }
+-	map_source_id := t.const_map_source_for_ident(map_id)
+ 	// Spill the typed key before materializing the container so a side-effecting key
+ 	// evaluates before a value-branch map's hoisted propagation prelude, preserving
+ 	// source order, e.g. `tr.key() in (match node { First { tr.map_first(node)! } ... })`.
+@@ -685,10 +670,10 @@ fn (mut t Transformer) lower_map_membership_expr(map_id NodeId, key_id NodeId, m
+ 	t.pending_stmts << t.make_decl_assign_typed(key_name, t.transform_expr_for_type(key_id, key_type), t.map_key_storage_type(key_type))
+ 	// Route a value `match`/`if` map container through value lowering so a propagating
+ 	// arm tail is materialized as a value (no-op for the common non-branch containers).
+-	map_expr := if t.is_value_match_or_if_operand(map_source_id) {
+-		t.transform_value_operand(map_source_id)
++	map_expr := if t.is_value_match_or_if_operand(map_id) {
++		t.transform_value_operand(map_id)
+ 	} else {
+-		t.stable_expr_for_reuse(map_source_id)
++		t.stable_expr_for_reuse(map_id)
+ 	}
+ 	exists := t.make_map_exists_expr(map_expr, map_type_id, key_name)
+ 	cleanup_key := !isnil(t.tc) && t.map_key_expr_creates_owned_value(key_id, key_type)
+@@ -707,8 +692,8 @@ fn (mut t Transformer) lower_map_membership_expr(map_id NodeId, key_id NodeId, m
+ // try_lower_map_index_expr supports try lower map index expr handling for Transformer.
+ fn (mut t Transformer) try_lower_map_index_expr(id NodeId, node Node) ?NodeId {
+ 	if node.kind != .index || node.children_count < 2 || node.value == 'range' { return none }
+-	base_id, key_id := t.operands(node)
+-	base_type := t.node_type(base_id)
++	map_id, key_id := t.operands(node)
++	base_type := t.node_type(map_id)
+ 	base_type_shape_3 := source_type_shape(base_type)
+ 	map_type_id := t.clean_map_type(base_type)
+ 	map_type_shape_3 := source_type_shape(map_type_id)
+@@ -716,7 +701,6 @@ fn (mut t Transformer) try_lower_map_index_expr(id NodeId, node Node) ?NodeId {
+ 	key_type_source_id_9, value_type := t.map_type_parts(map_type_id)
+ 
+ 	if key_type_source_id_9 == 0 || value_type == 0 { return none }
+-	map_id := t.const_map_source_for_ident(base_id)
+ 	source_is_owned_temporary := !isnil(t.tc)
+ 		&& t.tc.ownership_type_requires_destruction(t.tc.parse_type(map_type_id))
+ 		&& !base_type_shape_3.has(.pointer) && t.expr_is_owned_temporary(map_id)
