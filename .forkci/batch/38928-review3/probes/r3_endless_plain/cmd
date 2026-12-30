@@ -1,0 +1,1 @@
+(ulimit -t 60; timeout 100 "$V" $F run .)

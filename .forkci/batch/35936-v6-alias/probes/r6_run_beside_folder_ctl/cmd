@@ -1,0 +1,1 @@
+"$V" $F run third.v > out.txt 2> err.txt; echo "rc $?"; cat out.txt; grep -o "code: .*" err.txt; [ ! -d third ] || ls -p third | grep -v "/$"
