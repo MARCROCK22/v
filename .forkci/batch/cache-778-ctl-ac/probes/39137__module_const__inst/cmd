@@ -1,0 +1,6 @@
+unset CI GITHUB_JOB GITHUB_ACTIONS; export VMODULES=$PWD/modules V3CACHE=$VTMP/v3 V3_CACHE_TRACE=1; cd app
+b() { "$V" $F -show-timings -o ../prog . > ../log 2>&1 && ../prog; }
+b > /dev/null 2>&1 || echo "the first build failed: $(grep -m1 -aE 'error|panic|unknown' ../log)"
+echo '// changed' >> main.v; b || grep -m4 -aE 'error|panic|unknown' ../log >&2
+grep -aoE 'cache fallback: .{0,160}' ../log | head -1 | sed 's/^/built again, /'
+for m in nums; do grep -qE "\.vh files:.*[/_]${m}_[0-9a-f]+\.vh" ../log || echo "$m from source"; done

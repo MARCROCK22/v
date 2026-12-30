@@ -1,0 +1,1 @@
+"$V" $F run . && printf '\n// again\n' >> main.v && "$V" $F run . && "$V" $F -nocache run .

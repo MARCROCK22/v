@@ -1,0 +1,1 @@
+"$V" $F run . > /dev/null && printf '\n// changed\n' >> main.v && "$V" $F run .

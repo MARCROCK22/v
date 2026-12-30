@@ -1,0 +1,3007 @@
+diff --git a/vlib/v/flat/source_type_syntax.c.v b/vlib/v/flat/source_type_syntax.c.v
+index 5e95537716..2129c7c538 100644
+--- a/vlib/v/flat/source_type_syntax.c.v
++++ b/vlib/v/flat/source_type_syntax.c.v
+@@ -5442,12 +5442,31 @@ fn source_type_syntax_matching_bracket(text string, start int) int {
+ 	return text.len
+ }
+ 
++// source_type_syntax_thread_payload_bracket reports whether the first bracket of a `thread` type
++// belongs to an array, a map or a function in its payload, as in `thread []T`. It holds no type
++// arguments of `thread` then. `thread Box[T]` still counts as an application.
++fn source_type_syntax_thread_payload_bracket(text string, bracket int) bool {
++	if !text.starts_with('thread ') { return false }
++	mut payload := text[..bracket]
++	for {
++		prefix := source_type_syntax_wrapper_len(payload, true)
++		if prefix == 0 { break }
++		payload = payload[prefix..]
++	}
++	return payload in ['', 'map'] || payload.starts_with('fn(') || payload.starts_with('fn (')
++}
++
+ // These independent views preserve the permissive legacy query grammars. They
+ // must not become stricter merely because the complete spelling is malformed.
+ fn source_type_syntax_application(text string, transform bool) (u32, []u32, bool) {
+ 	bracket := text.index_u8(`[`)
+ 	if bracket <= 0 { return 0, source_type_syntax_empty_ids(), false }
+ 	if transform {
++		// The checker keeps the old reading: it rebuilds the signature of a call of
++		// `fn f[T](t thread []T)` from the text only if the text counts as an application.
++		if source_type_syntax_thread_payload_bracket(text, bracket) {
++			return 0, source_type_syntax_empty_ids(), false
++		}
+ 		if text.starts_with('fn(') || text.starts_with('fn (') {
+ 			return 0, source_type_syntax_empty_ids(), false
+ 		}
+diff --git a/vlib/v/gen/c/cleanc.v b/vlib/v/gen/c/cleanc.v
+index 02c48e4a7c..bc9b12ba85 100644
+--- a/vlib/v/gen/c/cleanc.v
++++ b/vlib/v/gen/c/cleanc.v
+@@ -15928,7 +15928,7 @@ fn (mut g FlatGen) sum_cast_actual_type(id flat.NodeId) types.Type {
+ 					return scope_type
+ 				}
+ 			}
+-			if const_type := g.const_ident_type(node.value) {
++			if const_type := g.const_ident_type(node) {
+ 				if const_type !is types.Void && const_type !is types.Unknown {
+ 					return const_type
+ 				}
+@@ -16788,28 +16788,52 @@ fn (g &FlatGen) is_const_alias_name(name string) bool {
+ 	return g.const_primary_name(name) != name
+ }
+ 
+-// const_ref_name supports const ref name handling for FlatGen.
+-fn (g &FlatGen) const_ref_name(name string) string {
+-	if !name.contains('.') {
+-		cur_qname := g.const_storage_name(g.tc.cur_module, name)
+-		if cur_qname in g.const_vals {
+-			return cur_qname
++// const_ref_name_in_module returns the constant that the bare `name` names in `file`, a file
++// of `module_name`: one of that module, of builtin or, in a V script, of `os`. It is never one
++// of another module.
++fn (g &FlatGen) const_ref_name_in_module(name string, module_name string, file string) string {
++	qname := g.const_storage_name(module_name, name)
++	if qname in g.const_vals {
++		return qname
++	}
++	if name in g.const_vals {
++		mod := g.const_modules[name] or { '' }
++		if mod.len == 0 || mod == module_name || mod == 'builtin' || (module_name in ['', 'main',
++			'builtin'] && mod in ['', 'main', 'builtin']) {
++			return g.const_primary_name(name)
+ 		}
+-		if name in g.const_vals {
+-			mod := g.const_modules[name] or { '' }
+-			if mod.len == 0 || mod == g.tc.cur_module || mod == 'builtin' || (g.tc.cur_module in [
+-				'',
+-				'main',
+-				'builtin',
+-			] && mod in ['', 'main', 'builtin']) {
+-				return g.const_primary_name(name)
+-			}
++	}
++	if key := g.tc.vsh_os_const_key_in_file(name, file) {
++		if key in g.const_vals {
++			return key
+ 		}
+-		if !name.contains('__') {
+-			if unique := g.unique_const_ref_name(name) {
+-				return unique
+-			}
+-			return ''
++	}
++	return ''
++}
++
++// const_ref_name_for_ident returns the constant that an identifier names. The module that
++// the identifier was written in decides: a field default, a constant initializer or a generic
++// body can be generated while another module is current.
++fn (g &FlatGen) const_ref_name_for_ident(node &flat.Node) string {
++	name := node.value
++	if name.contains('.') || name.contains('__') {
++		return g.const_ref_name(name)
++	}
++	if !g.is_const_short_name(name) {
++		return ''
++	}
++	file := g.tc.source_file_at(node.pos) or {
++		return g.const_ref_name_in_module(name, g.tc.cur_module, g.tc.cur_file)
++	}
++	return g.const_ref_name_in_module(name, g.tc.module_of_file(file), file)
++}
++
++// const_ref_name returns the constant that `name` names in the current module.
++fn (g &FlatGen) const_ref_name(name string) string {
++	if !name.contains('.') {
++		const_name := g.const_ref_name_in_module(name, g.tc.cur_module, g.tc.cur_file)
++		if const_name.len > 0 || !name.contains('__') {
++			return const_name
+ 		}
+ 	}
+ 	if name in g.const_vals {
+@@ -16850,6 +16874,24 @@ fn (g &FlatGen) const_ref_name(name string) string {
+ 	return ''
+ }
+ 
++// is_const_short_name reports whether a constant of any module has the short name `name`.
++fn (g &FlatGen) is_const_short_name(name string) bool {
++	if isnil(g.const_short_index) || !g.const_short_index.built {
++		return true
++	}
++	return name in g.const_short_index.entries || name in g.const_vals
++}
++
++// fixed_array_len_const_name returns the constant that a bare name in the text of an array
++// length names. The text does not say in which module it was written.
++fn (g &FlatGen) fixed_array_len_const_name(name string) string {
++	const_name := g.const_ref_name(name)
++	if const_name.len > 0 || name.contains('.') || name.contains('__') {
++		return const_name
++	}
++	return g.unique_const_ref_name(name) or { '' }
++}
++
+ fn (g &FlatGen) unique_const_ref_name(short_name string) ?string {
+ 	// Iterating every const per query cost ~70us a call. Normal generation
+ 	// freezes the short-name index before workers start; the lazy build remains
+@@ -16929,7 +16971,7 @@ fn (g &FlatGen) const_ref_name_from_node(node &flat.Node) string {
+ 		return g.const_ref_name_from_node(g.a.node(g.a.child(node, 0)))
+ 	}
+ 	if node.kind == .ident {
+-		return g.const_ref_name(node.value)
++		return g.const_ref_name_for_ident(node)
+ 	}
+ 	if node.kind == .selector && node.children_count > 0 {
+ 		base := g.a.node(g.a.child(node, 0))
+@@ -16971,35 +17013,11 @@ fn (g &FlatGen) build_unique_const_ref_names() map[string]string {
+ 	return unique_index
+ }
+ 
+-fn (g &FlatGen) const_ref_name_fast_for_collect(name string, unique_index map[string]string) string {
+-	if name.contains('.') || name.contains('__') {
+-		return g.const_ref_name(name)
+-	}
+-	cur_qname := g.const_storage_name(g.tc.cur_module, name)
+-	if cur_qname in g.const_vals {
+-		return cur_qname
+-	}
+-	if name in g.const_vals {
+-		mod := g.const_modules[name] or { '' }
+-		if mod.len == 0 || mod == g.tc.cur_module || mod == 'builtin' || (g.tc.cur_module in [
+-			'',
+-			'main',
+-			'builtin',
+-		] && mod in ['', 'main', 'builtin']) {
+-			return g.const_primary_name(name)
+-		}
+-	}
+-	if unique := unique_index[name] {
+-		return unique
+-	}
+-	return ''
+-}
+-
+-// cgen_name_may_be_const_ref is false when const_ref_name_fast_for_collect
+-// cannot resolve `name`, or a selector member `name`, to any const: every const
+-// it can return is named `name` in its last component, and such short names are
+-// either bare const keys or keys of the unique short-name index (which has every
+-// short name of a qualified const, ambiguous ones included).
++// cgen_name_may_be_const_ref is false when const_ref_name cannot resolve `name`, or a
++// selector member `name`, to any const: every const it can return is named `name` in its
++// last component, and such short names are either bare const keys or keys of the unique
++// short-name index (which has every short name of a qualified const, ambiguous ones
++// included).
+ @[inline]
+ fn cgen_name_may_be_const_ref(name string, unique_index map[string]string, const_vals map[string]flat.NodeId) bool {
+ 	if name.contains('.') || name.contains('__') {
+@@ -17023,7 +17041,7 @@ fn (g &FlatGen) const_ref_name_from_node_cached_for_collect(node flat.Node, uniq
+ 		if cached := cache[cache_key] {
+ 			return cached
+ 		}
+-		const_name := g.const_ref_name_fast_for_collect(node.value, unique_index)
++		const_name := g.const_ref_name(node.value)
+ 		cache[cache_key] = const_name
+ 		return const_name
+ 	}
+@@ -17049,7 +17067,7 @@ fn (g &FlatGen) const_ref_name_from_node_cached_for_collect(node flat.Node, uniq
+ 		resolved_base := g.selector_base_module_for_member(base.value, node.value) or {
+ 			base.value
+ 		}
+-		const_name := g.const_ref_name_fast_for_collect('${resolved_base}.${node.value}', unique_index)
++		const_name := g.const_ref_name('${resolved_base}.${node.value}')
+ 		cache[cache_key] = const_name
+ 		return const_name
+ 	}
+@@ -18238,7 +18256,7 @@ fn (mut g FlatGen) fixed_array_len_raw(raw_len string, fallback int) string {
+ 	if expr := g.fixed_array_len_c_expr(raw_len) {
+ 		return expr
+ 	}
+-	const_name := g.const_ref_name(raw_len)
++	const_name := g.fixed_array_len_const_name(raw_len)
+ 	if const_name.len > 0 {
+ 		expr := g.const_expr_to_string(g.const_vals[const_name], []string{})
+ 		if trimmed_space(expr).len > 0 {
+@@ -18291,7 +18309,7 @@ fn (mut g FlatGen) fixed_array_len_c_expr(raw_len string) ?string {
+ 					continue
+ 				}
+ 			}
+-			const_name := g.const_ref_name(ident)
++			const_name := g.fixed_array_len_const_name(ident)
+ 			if const_name.len > 0 {
+ 				expr := g.const_expr_to_string(g.const_vals[const_name], []string{})
+ 				if trimmed_space(expr).len > 0 {
+@@ -18984,7 +19002,7 @@ fn (mut g FlatGen) gen_nonliteral_expr(id flat.NodeId, node &flat.Node) {
+ 			const_name := if current_const_name.len > 0 {
+ 				current_const_name
+ 			} else if !is_local && global_name.len == 0 {
+-				g.const_ref_name(ident_value)
++				g.const_ref_name_for_ident(node)
+ 			} else {
+ 				''
+ 			}
+@@ -30364,7 +30382,7 @@ fn (mut g FlatGen) is_const_expr_inner(id flat.NodeId, mut visiting map[int]bool
+ 			// A param or local is never a compile-time constant, even when a const
+ 			// with the same name exists in this or another module.
+ 			!g.ident_is_local_binding(node.value)
+-				&& g.const_ref_is_static(node.value, mut visiting)
++				&& g.const_ref_is_static(g.const_ref_name_from_node(node), mut visiting)
+ 		}
+ 		.selector {
+ 			const_name := g.const_ref_name_from_node(node)
+@@ -30437,8 +30455,7 @@ fn (mut g FlatGen) cast_target_is_interface(target_type_id u32) bool {
+ 	return cgen_unalias_type(g.tc.parse_type(target_type_id)) is types.Interface
+ }
+ 
+-fn (mut g FlatGen) const_ref_is_static(name string, mut visiting map[int]bool) bool {
+-	const_name := g.const_ref_name(name)
++fn (mut g FlatGen) const_ref_is_static(const_name string, mut visiting map[int]bool) bool {
+ 	if const_name.len == 0 {
+ 		return false
+ 	}
+diff --git a/vlib/v/gen/c/fn.v b/vlib/v/gen/c/fn.v
+index 8dd34187e4..f5f7df91b9 100644
+--- a/vlib/v/gen/c/fn.v
++++ b/vlib/v/gen/c/fn.v
+@@ -2777,6 +2777,24 @@ fn (g &FlatGen) selector_base_is_local_value(name string) bool {
+ 	return false
+ }
+ 
++// selector_base_names_import reports whether the ident is the module in `mod.name`, although a
++// constant may have that name too. As in gen_selector, the imports of the file come first.
++fn (g &FlatGen) selector_base_names_import(id flat.NodeId, node &flat.Node) bool {
++	if g.const_call_name_is_absent(node) {
++		return false
++	}
++	if g.import_alias_module_for_file(node.value, g.cur_fn_source_file) == none
++		&& g.import_alias_module_for_file(node.value, g.tc.cur_file) == none {
++		return false
++	}
++	parent_id := g.a.parent(id)
++	if int(parent_id) < 0 {
++		return false
++	}
++	parent := g.a.node(parent_id)
++	return parent.kind == .selector && g.a.child(parent, 0) == id
++}
++
+ fn (g &FlatGen) has_import_alias(alias string) bool {
+ 	if _ := g.import_alias_module(alias) {
+ 		return true
+@@ -4206,7 +4224,7 @@ fn (g &FlatGen) c_string_pointer_arg(arg_node flat.Node, expected &types.Type) b
+ 		return arg_node.value.starts_with('c:')
+ 	}
+ 	if arg_node.kind == .ident {
+-		const_name := g.const_ref_name(arg_node.value)
++		const_name := g.const_ref_name_for_ident(arg_node)
+ 		if const_name.len == 0 {
+ 			return false
+ 		}
+@@ -11319,29 +11337,15 @@ fn (g &FlatGen) global_name_for_ident(name string) ?string {
+ 	return none
+ }
+ 
+-fn (g &FlatGen) const_ident_type(name string) ?types.Type {
+-	if typ := g.tc.const_types[name] {
+-		return typ
+-	}
+-	qname := qualify_name_in_module(g.tc.cur_module, name)
+-	if qname != name {
+-		if typ := g.tc.const_types[qname] {
+-			return typ
+-		}
+-	}
+-	if key := g.tc.const_suffixes[name] {
+-		if key.len > 0 {
+-			if typ := g.tc.const_types[key] {
+-				return typ
+-			}
+-		}
+-	}
+-	return none
++// const_ident_type returns the type of the constant that an identifier names.
++fn (g &FlatGen) const_ident_type(node &flat.Node) ?types.Type {
++	key := g.tc.const_key_for_ident(node)?
++	return g.tc.const_types[key] or { return none }
+ }
+ 
+ fn (g &FlatGen) const_type_for_arg_node(node flat.Node) ?types.Type {
+ 	if node.kind == .ident {
+-		return g.const_ident_type(node.value)
++		return g.const_ident_type(node)
+ 	}
+ 	if node.kind == .selector && node.children_count > 0 {
+ 		base := g.a.child_node(&node, 0)
+@@ -12056,6 +12060,12 @@ fn (g &FlatGen) const_fn_call_type(node flat.Node, key string, expr_id flat.Node
+ }
+ 
+ fn (g &FlatGen) const_key_for_call_target(node &flat.Node) ?string {
++	if node.kind == .index && node.children_count > 0 {
++		return g.const_key_for_call_target(g.a.child_node(node, 0))
++	}
++	if node.kind == .ident && !node.value.contains('.') {
++		return g.tc.const_key_for_ident(node)
++	}
+ 	name := g.call_target_key(node)
+ 	if name.len == 0 {
+ 		return none
+@@ -18487,7 +18497,7 @@ fn (g &FlatGen) arg_is_const_ident(arg_node flat.Node) bool {
+ 	if _ := g.current_param_type(arg_node.value) {
+ 		return false
+ 	}
+-	const_name := g.const_ref_name(arg_node.value)
++	const_name := g.const_ref_name_for_ident(arg_node)
+ 	if owner := g.tc.cur_scope.lookup_owner_id(arg_node.name_id()) {
+ 		key := owner.storage_key()
+ 		if !owner.belongs_to_scope(g.tc.file_scope) && key.len > 0
+@@ -18499,7 +18509,7 @@ fn (g &FlatGen) arg_is_const_ident(arg_node flat.Node) bool {
+ 	if const_name.len > 0 {
+ 		return true
+ 	}
+-	if _ := g.const_ident_type(arg_node.value) {
++	if _ := g.const_ident_type(arg_node) {
+ 		return true
+ 	}
+ 	return false
+diff --git a/vlib/v/gen/c/stmt.v b/vlib/v/gen/c/stmt.v
+index 468666ecea..1a112c216e 100644
+--- a/vlib/v/gen/c/stmt.v
++++ b/vlib/v/gen/c/stmt.v
+@@ -8287,12 +8287,16 @@ fn (g &FlatGen) usable_expr_type_reference_uncached(id flat.NodeId) &types.Type
+ 					return g.tc.intern_type_reference(typ)
+ 				}
+ 			}
++			// The module in `mod.name` has no type, even if a constant is named `mod`.
++			if !is_local && g.selector_base_names_import(id, node) {
++				return g.tc.intern_type_reference(types.Type(types.Unknown{}))
++			}
+ 			if is_local {
+ 				if typ := g.global_type_for_ident(node.value) {
+ 					return g.tc.intern_type_reference(typ)
+ 				}
+ 			}
+-			if typ := g.const_ident_type(node.value) {
++			if typ := g.const_ident_type(node) {
+ 				return g.tc.intern_type_reference(typ)
+ 			}
+ 			if typ := g.fn_value_type_for_ident(node.value) {
+diff --git a/vlib/v/gen/c/types.v b/vlib/v/gen/c/types.v
+index 6e599da092..c78232a7bb 100644
+--- a/vlib/v/gen/c/types.v
++++ b/vlib/v/gen/c/types.v
+@@ -1491,9 +1491,12 @@ fn (mut g FlatGen) collect_checker_declaration_signature_types() {
+ 		}
+ 		// Selected declarations already supplied their concrete signatures. A
+ 		// pruned function's tuple can name generic structs that were never emitted.
++		// cached_header_forward_decls declares the functions of cached modules even
++		// if the program does not use them, so their tuples are needed.
+ 		if (ret is types.MultiReturn || (ret is types.ResultType && ret.base_type is types.MultiReturn)
+ 			|| (ret is types.OptionType && ret.base_type is types.MultiReturn))
+-			&& g.has_used_fn_filter() && !g.used_fn_contains(name) {
++			&& g.has_used_fn_filter() && !g.used_fn_contains(name)
++			&& !(g.tc.fn_type_files[name] or { '' }).ends_with('.vh') {
+ 			continue
+ 		}
+ 		if !seen.insert(ret) {
+diff --git a/vlib/v/gen/wasm/gen.v b/vlib/v/gen/wasm/gen.v
+index 22f31709d9..aca024d90f 100644
+--- a/vlib/v/gen/wasm/gen.v
++++ b/vlib/v/gen/wasm/gen.v
+@@ -1517,7 +1517,7 @@ fn (mut g Gen) gen_expr(id flat.NodeId) WType {
+ 				return g.global_wtype[gkey]
+ 			}
+ 			// Top-level consts are inlined from their recorded value expression.
+-			if cid := g.const_value_node(node.value) {
++			if cid := g.ident_const_node(node) {
+ 				return g.gen_expr(cid)
+ 			}
+ 			g.warn('unknown ident: ${node.value}')
+@@ -1566,7 +1566,7 @@ fn (mut g Gen) gen_expr(id flat.NodeId) WType {
+ // selector_const_node resolves a `module.name` selector to a top-level const's
+ // value expression. v3 keys module consts by the module declaration name, so we
+ // try the literal base, the resolved import path and its last component, then
+-// the bare field name as an unambiguous suffix.
++// the bare field name, for a const of main or builtin.
+ fn (g &Gen) selector_const_node(node flat.Node) ?flat.NodeId {
+ 	if node.children_count == 0 {
+ 		return none
+@@ -1585,12 +1585,23 @@ fn (g &Gen) selector_const_node(node flat.Node) ?flat.NodeId {
+ 	return g.const_value_node(field)
+ }
+ 
+-// const_value_node resolves an identifier to the value expression of a
+-// top-level const, if any (numeric/bool consts are inlined at the use site).
++// ident_const_node resolves an identifier to the value expression of the
++// top-level const that it names, if any (numeric/bool consts are inlined at the
++// use site).
++fn (g &Gen) ident_const_node(node &flat.Node) ?flat.NodeId {
++	key := g.tc.const_key_for_ident(node)?
++	return g.tc.const_exprs[key] or { return none }
++}
++
++// const_value_node returns the value expression of the const with the key `name`,
++// or with the module-qualified suffix `name`.
+ fn (g &Gen) const_value_node(name string) ?flat.NodeId {
+ 	if cid := g.tc.const_exprs[name] {
+ 		return cid
+ 	}
++	if !name.contains('.') {
++		return none
++	}
+ 	if key := g.tc.const_suffixes[name] {
+ 		if key.len > 0 {
+ 			if cid := g.tc.const_exprs[key] {
+@@ -2196,7 +2207,7 @@ fn (g &Gen) fold_const_int(id flat.NodeId) i64 {
+ 		}
+ 		.ident {
+ 			// A constant referenced by name folds to its own constant value.
+-			if cid := g.const_value_node(n.value) {
++			if cid := g.ident_const_node(n) {
+ 				return g.fold_const_int(cid)
+ 			}
+ 		}
+@@ -2399,7 +2410,7 @@ fn (g &Gen) fold_const_float(id flat.NodeId) f64 {
+ 			return f64(parse_int_literal(n.value))
+ 		}
+ 		.ident {
+-			if cid := g.const_value_node(n.value) {
++			if cid := g.ident_const_node(n) {
+ 				return g.fold_const_float(cid)
+ 			}
+ 		}
+diff --git a/vlib/v/markused/markused.v b/vlib/v/markused/markused.v
+index 02ce19ac08..7f260cde93 100644
+--- a/vlib/v/markused/markused.v
++++ b/vlib/v/markused/markused.v
+@@ -1953,6 +1953,7 @@ fn mark_used_with_test_files(a &flat.FlatAst, tc &types.TypeChecker, test_files
+ 	}
+ 	if collector.detect_generics && !uses_generics {
+ 		uses_generics = collector.emitted_type_declarations_use_generics()
++			|| collector.comparison_operators_use_generics(fn_decl_lists)
+ 	}
+ 	if trace_markused {
+ 		eprintln('total_callees:')
+@@ -2802,12 +2803,15 @@ fn enqueue_top_level_calls(a &flat.FlatAst, collector CallCollector, fn_decls ma
+ 			}
+ 			child := a.node(child_id)
+ 			if !markused_is_top_level_stmt(child) {
++				if child.kind == .comptime_for && collector.detect_generics {
++					uses_generics = true
++				}
+ 				continue
+ 			}
+ 			calls.clear()
+ 			collector.collect_top_level_stmt_calls(child_id, module_name, file_imports, mut local_values, mut local_types, mut calls)
+-			if collector.detect_generics && !uses_generics
+-				&& collector.node_tree_uses_generics(child_id, module_name, file_imports) {
++			if collector.detect_generics && !uses_generics && (generic_default_marker in calls
++				|| collector.node_tree_uses_generics(child_id, module_name, file_imports)) {
+ 				uses_generics = true
+ 			}
+ 			for callee in calls {
+@@ -4097,9 +4101,8 @@ fn (mut scan RuntimeHelpersScan) enqueue_nodes(a &flat.FlatAst, tc &types.TypeCh
+ 					if fn_node.kind == .selector && fn_node.value == 'runes_iterator' {
+ 						enqueue('RunesIterator.next', mut used, mut queue)
+ 					}
+-					if fn_node.kind == .ident
+-						&& fn_node.value in ['print', 'println', 'eprint', 'eprintln']
+-						&& node.children_count >= 2 {
++					if fn_node.kind == .ident && node.children_count >= 2
++						&& markused_call_formats_value(tc, fn_node.value, a.child(node, 1)) {
+ 						if !scan.needs_channel_str_helpers
+ 							&& markused_expr_stringifies_channel(tc, a.child(node, 1), cur_module, mut scan.channel_stringify_cache) {
+ 							scan.needs_channel_str_helpers = true
+@@ -4170,6 +4173,17 @@ fn (mut scan RuntimeHelpersScan) enqueue_nodes(a &flat.FlatAst, tc &types.TypeCh
+ 					scan.enqueue_stringification(part_id, cur_module, tc, mut used, mut queue)
+ 				}
+ 			}
++			.dump_expr {
++				// The transform stage prints the value with the same formatters as println.
++				if node.children_count > 0 && !tc.suppress_dump_output {
++					value_id := a.child(node, 0)
++					if !scan.needs_channel_str_helpers
++						&& markused_expr_stringifies_channel(tc, value_id, cur_module, mut scan.channel_stringify_cache) {
++						scan.needs_channel_str_helpers = true
++					}
++					scan.enqueue_stringification(value_id, cur_module, tc, mut used, mut queue)
++				}
++			}
+ 			.assign, .index_assign {
+ 				if !scan.needs_string_plus_helper && node.op == .plus_assign
+ 					&& node.children_count == 2 {
+@@ -4588,6 +4602,22 @@ fn markused_type_is_f32(typ types.Type) bool {
+ 	return typ.source_type_id() == flat.source_type_f32
+ }
+ 
++// markused_call_formats_value reports whether a call of `callee` formats its argument as `println`
++// does. `panic(value)` does too, but most calls of it give a text, and `panic(err)` calls the
++// `str()` of the error itself.
++fn markused_call_formats_value(tc &types.TypeChecker, callee string, arg_id flat.NodeId) bool {
++	if callee in ['print', 'println', 'eprint', 'eprintln'] {
++		return true
++	}
++	if callee != 'panic' || int(arg_id) < 0
++		|| tc.a.node(arg_id).kind in [.string_literal, .string_interp] {
++		return false
++	}
++	typ := tc.expr_type(arg_id) or { tc.resolve_type(arg_id) }
++	type_name_id := typ.source_type_id()
++	return type_name_id != flat.source_type_string && !markused_is_ierror_interface_name(type_name_id)
++}
++
+ fn markused_expr_stringifies_channel(tc &types.TypeChecker, id flat.NodeId, cur_module string, mut cache map[string]&MarkusedTypeResults) bool {
+ 	typ := tc.expr_type(id) or { tc.resolve_type(id) }
+ 	return markused_type_stringifies_channel(typ, cur_module, tc, mut cache)
+@@ -4977,7 +5007,8 @@ fn enqueue_stringified_type_dependencies(typ types.Type, cur_module string, tc &
+ 			base := *typ.base_type
+ 			if base is types.Struct || base is types.SumType || base is types.Interface
+ 				|| base is types.Enum || base is types.Alias || base is types.Map
+-				|| base is types.Array || base is types.ArrayFixed {
++				|| base is types.Array || base is types.ArrayFixed
++				|| base is types.OptionType || base is types.Pointer {
+ 				enqueue_stringified_type_dependencies(base, cur_module, tc, skipped_fields,
+ 					mut used, mut queue, mut seen)
+ 			}
+@@ -4985,6 +5016,12 @@ fn enqueue_stringified_type_dependencies(typ types.Type, cur_module string, tc &
+ 		types.Primitive, types.Rune, types.Char, types.ISize, types.USize, types.String {
+ 			enqueue_stringified_primitive_helpers(type_name_id, mut used, mut queue)
+ 		}
++		types.MultiReturn {
++			for item in typ.types {
++				enqueue_stringified_type_dependencies(item, cur_module, tc, skipped_fields,
++					mut used, mut queue, mut seen)
++			}
++		}
+ 		types.Enum {
+ 			enqueue_enum_str_method(type_name_id, cur_module, tc, mut used, mut queue)
+ 		}
+@@ -5454,6 +5491,11 @@ fn (c &CallCollector) node_tree_uses_generics(root flat.NodeId, cur_module strin
+ }
+ 
+ fn (c &CallCollector) node_uses_generics(node &flat.Node, cur_module string, imports map[string]string) bool {
++	// The functions that a `$for` reaches, as in `value.$method()`, are known only once
++	// transform unrolls it, too late to find the generic calls in their bodies here.
++	if node.kind == .comptime_for {
++		return true
++	}
+ 	if c.type_text_uses_generics(node.typ, cur_module, imports) {
+ 		return true
+ 	}
+@@ -5581,6 +5623,82 @@ fn (c &CallCollector) emitted_type_declarations_use_generics() bool {
+ 	return false
+ }
+ 
++// comparison_operators_use_generics reports whether an overloaded `==` or `<` reaches generic code.
++// The lowering also calls these operators where the source does not name them: for `in`, `contains`,
++// `sort` and the comparison of a value that contains the type. It marks them as used itself, but
++// their generic calls need the monomorphization that this pass decides.
++// `fn_decl_lists` has every declaration of a name: `V.==` of an imported module does not hide the
++// one of `main`.
++fn (c &CallCollector) comparison_operators_use_generics(fn_decl_lists map[string][]FnDeclInfo) bool {
++	mut seen := map[int]bool{}
++	mut seen_interface_calls := map[string]bool{}
++	mut pending := []FnDeclInfo{}
++	for name, infos in fn_decl_lists {
++		if !name.ends_with('.==') && !name.ends_with('.<') { continue }
++		for info in infos {
++			if seen[int(info.node_id)] { continue }
++			seen[int(info.node_id)] = true
++			// The use of a concrete type of a generic receiver counts on its own.
++			if c.a.node(info.node_id).value.contains('[') { continue }
++			pending << info
++		}
++	}
++	for pending.len > 0 {
++		info := pending.pop()
++		node := c.a.node(info.node_id)
++		if node.generic_params().len > 0 { continue }
++		body := c.collect_body_with_generic_detection(node, info.module, c.imports(info.import_context), true)
++		if body.uses_generics { return true }
++		mut callees := c.tc.direct_dependencies(int(info.node_id))
++		callees << body.calls
++		for callee in callees {
++			for method_info in c.interface_call_decl_infos(callee, info.module, fn_decl_lists, mut seen_interface_calls) {
++				if !seen[int(method_info.node_id)] {
++					seen[int(method_info.node_id)] = true
++					pending << method_info
++				}
++			}
++			last_info := c.fn_decls[callee] or { continue }
++			callee_info := markused_alias_decl_info(callee, last_info, info.module, fn_decl_lists)
++			if !seen[int(callee_info.node_id)] {
++				seen[int(callee_info.node_id)] = true
++				pending << callee_info
++			}
++		}
++	}
++	return false
++}
++
++// interface_call_decl_infos returns the declarations that a call of `callee` can run if it is a
++// method of an interface, as in `a.tag.name()`: the method of every type that implements the
++// interface. `seen_calls` has the interface methods that were asked for before; they return nothing.
++fn (c &CallCollector) interface_call_decl_infos(callee string, caller_module string, fn_decl_lists map[string][]FnDeclInfo, mut seen_calls map[string]bool) []FnDeclInfo {
++	name := interface_dispatch_dotted_name(callee, c.tc) or { return []FnDeclInfo{} }
++	receiver_id := flat.source_type_existing_id(name.all_before_last('.')) or {
++		return []FnDeclInfo{}
++	}
++	iface_id := interface_name_for_receiver(receiver_id, caller_module, c.tc) or {
++		return []FnDeclInfo{}
++	}
++	method := name.all_after_last('.')
++	call_name := '${flat.source_type_name(iface_id)}.${method}'
++	if seen_calls[call_name] {
++		return []FnDeclInfo{}
++	}
++	seen_calls[call_name] = true
++	impls := if markused_is_ierror_interface_name(iface_id) {
++		c.tc.ierror_impl_names()
++	} else {
++		markused_interface_impl_names(iface_id, c.tc)
++	}
++	mut infos := []FnDeclInfo{}
++	for impl in impls {
++		impl_method := c.tc.concrete_method_signature_key(impl, method) or { continue }
++		infos << fn_decl_infos_for_queue_name(impl_method, fn_decl_lists, c.a, false)
++	}
++	return infos
++}
++
+ fn (c &CallCollector) parsed_type_uses_concrete_generics(typ types.Type, depth int) bool {
+ 	if depth > 16 {
+ 		return false
+@@ -6955,6 +7073,9 @@ fn (c &CallCollector) collect_calls_with_locals_and_generics(node &flat.Node, cu
+ 				}
+ 				c.collect_index_operator_method(child_id, '[]', cur_module, imports, local_values, local_types, mut calls)
+ 				c.collect_index_overload_getter_method(child, cur_module, local_types, mut calls)
++				if detect_generics && !uses_generics {
++					c.collect_missing_key_default_calls(child, cur_module, imports, mut calls)
++				}
+ 			}
+ 			.assign, .selector_assign, .index_assign {
+ 				if resolved := c.tc.resolved_call_name(child_id) {
+@@ -7060,7 +7181,7 @@ fn (c &CallCollector) collect_calls_with_locals_and_generics(node &flat.Node, cu
+ 			}
+ 		}
+ 	}
+-	return uses_generics
++	return uses_generics || (detect_generics && generic_default_marker in calls)
+ }
+ 
+ fn (c &CallCollector) call_callee_expr_to_collect(node &flat.Node) ?flat.NodeId {
+@@ -7077,7 +7198,7 @@ fn (c &CallCollector) call_callee_expr_to_collect(node &flat.Node) ?flat.NodeId
+ 			return none
+ 		}
+ 		base_id := c.a.child(callee, 0)
+-		if int(base_id) >= 0 && c.expr_contains_call_or_index(base_id) {
++		if int(base_id) >= 0 && c.receiver_expr_has_edges(base_id) {
+ 			return base_id
+ 		}
+ 		return none
+@@ -7088,15 +7209,30 @@ fn (c &CallCollector) call_callee_expr_to_collect(node &flat.Node) ?flat.NodeId
+ 	if c.expr_contains_call(callee_id) {
+ 		return callee_id
+ 	}
++	// `(Hold{}.cb)()` and `Hold{}.cbs[0]()` have their receiver behind parentheses or an index.
++	mut inner_id := callee_id
++	for c.a.node(inner_id).kind in [.paren, .index] {
++		inner_id = c.a.child(c.a.node(inner_id), 0)
++	}
++	inner := c.a.node(inner_id)
++	if inner.kind == .selector && inner.children_count > 0 {
++		base_id := c.a.child(inner, 0)
++		if c.receiver_expr_has_edges(base_id) {
++			return base_id
++		}
++	}
+ 	return none
+ }
+ 
+-fn (c &CallCollector) expr_contains_call_or_index(id flat.NodeId) bool {
++// receiver_expr_has_edges reports whether a receiver needs a visit of its own: it contains a call,
++// an index, an operator that a type can overload, as in `(a + b).text()`, or a literal such as
++// `Hold{}`, which brings the default values of its fields.
++fn (c &CallCollector) receiver_expr_has_edges(id flat.NodeId) bool {
+ 	if int(id) < 0 {
+ 		return false
+ 	}
+ 	root := c.a.node(id)
+-	if root.kind in [.call, .index] {
++	if root.kind in [.call, .index, .infix, .struct_init, .array_init] {
+ 		return true
+ 	}
+ 	if root.children_count == 0 {
+@@ -7109,7 +7245,7 @@ fn (c &CallCollector) expr_contains_call_or_index(id flat.NodeId) bool {
+ 			continue
+ 		}
+ 		node := c.a.node(cur_id)
+-		if node.kind in [.call, .index] {
++		if node.kind in [.call, .index, .infix, .struct_init, .array_init] {
+ 			return true
+ 		}
+ 		for i in 0 .. node.children_count {
+@@ -8433,6 +8569,12 @@ fn (c &CallCollector) collect_top_level_expr_calls(id flat.NodeId, cur_module st
+ 						local_values, local_types, mut calls)
+ 				}
+ 			}
++			.dump_expr {
++				if child.children_count > 0 && !c.tc.suppress_dump_output {
++					c.collect_top_level_stringification_calls(c.a.child(child, 0), cur_module,
++						imports, local_values, local_types, mut calls)
++				}
++			}
+ 			.assign, .selector_assign, .index_assign {
+ 				c.collect_assign_operator_call(child, cur_module, local_types, mut calls)
+ 			}
+@@ -8575,7 +8717,8 @@ fn (c &CallCollector) collect_top_level_call(call_id flat.NodeId, call &flat.Nod
+ 		if resolved_call.len > 0 {
+ 			calls << resolved_call
+ 		}
+-		if callee.value_text() in ['print', 'println', 'eprint', 'eprintln'] && call.children_count >= 2 {
++		if call.children_count >= 2
++			&& markused_call_formats_value(c.tc, callee.value_text(), c.a.child(call, 1)) {
+ 			arg_id := c.a.child(call, 1)
+ 			c.collect_top_level_stringification_calls(arg_id, cur_module, imports, local_values,
+ 				local_types, mut calls)
+@@ -10376,10 +10519,11 @@ fn (c &CallCollector) operator_lhs_type(lhs_id flat.NodeId, local_types flat.Typ
+ 		}
+ 		if lhs.kind == .index && lhs.children_count > 0 {
+ 			base_type := types.unwrap_pointer(c.operator_lhs_type(c.a.child(lhs, 0), local_types))
+-			return match base_type {
+-				types.Array { *base_type.elem_type }
+-				types.ArrayFixed { *base_type.elem_type }
+-				types.Map { *base_type.value_type }
++			container := markused_indexed_container_type(base_type)
++			return match container {
++				types.Array { *container.elem_type }
++				types.ArrayFixed { *container.elem_type }
++				types.Map { *container.value_type }
+ 				else { base_type }
+ 			}
+ 		}
+@@ -10387,6 +10531,24 @@ fn (c &CallCollector) operator_lhs_type(lhs_id flat.NodeId, local_types flat.Typ
+ 	return c.node_type(lhs_id)
+ }
+ 
++// markused_indexed_container_type returns the array or map that `x[i]` reads for an `x` of
++// type `typ`: also through an alias, and the value of an option that a check unwrapped.
++fn markused_indexed_container_type(typ types.Type) types.Type {
++	mut clean := typ
++	for _ in 0 .. 8 {
++		if clean is types.Alias {
++			clean = clean.base_type
++			continue
++		}
++		if clean is types.OptionType {
++			clean = types.unwrap_pointer(clean.base_type)
++			continue
++		}
++		break
++	}
++	return clean
++}
++
+ fn (c &CallCollector) struct_operator_receivers_for_call(lhs_type types.Type, cur_module string) []u32 {
+ 	clean := types.unwrap_pointer(lhs_type)
+ 	// Primitive scalar types have no struct declarations. String stays on the
+@@ -11677,6 +11839,26 @@ fn (c &CallCollector) collect_zero_struct_default_calls(typ types.Type, cur_modu
+ 	c.collect_struct_default_calls_for_type(type_name_source_id_13, cur_module, imports, mut calls)
+ }
+ 
++// collect_missing_key_default_calls collects the field defaults of the value that `items['a']`
++// gives for a missing key. Only the generic calls of the defaults matter here: the transformer
++// marks the functions that it needs when it builds that value.
++fn (c &CallCollector) collect_missing_key_default_calls(index &flat.Node, cur_module string, imports map[string]string, mut calls []string) {
++	if index.children_count < 2 || index.value == 'range' {
++		return
++	}
++	base_type := types.unalias_type(types.unwrap_pointer(c.node_type(c.a.child(index, 0))))
++	if base_type is types.Map {
++		c.collect_built_value_default_calls(*base_type.value_type, cur_module, imports, mut calls)
++	}
++}
++
++// collect_built_value_default_calls collects the field defaults of a value that the transformer
++// builds without a literal in the source.
++fn (c &CallCollector) collect_built_value_default_calls(typ types.Type, cur_module string, imports map[string]string, mut calls []string) {
++	info := c.value_struct_decl_info(typ, cur_module, imports) or { return }
++	c.collect_struct_default_calls_from_info(info, value_struct_default_type_name(typ), map[string]bool{}, mut calls)
++}
++
+ // zero_value_struct_type_name supports zero value struct type name handling for markused.
+ fn zero_value_struct_type_name(typ types.Type) u32 {
+ 	mut clean := typ
+@@ -11768,6 +11950,9 @@ fn (c &CallCollector) collect_omitted_params_default_calls(call &flat.Node, call
+ 	info := c.fn_decls[name] or {
+ 		// `name` is `callee_name` unless the latter was empty; skip the repeated miss.
+ 		if name == callee_name {
++			if c.detect_generics {
++				c.collect_omitted_interface_params_default_calls(call, name, cur_module, imports, mut calls)
++			}
+ 			return
+ 		}
+ 		c.fn_decls[callee_name] or { return }
+@@ -11800,6 +11985,34 @@ fn (c &CallCollector) collect_omitted_params_default_calls(call &flat.Node, call
+ 	c.collect_omitted_param_types_default_calls(fn_node, info, provided, mut calls)
+ }
+ 
++// collect_omitted_interface_params_default_calls is collect_omitted_params_default_calls for a
++// call through an interface, whose method has a signature but no declaration in `fn_decls`.
++// Only the generic calls of the defaults matter here: the transformer marks the functions that
++// it needs when it builds the argument.
++fn (c &CallCollector) collect_omitted_interface_params_default_calls(call &flat.Node, callee_name string, cur_module string, imports map[string]string, mut calls []string) {
++	if !callee_name.contains('.') {
++		return
++	}
++	iface_id := c.tc.interface_metadata_name(flat.source_type_id(callee_name.all_before_last('.')))
++	if iface_id !in c.tc.interface_names {
++		return
++	}
++	key := c.tc.interface_method_signature_key(iface_id, callee_name.all_after_last('.')) or {
++		return
++	}
++	params := c.tc.fn_param_types[key] or { return }
++	// The receiver comes first in the signature.
++	mut provided := 1
++	for i in 1 .. int(call.children_count) {
++		if c.a.child_node(call, i).kind != .field_init {
++			provided++
++		}
++	}
++	for i in provided .. params.len {
++		c.collect_built_value_default_calls(params[i], cur_module, imports, mut calls)
++	}
++}
++
+ // collect_omitted_param_types_default_calls visits the param types at positional
+ // index >= `provided`, the params a call omitted. It is kept out of line so the
+ // common fully-provided call stays cheap.
+@@ -11891,6 +12104,21 @@ fn (c &CallCollector) collect_struct_default_calls_from_info(info StructDeclInfo
+ 	c.collect_struct_default_calls_from_info_guarded(info, struct_name_id, provided, mut active_defaults, mut calls)
+ }
+ 
++// generic_default_marker reports in a list of calls that a collected field default uses generics.
++// The lists of defaults are memoized, so the report has to be part of them. No symbol
++// has this name, and none ends in it.
++const generic_default_marker = '@markused.generic_default:'
++
++// collect_default_calls collects the calls of a default value and reports the generic code that
++// only the walk itself finds, as in `Box{v: 4}.v`.
++fn (c &CallCollector) collect_default_calls(node &flat.Node, cur_module string, imports map[string]string, mut calls []string) {
++	if !c.detect_generics {
++		c.collect_calls(node, cur_module, imports, '', u32(0), mut calls)
++	} else if c.collect_calls_with_generic_usage(node, cur_module, imports, '', u32(0), mut calls) {
++		calls << generic_default_marker
++	}
++}
++
+ fn (c &CallCollector) collect_struct_default_calls_from_info_guarded(info StructDeclInfo, struct_name_id u32, provided map[string]bool, mut active_defaults map[u64]bool, mut calls []string) {
+ 	node := c.a.node(info.node_id)
+ 	imports := c.imports(info.import_context)
+@@ -11916,6 +12144,9 @@ fn (c &CallCollector) collect_struct_default_calls_from_info_guarded(info Struct
+ 			continue
+ 		}
+ 		active_defaults[active_key] = true
++		if c.detect_generics && c.node_tree_uses_generics(c.a.child(field, 0), info.module, imports) {
++			calls << generic_default_marker
++		}
+ 		default := c.a.child_node(field, 0)
+ 		if default.kind == .struct_init {
+ 			default_type := c.specialized_struct_default_type(default.source_value_id(), c.a.child(field, 0), info.module, imports, generic_args, generic_params)
+@@ -11927,7 +12158,7 @@ fn (c &CallCollector) collect_struct_default_calls_from_info_guarded(info Struct
+ 						if explicit_field.kind == .field_init {
+ 							nested_provided[explicit_field.value] = true
+ 						}
+-						c.collect_calls(explicit_field, info.module, imports, '', u32(0), mut calls)
++						c.collect_default_calls(explicit_field, info.module, imports, mut calls)
+ 					}
+ 					c.collect_struct_default_calls_from_info_guarded(default_info, value_struct_default_type_name(default_type), nested_provided, mut active_defaults, mut calls)
+ 					active_defaults.delete(active_key)
+@@ -11935,7 +12166,7 @@ fn (c &CallCollector) collect_struct_default_calls_from_info_guarded(info Struct
+ 				}
+ 			}
+ 		}
+-		c.collect_calls(field, info.module, imports, '', u32(0), mut calls)
++		c.collect_default_calls(field, info.module, imports, mut calls)
+ 		active_defaults.delete(active_key)
+ 	}
+ }
+diff --git a/vlib/v/tests/const_named_like_imported_module/a/other/other.v b/vlib/v/tests/const_named_like_imported_module/a/other/other.v
+index 71587b5139..b49051daa6 100644
+--- a/vlib/v/tests/const_named_like_imported_module/a/other/other.v
++++ b/vlib/v/tests/const_named_like_imported_module/a/other/other.v
+@@ -9,3 +9,50 @@ fn (s Server) start() ! {}
+ pub fn run() ! {
+ 	server.start()!
+ }
++
++struct Store {
++	names map[string]int
++	clear fn (int) int = unsafe { nil }
++}
++
++const triple = fn (n int) int {
++	return n * 300
++}
++
++const store = &Store{
++	clear: fn (n int) int {
++		return n + 100
++	}
++}
++
++const items = [1, 2, 3]
++
++const text = 'private'
++
++// Options has a default that reads a private constant of this module.
++@[params]
++pub struct Options {
++pub:
++	values []int = items
++}
++
++pub fn len() int {
++	return store.names.len + items.clone().len + text.clone().len + triple(1)
++}
++
++// call_field calls a function field of a constant of this module.
++pub fn call_field(n int) int {
++	return store.clear(n)
++}
++
++pub fn describe(o Options) string {
++	return o.values.str()
++}
++
++pub fn has[T](value T) string {
++	mut sum := 0
++	for item in items {
++		sum += item + items[0]
++	}
++	return '${value} ${items.contains(2)} ${items.clone()} ${sum} ${text.to_upper()}'
++}
+diff --git a/vlib/v/tests/const_named_like_imported_module/a/other/reader.v b/vlib/v/tests/const_named_like_imported_module/a/other/reader.v
+new file mode 100644
+index 0000000000..020879aa7b
+--- /dev/null
++++ b/vlib/v/tests/const_named_like_imported_module/a/other/reader.v
+@@ -0,0 +1,9 @@
++module other
++
++import a.store as items
++
++// read uses `items` as a value. It is the constant of this module, which another
++// file declares, although this file has an import with that name.
++pub fn read() string {
++	return '${items} ${items[1]} ${items.clear('text')}'
++}
+diff --git a/vlib/v/tests/const_named_like_imported_module/a/server/server.v b/vlib/v/tests/const_named_like_imported_module/a/server/server.v
+index ae7ae0ce41..2ad5124114 100644
+--- a/vlib/v/tests/const_named_like_imported_module/a/server/server.v
++++ b/vlib/v/tests/const_named_like_imported_module/a/server/server.v
+@@ -1,5 +1,29 @@
++@[has_globals]
+ module server
+ 
++pub const names = ['a', 'bc']
++
++pub struct Conn {
++pub:
++	id int
++}
++
++pub fn Conn.open(id int) Conn {
++	return Conn{
++		id: id
++	}
++}
++
++pub fn (c Conn) next() int {
++	return c.id + 1
++}
++
+ pub fn start() !int {
+ 	return 3
+ }
++
++pub __global ports = [80, 81]
++pub __global limit = 10
++pub __global last = Conn{
++	id: 8
++}
+diff --git a/vlib/v/tests/const_named_like_imported_module/a/shape/shape.v b/vlib/v/tests/const_named_like_imported_module/a/shape/shape.v
+new file mode 100644
+index 0000000000..48dd991652
+--- /dev/null
++++ b/vlib/v/tests/const_named_like_imported_module/a/shape/shape.v
+@@ -0,0 +1,51 @@
++@[has_globals]
++module shape
++
++pub const sides = [3, 4]
++pub const len = 5
++
++pub enum Color {
++	red
++	green
++}
++
++pub struct Box {
++pub mut:
++	size int
++}
++
++pub fn Box.new(size int) Box {
++	return Box{
++		size: size
++	}
++}
++
++pub fn make(size int) Box {
++	return Box{
++		size: size
++	}
++}
++
++// clone and contains have the names of array methods.
++pub fn clone() string {
++	return 'module'
++}
++
++pub fn contains(side int) bool {
++	return side in sides
++}
++
++// reverse, repeat and starts_with have the names of string methods.
++pub fn reverse() string {
++	return 'module'
++}
++
++pub fn repeat(count int) string {
++	return 'module ${count}'
++}
++
++pub fn starts_with(text string) bool {
++	return text == 'module'
++}
++
++pub __global counter = 10
+diff --git a/vlib/v/tests/const_named_like_imported_module/a/sites/names.v b/vlib/v/tests/const_named_like_imported_module/a/sites/names.v
+new file mode 100644
+index 0000000000..e557ff481b
+--- /dev/null
++++ b/vlib/v/tests/const_named_like_imported_module/a/sites/names.v
+@@ -0,0 +1,33 @@
++module sites
++
++// sites.v imports modules with these names. This file does not, so they are its own here.
++struct Info {
++	Shared
++	size  int
++	limit bool = true
++	last  Shared
++}
++
++struct Shared {
++	ports string
++	names int
++}
++
++const server = Info{
++	size: 20
++}
++
++const figure = [1, 2]
++
++const label = 'own'
++
++fn shape() Info {
++	return Info{
++		size: 10
++	}
++}
++
++pub fn own_sizes() []int {
++	f := shape
++	return [shape().size, f().size, server.size, figure.len, label.len]
++}
+diff --git a/vlib/v/tests/const_named_like_imported_module/a/sites/sites.v b/vlib/v/tests/const_named_like_imported_module/a/sites/sites.v
+new file mode 100644
+index 0000000000..1852cb04a7
+--- /dev/null
++++ b/vlib/v/tests/const_named_like_imported_module/a/sites/sites.v
+@@ -0,0 +1,70 @@
++module sites
++
++import a.server
++import a.shape
++import a.shape as figure
++import a.shape as label
++
++struct Defaults {
++	box   shape.Box   = shape.make(4)
++	color shape.Color = shape.Color.green
++}
++
++fn count(values []int) int {
++	return values.len
++}
++
++fn generic_body[T](value T) string {
++	open := server.Conn.open
++	return '${value} ${shape.sides[1]} ${shape.Color.green} ${open(5).id} ${server.limit} ${server.last.next()}'
++}
++
++pub fn function_name() []int {
++	mut res := [count(shape.sides), shape.sides.len, shape.Box.new(6).size, shape.Box{
++		size: 7
++	}.size]
++	for side in shape.sides {
++		res << side
++	}
++	shape.counter++
++	shape.counter += 2
++	res << [shape.counter, figure.counter]
++	return res
++}
++
++pub fn constant_name() ![]int {
++	open := server.Conn.open
++	for mut port in server.ports {
++		port++
++	}
++	server.ports[1] = 90
++	return [server.start()!, open(8).id, server.ports[0], server.ports[1]]
++}
++
++// constant_fields reads values of the module with the names of fields of the constant.
++pub fn constant_fields() []string {
++	value := server.limit
++	next := server.last.next
++	mut res := ['${server.limit} ${value + 1} ${server.limit.str()}',
++		'${server.last.next()} ${next()}', '${server.ports} ${server.ports.len}',
++		server.names[1] + server.names.len.str()]
++	for name in server.names {
++		res << name
++	}
++	return res
++}
++
++// array_method_names calls functions of the module that are named like methods of arrays.
++pub fn array_method_names() string {
++	return '${figure.clone()} ${figure.contains(1)} ${shape.clone()} ${shape.contains(4)}'
++}
++
++// string_method_names calls functions of the module that are named like methods of strings.
++pub fn string_method_names() []string {
++	return [label.reverse(), label.repeat(2), label.starts_with('o').str(), label.len.str()]
++}
++
++pub fn text() string {
++	defaults := Defaults{}
++	return generic_body('${defaults.box.size} ${defaults.color}')
++}
+diff --git a/vlib/v/tests/const_named_like_imported_module/a/store/store.v b/vlib/v/tests/const_named_like_imported_module/a/store/store.v
+new file mode 100644
+index 0000000000..c9286e1839
+--- /dev/null
++++ b/vlib/v/tests/const_named_like_imported_module/a/store/store.v
+@@ -0,0 +1,35 @@
++module store
++
++pub const limit = 9
++
++pub fn clear(name string) int {
++	return name.len
++}
++
++pub fn find(name string) ?int {
++	return if name == '' { none } else { name.len }
++}
++
++pub fn clone() int {
++	return 7
++}
++
++pub fn contains(n int) string {
++	return 'module ${n}'
++}
++
++pub fn str() string {
++	return 'module'
++}
++
++pub fn len() int {
++	return 5
++}
++
++pub fn to_upper() string {
++	return 'module upper'
++}
++
++pub fn starts_with(prefix string) string {
++	return 'module ${prefix}'
++}
+diff --git a/vlib/v/tests/const_named_like_imported_module/page.txt b/vlib/v/tests/const_named_like_imported_module/page.txt
+new file mode 100644
+index 0000000000..0619ce6726
+--- /dev/null
++++ b/vlib/v/tests/const_named_like_imported_module/page.txt
+@@ -0,0 +1,5 @@
++limit @{store.limit} @{items.limit} @{text.limit}
++call @{store.clear('text')} @{items.contains(2)} @{text.to_upper()}
++@for name in names
++@{name} @{store.clear(name)}
++@end
+diff --git a/vlib/v/tests/generic_call_in_operator_with_module_homonym/v.mod b/vlib/v/tests/generic_call_in_operator_with_module_homonym/v.mod
+new file mode 100644
+index 0000000000..e69de29bb2
+diff --git a/vlib/v/tests/generic_call_in_operator_with_module_homonym/versions/versions.v b/vlib/v/tests/generic_call_in_operator_with_module_homonym/versions/versions.v
+new file mode 100644
+index 0000000000..bdf0163394
+--- /dev/null
++++ b/vlib/v/tests/generic_call_in_operator_with_module_homonym/versions/versions.v
+@@ -0,0 +1,23 @@
++module versions
++
++pub struct Version {
++pub:
++	n int
++}
++
++pub fn (a Version) == (b Version) bool {
++	return a.n == b.n
++}
++
++pub struct Release {
++pub:
++	n int
++}
++
++pub fn (a Release) == (b Release) bool {
++	return text_of(a) == text_of(b)
++}
++
++fn text_of(release Release) string {
++	return release.n.str()
++}
+diff --git a/vlib/v/tests/imported_module_named_like_foreign_const/items/items.v b/vlib/v/tests/imported_module_named_like_foreign_const/items/items.v
+new file mode 100644
+index 0000000000..883731daef
+--- /dev/null
++++ b/vlib/v/tests/imported_module_named_like_foreign_const/items/items.v
+@@ -0,0 +1,32 @@
++module items
++
++pub fn clone() int {
++	return 200
++}
++
++pub fn reverse() string {
++	return 'module reverse'
++}
++
++pub fn first() int {
++	return 201
++}
++
++pub fn last() !int {
++	return 202
++}
++
++pub fn index(n int) ?int {
++	if n == 0 {
++		return none
++	}
++	return 203 + n
++}
++
++pub fn contains(n int) string {
++	return 'module contains ${n}'
++}
++
++pub fn repeat(n int) string {
++	return 'module repeat ${n}'
++}
+diff --git a/vlib/v/tests/imported_module_named_like_foreign_const/store/store.v b/vlib/v/tests/imported_module_named_like_foreign_const/store/store.v
+new file mode 100644
+index 0000000000..53b64d90ba
+--- /dev/null
++++ b/vlib/v/tests/imported_module_named_like_foreign_const/store/store.v
+@@ -0,0 +1,17 @@
++module store
++
++// main imports modules of these names and cannot see the constants.
++const items = [1, 2, 3]
++const words = 'own'
++
++pub fn total() int {
++	mut sum := 0
++	for item in items.clone() {
++		sum += item
++	}
++	return sum + items.first() + items.index(3)
++}
++
++pub fn text() string {
++	return words.to_upper() + words.repeat(2)
++}
+diff --git a/vlib/v/tests/imported_module_named_like_foreign_const/v.mod b/vlib/v/tests/imported_module_named_like_foreign_const/v.mod
+new file mode 100644
+index 0000000000..657879cdf3
+--- /dev/null
++++ b/vlib/v/tests/imported_module_named_like_foreign_const/v.mod
+@@ -0,0 +1,3 @@
++Module {
++	name: 'imported_module_named_like_foreign_const'
++}
+diff --git a/vlib/v/tests/imported_module_named_like_foreign_const/words/words.v b/vlib/v/tests/imported_module_named_like_foreign_const/words/words.v
+new file mode 100644
+index 0000000000..a806fab7e2
+--- /dev/null
++++ b/vlib/v/tests/imported_module_named_like_foreign_const/words/words.v
+@@ -0,0 +1,13 @@
++module words
++
++pub fn to_upper() string {
++	return 'module to_upper'
++}
++
++pub fn contains(s string) string {
++	return 'module contains ${s}'
++}
++
++pub fn repeat(n int) string {
++	return 'module repeat ${n}'
++}
+diff --git a/vlib/v/tests/operator_of_same_named_module_struct/points/points.v b/vlib/v/tests/operator_of_same_named_module_struct/points/points.v
+new file mode 100644
+index 0000000000..75a18b16d2
+--- /dev/null
++++ b/vlib/v/tests/operator_of_same_named_module_struct/points/points.v
+@@ -0,0 +1,19 @@
++module points
++
++pub struct Point {
++pub:
++	x int
++	y int
++}
++
++pub fn (a Point) == (b Point) bool {
++	return a.x == b.x
++}
++
++pub fn same[T](a T, b T) bool {
++	return a == b
++}
++
++pub fn differ[T](a T, b T) bool {
++	return a != b
++}
+diff --git a/vlib/v/tests/operator_of_same_named_module_struct/v.mod b/vlib/v/tests/operator_of_same_named_module_struct/v.mod
+new file mode 100644
+index 0000000000..e69de29bb2
+diff --git a/vlib/v/tests/same_name_interface_and_sumtype/calling_mod/calling_mod.v b/vlib/v/tests/same_name_interface_and_sumtype/calling_mod/calling_mod.v
+new file mode 100644
+index 0000000000..f1b6c83c85
+--- /dev/null
++++ b/vlib/v/tests/same_name_interface_and_sumtype/calling_mod/calling_mod.v
+@@ -0,0 +1,39 @@
++module calling_mod
++
++import selecting_mod
++import sum_mod { Error, Mixed }
++
++pub type Input = bool | int | string
++
++// kept_types reports whether the defaults of a generic struct keep the types that the file of the
++// struct selects, although this file selects another type with one of these names.
++pub fn kept_types() bool {
++	holder := selecting_mod.GenericHolder[int]{}
++	return Mixed{} is string && holder.mixed.len == 2 && holder.mixed[1] is int
++}
++
++// empty_error_is_string reports whether `Error{}` is the selected sum type and not the builtin
++// struct, in a branch that is compiled once for each of its types.
++pub fn empty_error_is_string(input Input) bool {
++	match input {
++		int, string {
++			value := Error{}
++			return value is string
++		}
++		bool {
++			return false
++		}
++	}
++}
++
++// kept_types_of_rows is kept_types for the missing elements of an array.
++pub fn kept_types_of_rows() bool {
++	rows := []selecting_mod.Row{len: 1}
++	return rows[0].mixed.len == 2 && rows[0].mixed[1] is int
++}
++
++// kept_types_of_nested is kept_types for a default inside another one.
++pub fn kept_types_of_nested() bool {
++	nested := selecting_mod.NestedHolder[string]{}
++	return nested.inner.mixed.len == 2 && nested.inner.mixed[1] is int && nested.inner.value.n == 7
++}
+diff --git a/vlib/v/tests/same_name_interface_and_sumtype/selecting_mod/selecting_mod.v b/vlib/v/tests/same_name_interface_and_sumtype/selecting_mod/selecting_mod.v
+new file mode 100644
+index 0000000000..95211cd717
+--- /dev/null
++++ b/vlib/v/tests/same_name_interface_and_sumtype/selecting_mod/selecting_mod.v
+@@ -0,0 +1,64 @@
++module selecting_mod
++
++import struct_mod { Any, Code, Mixed, Part }
++
++// Holder has a default that names a selectively imported struct.
++pub struct Holder {
++pub:
++	value Any = Any{}
++}
++
++// GenericHolder is Holder with a type parameter.
++pub struct GenericHolder[T] {
++pub:
++	item  T
++	value Any     = Any{}
++	mixed []Mixed = []Mixed{len: 2, init: Mixed{}}
++}
++
++// new_mixed returns the empty value of a selectively imported sum type.
++pub fn new_mixed() Mixed {
++	return Mixed{}
++}
++
++// new_part returns the empty value of a selectively imported struct.
++pub fn new_part() Part {
++	return Part{}
++}
++
++// zero returns the zero value of T, which can be a type of the caller named like
++// one that this file selects.
++pub fn zero[T]() T {
++	return T{}
++}
++
++// Row is Holder for an array.
++pub struct Row {
++pub:
++	mixed []Mixed = []Mixed{len: 2, init: Mixed{}}
++}
++
++// NestedHolder has a default with a default of a generic struct.
++pub struct NestedHolder[T] {
++pub:
++	item  T
++	inner GenericHolder[int] = GenericHolder[int]{}
++}
++
++// Slot has a field of the type of its parameter.
++pub struct Slot[T] {
++pub:
++	item T
++	size int = 6
++}
++
++// SlotHolder has a default with the type argument of the caller.
++pub struct SlotHolder[T] {
++pub:
++	slot Slot[T] = Slot[T]{}
++}
++
++// code_is_int reports whether a value of the selected Code is an int.
++pub fn code_is_int(code Code) bool {
++	return code is int
++}
+diff --git a/vlib/v/tests/same_name_interface_and_sumtype/struct_mod/struct_mod.v b/vlib/v/tests/same_name_interface_and_sumtype/struct_mod/struct_mod.v
+new file mode 100644
+index 0000000000..4d80421b65
+--- /dev/null
++++ b/vlib/v/tests/same_name_interface_and_sumtype/struct_mod/struct_mod.v
+@@ -0,0 +1,36 @@
++module struct_mod
++
++// Every type here except Code and Level has a namesake in `sum_mod`, most of them a sum type.
++
++pub struct Any {
++pub:
++	n int = 7
++}
++
++pub type Choice = int | string
++
++pub type Mixed = int | string
++
++pub type Items = []int
++
++pub type Names = map[string]int
++
++pub struct Part {
++pub:
++	n int = 3
++}
++
++pub struct Box[T] {
++pub:
++	value T
++	size  int = 9
++}
++
++// Code has a namesake in the main module only.
++pub type Code = int | string
++
++pub type Level = int
++
++pub fn (l Level) str() string {
++	return 'level ${int(l)}'
++}
+diff --git a/vlib/v/tests/same_name_interface_and_sumtype/sum_mod/sum_mod.v b/vlib/v/tests/same_name_interface_and_sumtype/sum_mod/sum_mod.v
+index 4b7af1b397..c4db2782cb 100644
+--- a/vlib/v/tests/same_name_interface_and_sumtype/sum_mod/sum_mod.v
++++ b/vlib/v/tests/same_name_interface_and_sumtype/sum_mod/sum_mod.v
+@@ -10,3 +10,26 @@ pub fn describe(a Any) string {
+ 		string { 'string' }
+ 	}
+ }
++
++pub type Choice = string | int
++
++pub type Mixed = string | int
++
++pub type Items = string | int
++
++pub type Box[T] = string | T
++
++pub type Own = string | int
++
++pub type Part = string | int
++
++pub struct Names {
++pub:
++	n int = 3
++}
++
++pub type Error = string | int
++
++pub fn new_error() Error {
++	return Error{}
++}
+diff --git a/vlib/v/tests/skip_unused/operator_in_operator_reached_by_lowering.run.out b/vlib/v/tests/skip_unused/operator_in_operator_reached_by_lowering.run.out
+new file mode 100644
+index 0000000000..06b9bd98e6
+--- /dev/null
++++ b/vlib/v/tests/skip_unused/operator_in_operator_reached_by_lowering.run.out
+@@ -0,0 +1,8 @@
++true
++false
++1
++[[1], [2], [3]]
++true
++false
++true
++false
+diff --git a/vlib/v/tests/skip_unused/operator_in_operator_reached_by_lowering.vv b/vlib/v/tests/skip_unused/operator_in_operator_reached_by_lowering.vv
+new file mode 100644
+index 0000000000..ade501a281
+--- /dev/null
++++ b/vlib/v/tests/skip_unused/operator_in_operator_reached_by_lowering.vv
+@@ -0,0 +1,118 @@
++// https://github.com/vlang/v/issues/38942
++// Only `in`, `index()` and `sort()` use the operators `==` and `<` below, and no expression names
++// them. The operators that these two use have no other use in this program.
++struct Items {
++	list []int
++}
++
++fn (items Items) [] (i int) int {
++	return items.list[i]
++}
++
++struct Holder {
++	items Items
++}
++
++fn (a Holder) == (b Holder) bool {
++	return a.items[0] == b.items[0]
++}
++
++struct Cells {
++	list []int
++}
++
++fn (cells Cells) [] (i int) int {
++	return cells.list[i]
++}
++
++struct Row {
++	cells Cells
++}
++
++fn (a Row) < (b Row) bool {
++	return a.cells[0] < b.cells[0]
++}
++
++struct Slots {
++mut:
++	list []int
++}
++
++fn (slots Slots) [] (i int) int {
++	return slots.list[i]
++}
++
++fn (mut slots Slots) []= (i int, value int) {
++	slots.list[i] = value
++}
++
++struct Bank {
++	slots Slots
++}
++
++fn (a Bank) == (b Bank) bool {
++	mut left := Slots{a.slots.list.clone()}
++	left[0] += 2
++	left[1] = 7
++	return left.list == [b.slots.list[0] + 2, 7]
++}
++
++struct Price {
++	cents int
++}
++
++fn (a Price) + (b Price) Price {
++	return Price{a.cents + b.cents}
++}
++
++fn (a Price) - (b Price) Price {
++	return Price{a.cents - b.cents}
++}
++
++fn (a Price) * (b Price) Price {
++	return Price{a.cents * b.cents}
++}
++
++struct Order {
++	price Price
++	extra Price
++}
++
++struct Total {
++mut:
++	price Price
++}
++
++fn scale(mut price Price, factor Price) {
++	price *= factor
++}
++
++fn (order Order) scaled_total() int {
++	mut prices := [order.price]
++	prices[0] += order.extra
++	mut total := Total{prices[0]}
++	total.price -= Price{1}
++	mut scaled := total.price
++	scale(mut scaled, Price{10})
++	return scaled.cents
++}
++
++fn (a Order) == (b Order) bool {
++	return a.scaled_total() == b.scaled_total()
++}
++
++fn main() {
++	holder := Holder{Items{[1, 2]}}
++	println(holder in [Holder{Items{[3]}}, Holder{Items{[1, 3]}}])
++	println(holder in [Holder{Items{[3]}}])
++	println([Holder{Items{[3]}}, Holder{Items{[1, 4]}}].index(holder))
++	mut rows := [Row{Cells{[3]}}, Row{Cells{[1]}}, Row{Cells{[2]}}]
++	rows.sort()
++	println(rows.map(it.cells.list))
++	bank := Bank{Slots{[1, 2]}}
++	println(bank in [Bank{Slots{[1, 3]}}])
++	println(bank in [Bank{Slots{[2, 2]}}])
++	order := Order{Price{1}, Price{2}}
++	println(order in [Order{Price{9}, Price{1}}, Order{Price{2}, Price{1}}])
++	println(order in [Order{Price{9}, Price{1}}])
++}
+diff --git a/vlib/v/transform/array.v b/vlib/v/transform/array.v
+index 09fb0c49b5..2887016add 100644
+--- a/vlib/v/transform/array.v
++++ b/vlib/v/transform/array.v
+@@ -457,13 +457,13 @@ fn (mut t Transformer) lower_array_init_to_runtime(id NodeId, node Node) NodeId
+ 	if t.is_fixed_array_type(clean_value_id) && !is_array_type(node.typ) {
+ 		return id
+ 	}
+-	elem_type := (if is_array_type(node.typ) {
++	elem_type := t.written_type_name(id, (if is_array_type(node.typ) {
+ 		raw_base(node.typ)
+ 	} else if !elem_value_shape.has(.array_type) && clean_value_shape.has(.array_type) {
+ 		raw_base(clean_value_id)
+ 	} else {
+ 		elem_value_id
+-	})
++	}))
+ 	mut len_expr := t.make_int_literal(0)
+ 	mut cap_expr := t.make_int_literal(0)
+ 	mut init_expr := flat.empty_node
+@@ -7077,7 +7077,7 @@ fn (t &Transformer) array_sort_alias_less(elem_type_id u32, raw_elem_type_id u32
+ 		|| !t.is_type_alias_name(t.trim_pointer_type(raw_elem_type_id)) {
+ 		return none
+ 	}
+-	return t.struct_operator_call_info_any(t.trim_pointer_type(raw_elem_type_id), .lt)
++	return t.struct_operator_call_info(t.trim_pointer_type(raw_elem_type_id), .lt)
+ }
+ 
+ // struct_operator_call calls the operator `info` on `lhs` and `rhs`.
+@@ -7115,7 +7115,7 @@ fn (mut t Transformer) array_sort_simple_operator_expr(node Node, cur NodeId, pr
+ 	} else if raw_elem_type_id != 0 && raw_elem_type_id != elem_type_id
+ 		&& t.is_type_alias_name(t.trim_pointer_type(raw_elem_type_id)) {
+ 		// The elements are an alias, lowered as its base type: `UUID` as `[16]u8`.
+-		t.struct_operator_call_info_any(t.trim_pointer_type(raw_elem_type_id), node.op) or {
++		t.struct_operator_call_info(t.trim_pointer_type(raw_elem_type_id), node.op) or {
+ 			return none
+ 		}
+ 	} else {
+diff --git a/vlib/v/transform/autofree_temporary_projection.v b/vlib/v/transform/autofree_temporary_projection.v
+index 34b39bf51a..6274b49f48 100644
+--- a/vlib/v/transform/autofree_temporary_projection.v
++++ b/vlib/v/transform/autofree_temporary_projection.v
+@@ -200,7 +200,7 @@ fn (mut t Transformer) lower_autofree_struct_operator(id NodeId, node Node) ?Nod
+ 	free_left := t.autofree_struct_operand_is_fresh(left)
+ 	free_right := t.autofree_struct_operand_is_fresh(right)
+ 	if !free_left && !free_right { return none }
+-	info := t.struct_operator_call_info_for_operand(typ.source_type_id(), node.op, false) or { return none }
++	info := t.struct_operator_call_info(typ.source_type_id(), node.op) or { return none }
+ 	params := t.tc.fn_param_types[info.name] or { return none }
+ 	if params.len != 2 { return none }
+ 	for i, param in params {
+diff --git a/vlib/v/transform/comptime_string.v b/vlib/v/transform/comptime_string.v
+index 8b789c0213..60406e4267 100644
+--- a/vlib/v/transform/comptime_string.v
++++ b/vlib/v/transform/comptime_string.v
+@@ -30,6 +30,8 @@ fn (t &Transformer) comptime_scalar_expr_in_context(id NodeId, depth int, module
+ 				if value := t.comptime_scalar_locals[node.value] { return value }
+ 			}
+ 			if allow_locals && t.var_type(node.value) != 0 { return none }
++			// `mod` in `mod.repeat(2)` is not a constant that another file declares.
++			if t.selector_base_names_import(id) { return none }
+ 			return t.comptime_scalar_named_const(node.value, depth, module_name, file)
+ 		}
+ 		.paren {
+diff --git a/vlib/v/transform/expr.v b/vlib/v/transform/expr.v
+index b9f412a845..852cedf481 100644
+--- a/vlib/v/transform/expr.v
++++ b/vlib/v/transform/expr.v
+@@ -133,17 +133,9 @@ fn (mut t Transformer) transform_infix_string_ops(_id NodeId, node Node) ?NodeId
+ fn (t &Transformer) expr_is_char_const(id NodeId) bool {
+ 	node := t.checked_node(id) or { return false }
+ 	if node.kind == .char_literal { return true }
+-	mut name := ''
+-	if node.kind == .ident {
+-		name = node.value
+-	} else if is_selector(node) {
+-		base := t.first_child_node(node)
+-		if base.kind == .ident {
+-			name = '${base.value}.${node.value}'
+-		}
+-	}
+-	if name == '' || isnil(t.tc) { return false }
+-	key := t.const_type_key_in_context(name, t.cur_module, t.cur_file) or { return false }
++	if node.kind != .ident && !is_selector(node) { return false }
++	if is_selector(node) && t.first_child_node(node).kind != .ident { return false }
++	key := t.const_key_for_expr(id, t.cur_module, t.cur_file) or { return false }
+ 	expr_id := t.tc.const_exprs[key] or { return false }
+ 	return t.a.nodes[expr_id].kind == .char_literal
+ }
+@@ -898,7 +890,7 @@ fn (mut t Transformer) transform_infix_struct_ops_with_order(_id NodeId, node No
+ 		if checker_struct_type == 0 && checker_lhs_type != lhs_type { return none }
+ 	}
+ 	if !generic_ne_uses_structural_eq {
+-		if call_info := t.struct_operator_call_info_for_operand(struct_type, node.op, is_alias_operator) {
++		if call_info := t.struct_operator_call_info(struct_type, node.op) {
+ 			if t.is_disabled_fn_name(call_info.name) {
+ 				ret_type_id := t.struct_operator_return_type(call_info.name)
+ 
+@@ -1037,12 +1029,10 @@ fn (mut t Transformer) transform_pointer_value_struct_eq(node Node, lhs_id NodeI
+ 			// A user-defined equality operator takes precedence over the identity
+ 			// semantics requested by reference parameters or explicit addresses.
+ 			mut operator_type := lhs_struct
+-			mut is_alias_operator := false
+ 			if alias_type := t.operator_alias_type_for_operand(lhs_id, node.op) {
+ 				operator_type = alias_type
+-				is_alias_operator = true
+ 			}
+-			if call_info := t.struct_operator_call_info_for_operand(operator_type, node.op, is_alias_operator) {
++			if call_info := t.struct_operator_call_info(operator_type, node.op) {
+ 				if t.is_disabled_fn_name(call_info.name) {
+ 					return t.make_bool_literal(node.op == .ne)
+ 				}
+@@ -1504,7 +1494,7 @@ fn (t &Transformer) operator_alias_type_for_operand(id NodeId, op Op) ?u32 {
+ 			clean_id := t.trim_pointer_type(elem)
+ 			for candidate in [clean_id, t.normalize_type_alias(clean_id)]! {
+ 				if candidate != 0 && t.is_type_alias_name(candidate) {
+-					if _ := t.struct_operator_call_info_any(candidate, op) { return candidate }
++					if _ := t.struct_operator_call_info(candidate, op) { return candidate }
+ 				}
+ 			}
+ 			return none
+@@ -1532,7 +1522,7 @@ fn (t &Transformer) operator_alias_type_for_operand(id NodeId, op Op) ?u32 {
+ 		clean_type := t.trim_pointer_type(candidates[i])
+ 
+ 		if clean_type == 0 || !t.is_type_alias_name(clean_type) { continue }
+-		if _ := t.struct_operator_call_info_any(clean_type, op) { return clean_type }
++		if _ := t.struct_operator_call_info(clean_type, op) { return clean_type }
+ 	}
+ 	return none
+ }
+@@ -1593,59 +1583,6 @@ fn (t &Transformer) struct_operator_call_info(struct_type_id u32, op Op) ?Struct
+ 	return none
+ }
+ 
+-fn (t &Transformer) struct_operator_call_info_any(struct_type_id u32, op Op) ?StructOperatorCallInfo {
+-	if op_name := struct_operator_symbol(op) {
+-		if method_name := t.struct_operator_fn_name_any(struct_type_id, op_name) {
+-			return StructOperatorCallInfo{
+-				name: method_name
+-			}
+-		}
+-	}
+-	match op {
+-		.gt {
+-			if method_name := t.struct_operator_fn_name_any(struct_type_id, '<') {
+-				return StructOperatorCallInfo{
+-					name:    method_name
+-					reverse: true
+-				}
+-			}
+-		}
+-		.ge {
+-			if method_name := t.struct_operator_fn_name_any(struct_type_id, '<') {
+-				return StructOperatorCallInfo{
+-					name:   method_name
+-					negate: true
+-				}
+-			}
+-		}
+-		.le {
+-			if method_name := t.struct_operator_fn_name_any(struct_type_id, '<') {
+-				return StructOperatorCallInfo{
+-					name:    method_name
+-					reverse: true
+-					negate:  true
+-				}
+-			}
+-		}
+-		.ne {
+-			if method_name := t.struct_operator_fn_name_any(struct_type_id, '==') {
+-				return StructOperatorCallInfo{
+-					name:   method_name
+-					negate: true
+-				}
+-			}
+-		}
+-		else {}
+-	}
+-
+-	return none
+-}
+-
+-fn (t &Transformer) struct_operator_call_info_for_operand(struct_type_id u32, op Op, is_alias_operator bool) ?StructOperatorCallInfo {
+-	if is_alias_operator { return t.struct_operator_call_info_any(struct_type_id, op) }
+-	return t.struct_operator_call_info(struct_type_id, op)
+-}
+-
+ // struct_operator_symbol supports struct operator symbol handling for transform.
+ fn struct_operator_symbol(op Op) ?string {
+ 	match op {
+@@ -1693,28 +1630,27 @@ fn struct_operator_symbol(op Op) ?string {
+ 
+ // struct_operator_fn_name supports struct operator fn name handling for Transformer.
+ fn (t &Transformer) struct_operator_fn_name(struct_type_id u32, op_name string) ?string {
+-	require_used := op_name in ['==', '!=']
+-	return t.struct_operator_fn_name_with_usage(struct_type_id, op_name, require_used)
+-}
+-
+-fn (t &Transformer) struct_operator_fn_name_any(struct_type_id u32, op_name string) ?string {
+-	return t.struct_operator_fn_name_with_usage(struct_type_id, op_name, false)
+-}
+-
+-fn (t &Transformer) struct_operator_fn_name_with_usage(struct_type_id u32, op_name string, require_used bool) ?string {
+ 	if !isnil(t.tc) {
+ 		if info := t.tc.c_struct_operator_call_info(t.tc.parse_type(struct_type_id), op_name, t.cur_file, t.cur_module) {
+-			if t.is_known_operator_fn_name(info.name, require_used) { return info.name }
++			if t.is_known_fn_name(info.name) { return info.name }
+ 		}
+ 	}
+ 	for receiver in t.operator_receiver_candidates(struct_type_id) {
++		// In a generic function of a module, a bare name can be a struct of the program. The
++		// operator of a struct of the module that has the same name is not for it.
++		if receiver != struct_type_id && t.bare_name_is_struct_of_main(struct_type_id) { break }
+ 		method_name := '${flat.source_type_name(receiver)}.${op_name}'
+-		if t.is_known_operator_fn_name(method_name, require_used) { return method_name }
++		if t.is_known_fn_name(method_name) { return method_name }
+ 		if name := t.generic_struct_operator_fn_name(receiver, op_name) { return name }
+ 	}
+ 	return none
+ }
+ 
++fn (t &Transformer) bare_name_is_struct_of_main(name_id u32) bool {
++	info := t.structs[name_id] or { return false }
++	return info.module in ['', 'main'] && !t.is_type_alias_name(name_id)
++}
++
+ fn (t &Transformer) operator_receiver_candidates(struct_type_id u32) []u32 {
+ 	mut candidates := []u32{cap: 2}
+ 	if struct_type_id == 0 { return candidates }
+@@ -1802,11 +1738,6 @@ fn (t &Transformer) generic_struct_params_for_base_id(base u32) ?[]string {
+ 	return none
+ }
+ 
+-fn (t &Transformer) is_known_operator_fn_name(name string, require_used bool) bool {
+-	if !t.is_known_fn_name(name) { return false }
+-	return !require_used || !t.has_any_used_fns() || t.used_fn_contains_name(name) || t.used_fn_contains_name(c_name(name))
+-}
+-
+ // has_struct_operator_fn reports whether has struct operator fn applies in transform.
+ fn (t &Transformer) has_struct_operator_fn(struct_type_id u32, op_name string) bool {
+ 	if _ := t.struct_operator_fn_name(struct_type_id, op_name) { return true }
+@@ -3077,7 +3008,7 @@ fn (mut t Transformer) make_membership_eq_expr_with_seen(lhs NodeId, rhs NodeId,
+ 	}
+ 	struct_type := t.struct_lookup_name(clean)
+ 	if struct_type != 0 {
+-		if method_name := t.struct_operator_fn_name_any(struct_type, '==') {
++		if method_name := t.struct_operator_fn_name(struct_type, '==') {
+ 			t.mark_fn_used_name(method_name)
+ 			return t.make_call_typed(method_name, [lhs, rhs], flat.source_type_bool)
+ 		}
+@@ -3226,7 +3157,7 @@ fn (t &Transformer) struct_eq_reaches_seen_interface(struct_type_id u32, seen []
+ 		}
+ 		struct_name := t.struct_lookup_name(clean)
+ 		if struct_name == 0 { continue }
+-		if _ := t.struct_operator_fn_name_any(struct_name, '==') { continue }
++		if _ := t.struct_operator_fn_name(struct_name, '==') { continue }
+ 		struct_type := t.lock_colliding_main_generic_type_text(struct_name, t.cur_module)
+ 		info := t.lookup_struct_info(struct_type) or { continue }
+ 		for field in info.fields {
+@@ -3281,7 +3212,7 @@ fn (mut t Transformer) make_sum_semantic_eq_expr(lhs NodeId, rhs NodeId, sum_typ
+ 	}
+ 	clean_sum := source_type_name(clean_sum_source_id)
+ 
+-	if operator := t.struct_operator_fn_name_any(clean_sum_source_id, '==') {
++	if operator := t.struct_operator_fn_name(clean_sum_source_id, '==') {
+ 		t.mark_fn_used_name(operator)
+ 		return t.make_call_typed(operator, [lhs, rhs], flat.source_type_bool)
+ 	}
+diff --git a/vlib/v/transform/fn.v b/vlib/v/transform/fn.v
+index 27b6054608..3d52c96524 100644
+--- a/vlib/v/transform/fn.v
++++ b/vlib/v/transform/fn.v
+@@ -1195,9 +1195,7 @@ fn (t &Transformer) raw_const_type_name_for_expr(id NodeId) ?u32 {
+ 	if node.kind == .ident && (t.raw_var_type(node.value) != 0 || t.ident_compiles_to_global_symbol(node.value)) {
+ 		return none
+ 	}
+-	name := t.expr_key(id)
+-	if name.len == 0 { return none }
+-	key := t.const_type_key_in_context(name, t.cur_module, t.cur_file) or { return none }
++	key := t.const_key_for_expr(id, t.cur_module, t.cur_file) or { return none }
+ 	typ := t.tc.const_types[key] or { return none }
+ 	return t.semantic_type_name(typ)
+ }
+@@ -3058,6 +3056,7 @@ fn (t &Transformer) static_assoc_fn_name(base_id NodeId, method string) ?string
+ fn (t &Transformer) static_assoc_ident_is_value(id NodeId) bool {
+ 	name := t.a.node(id).value
+ 	if t.var_type(name) != 0 || t.current_module_global_type(name) != none { return true }
++	if t.has_file_import(t.cur_file, name) { return false }
+ 	const_name := if !qualifies_names(t.cur_module) {
+ 		name
+ 	} else {
+@@ -3066,7 +3065,7 @@ fn (t &Transformer) static_assoc_ident_is_value(id NodeId) bool {
+ 	if !isnil(t.tc) && const_name in t.tc.const_types { return true }
+ 	if t.is_import_alias_ident(id) { return false }
+ 	return t.imported_global_name(name) != none
+-		|| t.const_type_key_in_context(name, t.cur_module, t.cur_file) != none
++		|| t.const_key_for_ident(t.a.node(id), t.cur_module, t.cur_file) != none
+ }
+ 
+ // static_fn_value_name returns the static type method that a `Type.method` or
+@@ -5313,15 +5312,7 @@ fn (mut t Transformer) transform_const_array_arg_for_param(arg_id NodeId, param_
+ fn (t &Transformer) const_expr_for_arg(arg_id NodeId) ?NodeId {
+ 	if isnil(t.tc) || arg_id < 0 { return none }
+ 	node := t.node_value(arg_id)
+-	if node.kind == .ident {
+-		if t.var_type(node.value) != 0 { return none }
+-		if qualifies_names(t.cur_module) {
+-			if expr_id := t.const_expr_for_name('${t.cur_module}.${node.value}') {
+-				return expr_id
+-			}
+-		}
+-		return t.const_expr_for_name(node.value)
+-	}
++	if node.kind == .ident { return t.const_expr_for_ident(arg_id) }
+ 	if is_selector(node) && !t.selector_const_base_is_value(node) {
+ 		base := t.first_child_node(node)
+ 		return t.const_expr_for_name_in_context('${base.value}.${node.value}', t.cur_module, t.cur_file)
+@@ -11094,7 +11085,11 @@ fn (mut t Transformer) try_lower_array_method_call(call_id NodeId, node Node) ?N
+ 	if (!is_array_type(base_type) && !t.is_fixed_array_type(base_type))
+ 		|| (base_node.kind == .call && t.generic_arg_is_unresolved_collection_type(base_type)) {
+ 		if base_node.kind in [.ident, .call, .selector, .as_expr] {
++			// The module in `mod.clone()` must not become a constant or function `mod`.
++			old_in_selector_base := t.in_selector_base
++			t.in_selector_base = old_in_selector_base || t.selector_base_names_import(base_id)
+ 			new_base := t.transform_expr(base_id)
++			t.in_selector_base = old_in_selector_base
+ 			new_base_type_id := t.node_type(new_base)
+ 			new_base_type_shape := source_type_shape(new_base_type_id)
+ 			if (new_base_type_shape.has(.array_type) || t.is_fixed_array_type(new_base_type_id))
+diff --git a/vlib/v/transform/map.v b/vlib/v/transform/map.v
+index b9a859c425..35396db7bb 100644
+--- a/vlib/v/transform/map.v
++++ b/vlib/v/transform/map.v
+@@ -37,12 +37,7 @@ fn (t &Transformer) collection_const_expr_for_ident(id NodeId) ?NodeId {
+ 	node := t.node_value(id)
+ 	if node.kind != .ident || node.value.len == 0 { return none }
+ 	if _ := t.local_binding_before(node.value, id) { return none }
+-	if qualifies_names(t.cur_module) {
+-		if expr_id := t.const_expr_for_name('${t.cur_module}.${node.value}') {
+-			return expr_id
+-		}
+-	}
+-	return t.const_expr_for_name(node.value)
++	return t.const_expr_for_ident_node(node)
+ }
+ 
+ // returned_const_map recognizes direct reads of a constant map, including a
+@@ -632,17 +627,22 @@ fn (t &Transformer) const_expr_for_ident(id NodeId) ?NodeId {
+ 	if id < 0 || isnil(t.tc) { return none }
+ 	node := t.node_value(id)
+ 	if node.kind != .ident || node.value.len == 0 || t.var_type(node.value) != 0 { return none }
+-	if qualifies_names(t.cur_module) {
+-		qname := '${t.cur_module}.${node.value}'
+-		if expr_id := t.tc.const_exprs[qname] { return expr_id }
+-	}
+-	if key := t.tc.shadowed_builtin_const_key_in_module(node.value, t.cur_module) {
+-		return t.tc.const_exprs[key] or { return none }
++	return t.const_expr_for_ident_node(node)
++}
++
++// const_expr_for_ident_node returns the initializer of the constant that an identifier names
++// in the module that it was written in, whatever locals are in scope.
++fn (t &Transformer) const_expr_for_ident_node(node &Node) ?NodeId {
++	mut file := t.cur_file
++	mut module_name := t.cur_module
++	if source_file := t.tc.source_file_at(node.pos) {
++		file = source_file
++		module_name = t.tc.module_of_file(file)
+ 	}
+-	if expr_id := t.tc.const_exprs[node.value] {
+-		if t.tc.bare_const_key_is_visible_in_module(node.value, t.cur_module) { return expr_id }
++	if qualifies_names(module_name) {
++		if expr_id := t.tc.const_exprs['${module_name}.${node.value}'] { return expr_id }
+ 	}
+-	return none
++	return t.const_expr_for_name_in_context(node.value, module_name, file)
+ }
+ 
+ // const_map_source_for_ident picks the container a `const` map identifier should
+diff --git a/vlib/v/transform/monomorphize.v b/vlib/v/transform/monomorphize.v
+index f745a6e6d8..04d7eaf7a1 100644
+--- a/vlib/v/transform/monomorphize.v
++++ b/vlib/v/transform/monomorphize.v
+@@ -1420,7 +1420,7 @@ fn (t &Transformer) type_erased_generic_template_candidate_key(candidate string,
+ fn (mut t Transformer) generic_fn_decl_needs_erasure_scan(node Node, module_name string) bool {
+ 	if generic_params_have_runtime_type_param(node.generic_params())
+ 		|| t.type_text_has_generic_placeholder(node.typ, module_name)
+-		|| t.node_payload_has_generic_placeholder(node, module_name) {
++		|| t.fn_decl_name_has_generic_placeholder(node, module_name) {
+ 		return true
+ 	}
+ 	for i in 0 .. node.children_count {
+@@ -1537,6 +1537,24 @@ fn (mut t Transformer) has_generic_index_operators() bool {
+ 	return t.generic_index_operators_known > 0
+ }
+ 
++// has_index_operators tells whether the program declares a `[]` or `[]=` method.
++fn (mut t Transformer) has_index_operators() bool {
++	if t.index_operators_known == 0 {
++		t.index_operators_known = -1
++		// The suffix index has the bare name of every receiver method. It is not
++		// complete without the list of top level declarations.
++		if !t.tc.method_suffix_prescreen || t.tc.top_level_idx.len == 0 {
++			t.index_operators_known = 1
++		}
++		for method in ['[]', '[]=', '@[]', '@[]='] {
++			if t.tc.has_receiver_method_suffix(method) {
++				t.index_operators_known = 1
++			}
++		}
++	}
++	return t.index_operators_known > 0
++}
++
+ // unignored_nodes lists in order the nodes below `end` that `old` flags and
+ // `new` does not, testing eight flags at a time: they are bytes of 0 or 1.
+ @[direct_array_access]
+@@ -5735,12 +5753,87 @@ fn (mut t Transformer) collect_generated_fn_body_call_names(id NodeId, candidate
+ 		{
+ 			t.push_generated_used_name(fn_value_name, candidate_names, filter_candidates, mut names, mut seen)
+ 		}
++	} else if node.kind in [.index, .assign, .selector_assign, .index_assign] {
++		t.collect_generated_operator_names(node, candidate_names, filter_candidates, mut names, mut seen)
++		if node.kind != .index && node.op == .assign {
++			t.collect_generated_store_call_names(node, candidate_names, filter_candidates, mut names, mut seen)
++			return
++		}
+ 	}
+ 	for i in 0 .. node.children_count {
+ 		t.collect_generated_fn_body_call_names(t.child(node, i), candidate_names, filter_candidates, mut names, mut seen)
+ 	}
+ }
+ 
++// collect_generated_store_call_names walks a plain assignment. `x[i] = v` calls `[]=` and not `[]`,
++// so of an element that is written only its parts are visited.
++fn (mut t Transformer) collect_generated_store_call_names(node &Node, candidate_names &map[string]bool, filter_candidates bool, mut names []string, mut seen map[string]bool) {
++	for i in 0 .. node.children_count {
++		child_id := t.child(node, i)
++		if i % 2 == 0 && t.valid_node_id(child_id) {
++			target := t.a.node(child_id)
++			if target.kind == .index {
++				for j in 0 .. target.children_count {
++					t.collect_generated_fn_body_call_names(t.child(target, j), candidate_names, filter_candidates, mut names, mut seen)
++				}
++				continue
++			}
++		}
++		t.collect_generated_fn_body_call_names(child_id, candidate_names, filter_candidates, mut names, mut seen)
++	}
++}
++
++// collect_generated_operator_names adds the overloaded operators that cgen calls for `node`: `[]`,
++// `[]=`, and the operator of a compound assignment to an element, a field or a reference. The
++// lowering keeps these nodes, so no call node names the operator.
++fn (mut t Transformer) collect_generated_operator_names(node &Node, candidate_names &map[string]bool, filter_candidates bool, mut names []string, mut seen map[string]bool) {
++	if isnil(t.tc) { return }
++	if node.kind == .index {
++		name := t.generated_index_operator_name(node, '[]')
++		t.push_generated_operator_name(name, candidate_names, filter_candidates, mut names, mut seen)
++		return
++	}
++	mut op_name := compound_assign_struct_operator_symbol(node.op) or { '' }
++	if op_name.len > 0 && filter_candidates {
++		if t.late_scan_gate_rejects(op_name, candidate_names) {
++			op_name = ''
++		}
++	}
++	for i := 0; i + 1 < node.children_count; i += 2 {
++		lhs_id := t.child(node, i)
++		if !t.valid_node_id(lhs_id) { continue }
++		lhs := t.a.node(lhs_id)
++		if lhs.kind == .index {
++			name := t.generated_index_operator_name(lhs, '[]=')
++			t.push_generated_operator_name(name, candidate_names, filter_candidates, mut names, mut seen)
++		}
++		if op_name.len == 0 { continue }
++		lhs_type := t.lvalue_type(lhs_id)
++		receiver := t.compound_assign_operator_type(lhs_id, lhs_type, op_name) or { continue }
++		name := t.struct_operator_fn_name(receiver, op_name) or { continue }
++		t.push_generated_operator_name(name, candidate_names, filter_candidates, mut names, mut seen)
++	}
++}
++
++// push_generated_operator_name leaves out the operators of a generic struct: the generic pass finds
++// them on its own (see record_index_operator_fn_name).
++fn (mut t Transformer) push_generated_operator_name(name string, candidate_names &map[string]bool, filter_candidates bool, mut names []string, mut seen map[string]bool) {
++	if name.len == 0 || name.all_before_last('.').contains('[') { return }
++	t.push_generated_used_name(name, candidate_names, filter_candidates, mut names, mut seen)
++}
++
++// generated_index_operator_name names the `[]` or `[]=` method that `index` calls, or is empty.
++fn (mut t Transformer) generated_index_operator_name(index &Node, method string) string {
++	if index.children_count == 0 || !t.has_index_operators() { return '' }
++	base_id := t.first_child(index)
++	if !t.valid_node_id(base_id) { return '' }
++	name := t.resolve_receiver_method_name(base_id, method)
++	if name.len > 0 { return name }
++	base_type := *t.tc.parse_type(t.node_type(base_id))
++	info := t.tc.index_operator_call_info(base_type, method) or { return '' }
++	return info.name
++}
++
+ fn (mut t Transformer) seed_generated_decl_assign_binding(node Node) {
+ 	if node.children_count < 2 { return }
+ 	lhs_id, rhs_id := t.operands(node)
+@@ -11381,7 +11474,7 @@ fn (mut t Transformer) clone_generic_fn_node(node Node, args_ids []u32) NodeId {
+ fn (mut t Transformer) clone_generic_root(node Node, args_ids []u32) NodeId {
+ 	outer_smartcasts := t.generic_typeof_smartcasts
+ 	t.generic_typeof_smartcasts = []SmartcastContext{}
+-	cloned := t.clone_generic_node_from(node, args_ids, true, 0)
++	cloned := t.clone_generic_node_from(flat.empty_node, node, args_ids, true, 0)
+ 	t.generic_typeof_smartcasts = outer_smartcasts
+ 	t.note_generic_result_copies(cloned)
+ 	return cloned
+@@ -11525,7 +11618,7 @@ fn (t &Transformer) subtree_references_comptime_for_vars(id NodeId) bool {
+ @[direct_array_access]
+ fn (mut t Transformer) clone_generic_node_with_return_context(id NodeId, args_ids []u32, return_context_id u32) NodeId {
+ 	node := t.checked_node(id) or { return id }
+-	clone_id := t.clone_generic_node_from(node, args_ids, false, return_context_id)
++	clone_id := t.clone_generic_node_from(id, node, args_ids, false, return_context_id)
+ 	if !isnil(t.tc) && clone_id != id {
+ 		t.tc.note_generated_ownership_copy(id, clone_id)
+ 	}
+@@ -11771,7 +11864,7 @@ fn (mut t Transformer) generic_clone_child_is_return_value(node Node, child_inde
+ 		}
+ 		if node.children_count != 2 { return false }
+ 		if !types.is_builtin_type_name_id(expected) {
+-			if _ := t.struct_operator_call_info_any(expected, node.op) { return false }
++			if _ := t.struct_operator_call_info(expected, node.op) { return false }
+ 		}
+ 		for i in 0 .. node.children_count {
+ 			operand_name_id := t.node_type(t.child(node, i))
+@@ -11780,7 +11873,7 @@ fn (mut t Transformer) generic_clone_child_is_return_value(node Node, child_inde
+ 			// which can differ from the enclosing return type.
+ 			if operand_type is types.Pointer || operand_type is types.Struct { return false }
+ 			if !types.is_builtin_type_name_id(operand_name_id) {
+-				if _ := t.struct_operator_call_info_any(operand_name_id, node.op) {
++				if _ := t.struct_operator_call_info(operand_name_id, node.op) {
+ 					return false
+ 				}
+ 			}
+@@ -11805,7 +11898,7 @@ fn (mut t Transformer) generic_clone_child_is_return_value(node Node, child_inde
+ }
+ 
+ @[direct_array_access]
+-fn (mut t Transformer) clone_generic_node_from(node Node, args_ids []u32, is_root bool, return_context_id u32) NodeId {
++fn (mut t Transformer) clone_generic_node_from(source_id NodeId, node Node, args_ids []u32, is_root bool, return_context_id u32) NodeId {
+ 	if node.kind == .string_literal && node.children_count == 1
+ 		&& node.value_text() in ['__v_comptime_zero', '__v_comptime_new'] {
+ 		if target_id := t.generic_comptime_type_expr(t.first_child(node), args_ids) {
+@@ -12041,6 +12134,8 @@ fn (mut t Transformer) clone_generic_node_from(node Node, args_ids []u32, is_roo
+ 		}
+ 		array_value := if source_type_syntax(array_locked).main_fragment() {
+ 			array_locked
++		} else if array_substituted == array_source {
++			t.resolve_substituted_type_text(t.written_type_name(source_id, array_locked))
+ 		} else {
+ 			t.resolve_substituted_type_text(array_locked)
+ 		}
+@@ -12111,7 +12206,14 @@ fn (mut t Transformer) clone_generic_node_from(node Node, args_ids []u32, is_roo
+ 	}
+ 	mut cloned_op := node.op
+ 	if node.kind == .selector && children.len > 0 {
+-		base_type := t.node_type(children[0])
++		base := t.first_child_node(node)
++		// The clone of the base has no parent yet, so ask about its source.
++		base_type := if base.kind == .ident && t.current_module_declares_const(base.value_text())
++			&& t.selector_base_names_import(t.first_child(node)) {
++			u32(0)
++		} else {
++			t.node_type(children[0])
++		}
+ 		base_type_shape_2 := source_type_shape(base_type)
+ 		if field_type := t.lookup_struct_field_type(base_type, node.value_text()) {
+ 			cloned_typ = field_type
+@@ -13758,7 +13860,7 @@ fn (mut t Transformer) fn_decl_has_unresolved_generics(node Node, module_name st
+ 	if t.fn_decl_receiver_is_open_generic(node, module_name) { return true }
+ 	if t.skip_generics { return false }
+ 	if t.type_text_has_generic_placeholder(node.typ, module_name)
+-		|| t.node_payload_has_generic_placeholder(node, module_name) {
++		|| t.fn_decl_name_has_generic_placeholder(node, module_name) {
+ 		return true
+ 	}
+ 	for i in 0 .. node.children_count {
+@@ -13811,9 +13913,14 @@ fn generic_param_is_lifetime(param string) bool {
+ 	return trimmed_transform_text(param).starts_with('^')
+ }
+ 
+-fn (mut t Transformer) node_payload_has_generic_placeholder(node Node, module_name string) bool {
++// fn_decl_name_has_generic_placeholder looks for open types in the name of a declaration. Only the
++// receiver of a name such as `Box[T].get` is a type: a function can also be called `generic`.
++fn (mut t Transformer) fn_decl_name_has_generic_placeholder(node Node, module_name string) bool {
+ 	if node.value.len > 0 {
+-		if t.type_text_has_generic_placeholder_bytes(node.value, module_name) { return true }
++		if node.value.index_u8(`[`) >= 0
++			&& t.type_text_has_generic_placeholder_bytes(node.value, module_name) {
++			return true
++		}
+ 	} else if t.type_text_has_generic_placeholder(node.source_value, module_name) {
+ 		return true
+ 	}
+@@ -16325,6 +16432,11 @@ fn (t &Transformer) generic_arg_is_unresolved_uncached(arg_id u32) bool {
+ 		|| shape.has(.array_type) || shape.has(.channel_type) {
+ 		return t.generic_arg_is_unresolved(syntax.raw_base())
+ 	}
++	if shape.has(.thread_type) {
++		// `thread !` and `thread ?` give no value.
++		result := syntax.raw_base()
++		return is_nonvoid_type(t.optional_base_type(result)) && t.generic_arg_is_unresolved(result)
++	}
+ 	if shape.has(.leading_bracket) && syntax.bracket_closed() {
+ 		return t.generic_arg_is_unresolved(syntax.raw_base())
+ 	}
+@@ -16636,6 +16748,29 @@ fn (t &Transformer) has_file_import(file string, alias string) bool {
+ 	return false
+ }
+ 
++// selector_base_names_import reports whether `id` is the module in `mod.name`: an ident that
++// names an import of the file it was written in, whatever other files of its module declare
++// with that name.
++fn (t &Transformer) selector_base_names_import(id NodeId) bool {
++	node := t.a.node(id)
++	if node.kind != .ident || t.raw_var_type(node.value_text()) != 0 { return false }
++	// Template code belongs to the file that expands the template.
++	mut file_id := node.pos.id
++	for _ in 0 .. 8 {
++		call_site := t.a.template_call_sites[file_id] or { break }
++		file_id = call_site.id
++	}
++	mut file := t.cur_file
++	if file_id > 0 {
++		if source := t.a.source_files[file_id] {
++			file = source.name
++		}
++	}
++	if !t.has_file_import(file, node.value_text()) { return false }
++	parent := t.checked_node(t.a.parent(id)) or { return false }
++	return is_selector(parent) && t.first_child(parent) == id
++}
++
+ // qualified_name_equals reports whether `name` is `owner.member`, without
+ // building that string.
+ @[inline]
+diff --git a/vlib/v/transform/struct.v b/vlib/v/transform/struct.v
+index e5cab0c436..93a6c60712 100644
+--- a/vlib/v/transform/struct.v
++++ b/vlib/v/transform/struct.v
+@@ -766,11 +766,28 @@ fn (mut t Transformer) specialize_struct_default_expr(struct_type_id u32, defaul
+ 	params := t.generic_struct_param_names_for_base_id(syntax.generic_app_base())
+ 	if params.len == 0 || params.len != args.len { return default_id }
+ 	old_params := t.active_generic_params.clone()
++	mut old_main_types := t.active_specialization_main_types.clone()
++	old_file := t.cur_file
++	old_tc_file := t.tc.cur_file
++	old_tc_module := t.tc.cur_module
++	// The clone resolves the names that the default was written with in its own file. The
++	// callers have set `t.cur_module` to the module of the struct.
++	if source_file := t.a.source_files[t.node_value(default_id).pos.id] {
++		t.cur_file = source_file.name
++		t.tc.cur_file = source_file.name
++		t.tc.cur_module = t.cur_module
++	}
+ 	t.clear_node_type_memo()
+ 	t.active_generic_params = params
++	// A type argument of the main module is not a type of that file with the same name.
++	t.active_specialization_main_types = t.specialization_main_type_closure(args)
+ 	clone_id := t.clone_generic_node(default_id, args)
+ 	t.clear_node_type_memo()
+ 	t.active_generic_params = old_params
++	t.active_specialization_main_types = old_main_types.move()
++	t.cur_file = old_file
++	t.tc.cur_file = old_tc_file
++	t.tc.cur_module = old_tc_module
+ 	return clone_id
+ }
+ 
+@@ -1890,7 +1907,7 @@ fn (mut t Transformer) transform_array_init_expr(id NodeId, node Node) NodeId {
+ // Recursively transforms all child key/value expressions.
+ fn (mut t Transformer) transform_map_init_expr(id NodeId, node Node) NodeId {
+ 	raw_type := (if node.source_value_id() != 0 {
+-		node.source_value_id()
++		t.written_type_name(id, node.source_value_id())
+ 	} else if node.typ != 0 {
+ 		node.typ
+ 	} else {
+diff --git a/vlib/v/transform/sum.v b/vlib/v/transform/sum.v
+index 5858d46590..06254f1bc2 100644
+--- a/vlib/v/transform/sum.v
++++ b/vlib/v/transform/sum.v
+@@ -271,7 +271,14 @@ fn (t &Transformer) resolve_sum_name_uncached(sum_name_id u32) u32 {
+ 		}
+ 		if !suffix_ambiguous && suffix_match != 0 { return suffix_match }
+ 		short_sum_id := syntax.unqualified()
+-		if t.sum_types.contains(short_sum_id) { return short_sum_id }
++		if t.sum_types.contains(short_sum_id) {
++			// `main.Name` is the program's own struct, not the sum type of another module.
++			if syntax.qualifier() == transform_source_type_main
++				&& t.bare_sum_name_names_local_type(short_sum_id) {
++				return 0
++			}
++			return short_sum_id
++		}
+ 	}
+ 	if !has_dot && qualifies_names(t.cur_module) {
+ 		qsum_id := type_in_module(t.cur_module, sum_name_id)
+@@ -637,6 +644,8 @@ fn (t &Transformer) concrete_sum_variants_for_candidate(sum_name_id u32) []u32 {
+ 	args := syntax.generic_app_args()
+ 	is_generic := syntax.generic_app_valid()
+ 	if variants := t.sum_types.type_ids(sum_name_id) {
++		// The table has the sum types of every module by their short names too.
++		if !is_generic && t.bare_sum_name_names_local_type(sum_name_id) { return []u32{} }
+ 		if is_generic {
+ 			params := t.sum_generic_params_for_base_id(syntax.generic_app_base())
+ 			if params.len == args.len && params.len > 0 {
+@@ -1982,7 +1991,9 @@ fn (mut t Transformer) wrap_sum_value_with_storage(expr_id NodeId, target_sum_id
+ 		return t.wrap_sum_value_with_storage(t.first_child(expr), target_sum_id, storage_boundary)
+ 	}
+ 	constructor_type := match expr.kind {
+-		.cast_expr, .struct_init { t.normalize_type_alias(expr.source_value_id()) }
++		.cast_expr, .struct_init {
++			t.normalize_type_alias(t.written_type_name(expr_id, expr.source_value_id()))
++		}
+ 		else { u32(0) }
+ 	}
+ 	if t.resolve_sum_name(constructor_type) == resolved_sum_source_id_6 {
+diff --git a/vlib/v/transform/transform.v b/vlib/v/transform/transform.v
+index f2536fff8d..e7ac51b868 100644
+--- a/vlib/v/transform/transform.v
++++ b/vlib/v/transform/transform.v
+@@ -799,6 +799,8 @@ mut:
+ 	// generic_arithmetic_operators_known caches has_generic_arithmetic_operators,
+ 	// with the same values.
+ 	generic_arithmetic_operators_known int
++	// index_operators_known caches has_index_operators, with the same values.
++	index_operators_known int
+ 	// box_type_text_cache is set while a box scan runs.
+ 	box_type_text_cache &BoxTypeTextCache = unsafe { nil }
+ 	// box_scan_parents is set while a box scan runs.
+@@ -4871,6 +4873,7 @@ fn (mut t Transformer) collect_types() {
+ 				} else {
+ 					name_id
+ 				})
++				is_generic := !isnil(t.tc) && owner_type in t.tc.struct_generic_params
+ 				mut fields := []FieldInfo{}
+ 				for i in 0 .. node.children_count {
+ 					f := t.a.node(t.child(node, i))
+@@ -4885,7 +4888,12 @@ fn (mut t Transformer) collect_types() {
+ 					} else {
+ 						f.source_value_id()
+ 					})
+-					field_typ := t.normalize_field_type(raw_field_typ, owner_type)
++					mut field_typ := t.normalize_field_type(raw_field_typ, owner_type)
++					if is_generic {
++						// This type is read again, with the type arguments, in every file that uses
++						// the struct. The fields of other structs have the checker's type.
++						field_typ = t.written_type_name_in_file(cur_file, t.child(node, i), field_typ)
++					}
+ 
+ 					fields << FieldInfo{
+ 						name:         f.value
+@@ -15955,9 +15963,7 @@ fn (mut t Transformer) fixed_array_value_to_dynamic(value_id NodeId, target_type
+ 
+ fn (mut t Transformer) const_array_literal_storage_type_name_for_expr(id NodeId) ?u32 {
+ 	if id < 0 || isnil(t.tc) { return none }
+-	name := t.expr_key(id)
+-	if name.len == 0 { return none }
+-	key := t.const_type_key_in_context(name, t.cur_module, t.cur_file) or { return none }
++	key := t.const_key_for_expr(id, t.cur_module, t.cur_file) or { return none }
+ 	expr_id := t.tc.const_exprs[key] or { return none }
+ 	expr := t.checked_node(expr_id) or { return none }
+ 	if expr.kind != .array_literal || expr.children_count == 0 { return none }
+@@ -16120,7 +16126,7 @@ fn (t &Transformer) const_array_candidate_for_expr(id NodeId, module_name string
+ 		return t.const_array_candidate_for_expr(t.first_child(node), module_name, file, candidates, candidate_names)
+ 	}
+ 	if node.kind !in [.ident, .selector] || !candidate_names[node.value_text()] { return none }
+-	key := t.const_type_key_in_context(t.expr_key(id), module_name, file) or { return none }
++	key := t.const_key_for_expr(id, module_name, file) or { return none }
+ 	return candidates[key] or { return none }
+ }
+ 
+@@ -16230,12 +16236,7 @@ fn (t &Transformer) const_ref_matches_key_in_context(id NodeId, module_name stri
+ 	name := t.expr_key(id)
+ 	if name.len == 0 || key == '' || isnil(t.tc) { return false }
+ 	if !name.contains('.') {
+-		if qualifies_names(module_name)
+-			&& qualified_const_key_matches(key, module_name, name) {
+-			return true
+-		}
+-		if name == key { return true }
+-		return (t.const_suffixes[name] or { '' }) == key
++		return (t.const_key_for_expr(id, module_name, file) or { '' }) == key
+ 	}
+ 	if name == key { return true }
+ 	base := name.all_before_last('.')
+@@ -19560,8 +19561,13 @@ fn (mut t Transformer) transform_array_value_for_type(id NodeId, target_type_id
+ 		} else {
+ 			t.resolve_expr_type(id)
+ 		}
++		// In a field default, `t.tc` is still in the file that uses the struct.
++		mut written_type_id := actual_type_id
++		if node.kind == .array_init {
++			written_type_id = t.written_type_name(id, actual_type_id)
++		}
+ 		actual_type := if actual_type_id != 0 {
+-			*t.tc.parse_type(actual_type_id)
++			*t.tc.parse_type(written_type_id)
+ 		} else {
+ 			t.tc.expr_type(id) or { t.tc.resolve_type(id) }
+ 		}
+@@ -25438,6 +25444,57 @@ fn transform_is_anonymous_struct_name(name_id u32) bool {
+ 	return query.has(.anon_struct_prefix) || query.has(.anon_union_prefix)
+ }
+ 
++// written_type_name resolves the bare names in the type `type_id` of the literal `id` through the
++// selective imports of the file that wrote it. The type tables list the types of every module by
++// their short names too, so a name left bare can be taken for one of another module.
++fn (t &Transformer) written_type_name(id NodeId, type_id u32) u32 {
++	return t.written_type_name_in_file(t.cur_file, id, type_id)
++}
++
++// written_type_name_in_file is written_type_name for a node that `file` wrote.
++fn (t &Transformer) written_type_name_in_file(file string, id NodeId, type_id u32) u32 {
++	if type_id == 0 || isnil(t.tc) { return type_id }
++	shape := source_type_shape(type_id)
++	syntax := source_type_syntax(type_id)
++	if kind := generic_type_wrapper_composition(shape) {
++		base := syntax.raw_base()
++		written := t.written_type_name_in_file(file, id, base)
++		if written == base { return type_id }
++		return flat.source_type_composition_one(kind, written)
++	}
++	if shape.has(.map_type) && syntax.bracket_closed() {
++		key := syntax.bracket_raw_inner()
++		value := syntax.raw_base()
++		written_key := t.written_type_name_in_file(file, id, key)
++		written_value := t.written_type_name_in_file(file, id, value)
++		if written_key == key && written_value == value { return type_id }
++		return map_of(written_key, written_value)
++	}
++	if shape.has(.leading_bracket) && syntax.bracket_closed() {
++		elem := syntax.raw_base()
++		written := t.written_type_name_in_file(file, id, elem)
++		if written == elem { return type_id }
++		return flat.source_type_composition_two(.concat, syntax.bracket_prefix(), written)
++	}
++	is_generic := syntax.generic_app_valid()
++	base := if is_generic { syntax.generic_app_base() } else { type_id }
++	if is_dotted_type(base) { return type_id }
++	selected := t.selective_import_type_name_for_file(file, base) or { return type_id }
++	// A node made after parsing is a copy of a written literal, as in a `$for` body, or a
++	// specialized `T{}`. In the second one, a bare name is a type that the program declares.
++	if int(id) >= t.a.parsed_node_count && t.program_declares_type(base) { return type_id }
++	if !is_generic { return selected }
++	return flat.source_type_composition_two(.concat, selected, syntax.generic_app_legacy_suffix())
++}
++
++// program_declares_type reports whether the bare name `name_id` is a type of the main module. The
++// structs of `builtin`, such as `Error`, have bare names too.
++fn (t &Transformer) program_declares_type(name_id u32) bool {
++	if name_id in t.tc.structs { return t.tc.struct_modules[name_id] != 'builtin' }
++	return t.tc.sum_types.contains(name_id) || name_id in t.tc.enum_names
++		|| name_id in t.tc.interface_names || t.tc.type_aliases.contains(name_id)
++}
++
+ // transform_struct_init transforms transform struct init data for transform.
+ fn (mut t Transformer) transform_struct_init(id NodeId, node Node) NodeId {
+ 	if node.flags & flat.node_flag_deferred_generic_init != 0 && !isnil(t.tc) {
+@@ -25457,7 +25514,7 @@ fn (mut t Transformer) transform_struct_init(id NodeId, node Node) NodeId {
+ 		}
+ 	}
+ 	if node.value_text().len > 0 {
+-		clean_value_id := t.normalize_type_alias(node.source_value_id())
++		clean_value_id := t.normalize_type_alias(t.written_type_name(id, node.source_value_id()))
+ 		// After specialization T{...} can denote scalar or array values.
+ 		if node.children_count > 0 && (is_numeric_type_name(clean_value_id)
+ 			|| is_array_type(clean_value_id) || t.is_fixed_array_type(clean_value_id)) {
+@@ -26550,7 +26607,7 @@ fn (mut t Transformer) comptime_type_expr_type(id NodeId) ?u32 {
+ 			return typ_id
+ 		}
+ 		if node.value_text().len > 0 {
+-			return t.normalize_type_in_module(node.source_value_id(), t.cur_module)
++			return t.normalize_type_in_module(t.written_type_name(id, node.source_value_id()), t.cur_module)
+ 		}
+ 		return none
+ 	}
+@@ -28020,6 +28077,7 @@ fn (t &Transformer) raw_expr_type_without_smartcast(id NodeId) u32 {
+ 			typ_id := t.normalize_type_alias(t.raw_var_type(node.value_text()))
+ 			if typ_id != 0 { return typ_id }
+ 			if t.current_module_declares_const(node.value_text()) {
++				if t.selector_base_names_import(id) { return t.normalize_type_alias(node.typ) }
+ 				return t.const_owned_expr_type(node.value_text(), node.typ)
+ 			}
+ 			if global_type := t.current_module_global_type(node.value_text()) {
+@@ -28028,7 +28086,7 @@ fn (t &Transformer) raw_expr_type_without_smartcast(id NodeId) u32 {
+ 			if global_name := t.imported_global_name(node.value_text()) {
+ 				return t.normalize_type_alias(t.globals.value_id(global_name))
+ 			}
+-			if const_key := t.const_type_key_in_context(node.value_text(), t.cur_module, t.cur_file) {
++			if const_key := t.const_key_for_ident(node, t.cur_module, t.cur_file) {
+ 				if const_type := t.const_type_name(const_key) {
+ 					return t.normalize_type_alias(const_type)
+ 				}
+@@ -29478,7 +29536,7 @@ fn (mut t Transformer) transform_ident_expr(id NodeId, node Node) NodeId {
+ 				&& t.has_file_import(t.cur_file, node.value_text())
+ 			if typ == 0 && !is_global && !is_file_import_selector_base
+ 				&& (!t.in_call_callee || !t.ident_is_direct_function_callee(node.value_text())) {
+-				if key := t.const_type_key_in_context(node.value_text(), t.cur_module, t.cur_file) {
++				if key := t.const_key_for_ident(node, t.cur_module, t.cur_file) {
+ 					t.tc.clear_resolved_fn_value(id)
+ 					mut const_name := key
+ 					if !const_name.contains('.')
+@@ -29500,7 +29558,7 @@ fn (mut t Transformer) transform_ident_expr(id NodeId, node Node) NodeId {
+ 			// Idents are the most common node; re-annotating them in place (rather than
+ 			// allocating a fresh node) avoids cascading rebuilds of every enclosing
+ 			// expression and the associated allocations (critical under -gc none).
+-			if !t.in_call_callee {
++			if !t.in_call_callee && !is_file_import_selector_base {
+ 				if fn_name := t.resolved_ident_fn_value_after_checker(id, node.value_text(),
+ 					checker_fn_value_missing)
+ 				{
+@@ -30569,6 +30627,11 @@ fn (t &Transformer) infer_decl_type(node &Node) u32 {
+ 			target_id := t.normalize_type_alias(t.checker_type_for_spelling(rhs_id, rhs.source_value_id()))
+ 			if decl_type_is_usable(target_id) { return target_id }
+ 		}
++		if rhs.kind == .map_init {
++			// The value of a missing key is made from the type of the variable.
++			written := t.written_type_name(rhs_id, rhs.source_value_id())
++			if written != rhs.source_value_id() { return written }
++		}
+ 	}
+ 	if !isnil(t.tc) && node.children_count > 0 {
+ 		// Use only the type that the checker recorded for this declaration. Falling
+@@ -30868,13 +30931,17 @@ fn (t &Transformer) raw_call_return_type_name(ret_name_id u32, node Node) u32 {
+ 	return typ
+ }
+ 
+-// resolve_ident_expr_type needs only the name, so identifiers avoid copying the full node.
+-fn (t &Transformer) resolve_ident_expr_type(name string) u32 {
++// resolve_ident_expr_type takes the name, so identifiers avoid copying the full node.
++fn (t &Transformer) resolve_ident_expr_type(id NodeId, name string) u32 {
+ 	if sc := t.find_smartcast(name) { return t.smartcast_target_type(sc) }
+ 	local_type := t.normalized_var_type(name)
+ 
+ 	if local_type != 0 { return local_type }
+-	if t.current_module_declares_const(name) { return t.const_owned_expr_type(name, 0) }
++	if t.current_module_declares_const(name) {
++		// The module in `mod.name` has no type, even if a constant is named `mod`.
++		if t.selector_base_names_import(id) { return 0 }
++		return t.const_owned_expr_type(name, 0)
++	}
+ 	if global_type := t.current_module_global_type(name) {
+ 		return t.normalize_type_alias(global_type)
+ 	}
+@@ -30904,7 +30971,7 @@ fn (t &Transformer) resolve_ident_expr_type(name string) u32 {
+ fn (t &Transformer) resolve_expr_type(id NodeId) u32 {
+ 	if id < 0 { return 0 }
+ 	if t.a.nodes[id].kind == .ident {
+-		return t.resolve_ident_expr_type(t.a.nodes[id].value_text())
++		return t.resolve_ident_expr_type(id, t.a.nodes[id].value_text())
+ 	}
+ 	return t.resolve_nonident_expr_type(id)
+ }
+@@ -30946,8 +31013,14 @@ fn (t &Transformer) resolve_nonident_expr_type(id NodeId) u32 {
+ 			return 0
+ 		}
+ 		.cast_expr {
+-			if node.value_text().len > 0 { return node.source_value_id() }
+-			return node.typ
++			if node.value_text().len == 0 { return node.typ }
++			target_id := node.source_value_id()
++			// The sum type table has short names of every module too.
++			return if t.sum_types.contains(target_id) {
++				t.written_type_name(id, target_id)
++			} else {
++				target_id
++			}
+ 		}
+ 		.as_expr {
+ 			if node.value_text().len == 0 { return node.typ }
+@@ -31522,12 +31595,9 @@ fn (t &Transformer) const_type_key_in_context(name string, module_name string, f
+ 		if name in t.tc.const_types && t.tc.bare_const_key_is_visible_in_module(name, module_name) {
+ 			return name
+ 		}
+-		if key := t.const_suffixes[name] {
+-			if key.len > 0 && t.tc.bare_const_key_is_visible_in_module(key, module_name) {
+-				return key
+-			}
+-		}
+-		return none
++		// A constant of another module is not visible without its module, except one of `os`
++		// in a V script.
++		return t.tc.vsh_os_const_key_in_file(name, file)
+ 	}
+ 	if name in t.tc.const_types { return name }
+ 	base := name.all_before_last('.')
+@@ -31552,6 +31622,30 @@ fn (t &Transformer) const_type_key_in_context(name string, module_name string, f
+ 	return none
+ }
+ 
++// const_key_for_ident returns the key of the constant that an identifier names. The module
++// that the identifier was written in decides: a field default, a constant initializer or a
++// node that a lowering appended can be read while another module is current. `module_name`
++// and `file` are for a synthesized identifier.
++fn (t &Transformer) const_key_for_ident(node &Node, module_name string, file string) ?string {
++	if isnil(t.tc) || !t.const_selector_may_match(node.value) { return none }
++	source_file := t.tc.source_file_at(node.pos) or {
++		return t.const_type_key_in_context(node.value, module_name, file)
++	}
++	return t.const_type_key_in_context(node.value, t.tc.module_of_file(source_file), source_file)
++}
++
++// const_key_for_expr returns the key of the constant that an identifier or a selector names
++// in the code of `module_name`.
++fn (t &Transformer) const_key_for_expr(id NodeId, module_name string, file string) ?string {
++	if !t.valid_node_id(id) { return none }
++	node := t.a.node(id)
++	if node.kind == .ident { return t.const_key_for_ident(node, module_name, file) }
++	if node.kind in [.as_expr, .paren] && node.children_count > 0 {
++		return t.const_key_for_expr(t.first_child(node), module_name, file)
++	}
++	return t.const_type_key_in_context(t.expr_key(id), module_name, file)
++}
++
+ // const_entry_type_name supports const entry type name handling for Transformer.
+ fn (t &Transformer) const_entry_type_name(name string, typ types.Type) ?u32 {
+ 	tname_id := t.normalize_type_alias(typ.source_type_id())
+diff --git a/vlib/v/transform/type_propagation.v b/vlib/v/transform/type_propagation.v
+index 1257f27760..2513cf2cf7 100644
+--- a/vlib/v/transform/type_propagation.v
++++ b/vlib/v/transform/type_propagation.v
+@@ -2196,7 +2196,7 @@ fn (t &Transformer) is_string_type(id NodeId) bool {
+ 		}
+ 	}
+ 	if node.kind == .ident && !isnil(t.tc) {
+-		if key := t.const_type_key_in_context(node.value, t.cur_module, t.cur_file) {
++		if key := t.const_key_for_ident(node, t.cur_module, t.cur_file) {
+ 			if expr_id := t.tc.const_exprs[key] {
+ 				const_expr := t.node_value(expr_id)
+ 				if const_expr.kind == .char_literal { return false }
+diff --git a/vlib/v/types/checker.v b/vlib/v/types/checker.v
+index c2f90368a2..7d60a56679 100644
+--- a/vlib/v/types/checker.v
++++ b/vlib/v/types/checker.v
+@@ -7044,6 +7044,61 @@ pub fn (tc &TypeChecker) bare_const_key_is_visible_in_module(key string, module_
+ 	return owner == 'builtin'
+ }
+ 
++// const_key_in_module returns the key of the constant that the bare `name` names in the
++// code of `module_name`: one of that module or of builtin, never one of another module.
++pub fn (tc &TypeChecker) const_key_in_module(name string, module_name string) ?string {
++	if module_name != 'builtin' && !is_main_module_name(module_name) {
++		key := '${module_name}.${name}'
++		if key in tc.const_types { return key }
++	}
++	if key := tc.shadowed_builtin_const_key_in_module(name, module_name) { return key }
++	if name in tc.const_types && tc.bare_const_key_is_visible_in_module(name, module_name) {
++		return name
++	}
++	return none
++}
++
++// const_key_for_ident returns the key of the constant that an identifier names. The module
++// that the identifier was written in decides: a field default, a constant initializer or a
++// generic body can be lowered while another module is current.
++pub fn (tc &TypeChecker) const_key_for_ident(node &flat.Node) ?string {
++	name := node.value
++	if name.contains('.') {
++		if name in tc.const_types { return name }
++		return none
++	}
++	if tc.const_suffix_key_count == tc.const_types.len && name !in tc.const_suffixes
++		&& name !in tc.const_types {
++		return none
++	}
++	mut file := tc.cur_file
++	mut module_name := tc.cur_module
++	if source_file := tc.source_file_at(node.pos) {
++		file = source_file
++		module_name = tc.module_of_file(file)
++	}
++	if key := tc.const_key_in_module(name, module_name) { return key }
++	return tc.vsh_os_const_key_in_file(name, file)
++}
++
++// module_of_file returns the module that the source file `file` declares.
++pub fn (tc &TypeChecker) module_of_file(file string) string {
++	return tc.file_modules[file] or { 'main' }
++}
++
++// source_file_at returns the name of the file with the code at `pos`, or none for a
++// synthesized position. The code of a template belongs to the file that expands it.
++pub fn (tc &TypeChecker) source_file_at(pos token.Pos) ?string {
++	if !pos.is_valid() { return none }
++	mut file_id := int(pos.id)
++	for _ in 0 .. 8 {
++		call_site := tc.a.template_call_sites[file_id] or { break }
++		file_id = int(call_site.id)
++	}
++	file := tc.a.source_files[file_id] or { return none }
++	return file.name
++}
++
+ // main_const_key returns the bare key of a const of `main` that a later stage names `main.name`.
+ fn (tc &TypeChecker) main_const_key(name string) ?string {
+ 	if !name.starts_with('main.') || name in tc.const_types { return none }
+@@ -9265,7 +9320,12 @@ fn (tc &TypeChecker) vsh_os_fn_key(name string) ?string {
+ // vsh_os_const_key resolves an unqualified constant name inside a `.vsh` script
+ // to its `os` declaration, under the same last-resort rule as `os` functions.
+ fn (tc &TypeChecker) vsh_os_const_key(name string) ?string {
+-	if !tc.vsh_script_file() || name == '' || name.contains('.') {
++	return tc.vsh_os_const_key_in_file(name, tc.cur_file)
++}
++
++// vsh_os_const_key_in_file is vsh_os_const_key for a name written in `file`.
++pub fn (tc &TypeChecker) vsh_os_const_key_in_file(name string, file string) ?string {
++	if !tc.is_vsh_script_file(file) || name == '' || name.contains('.') {
+ 		return none
+ 	}
+ 	key := 'os.${name}'
+@@ -9280,8 +9340,12 @@ fn (tc &TypeChecker) vsh_os_const_key(name string) ?string {
+ // AST-wide flag so non-script compilations never pay for it.
+ @[inline]
+ fn (tc &TypeChecker) vsh_script_file() bool {
+-	return tc.a.has_vsh_source
+-		&& (tc.cur_file.ends_with('.vsh') || tc.cur_file == tc.a.raw_vsh_file)
++	return tc.is_vsh_script_file(tc.cur_file)
++}
++
++@[inline]
++fn (tc &TypeChecker) is_vsh_script_file(file string) bool {
++	return tc.a.has_vsh_source && (file.ends_with('.vsh') || file == tc.a.raw_vsh_file)
+ }
+ 
+ // selective_import_candidates returns the spelling IDs of the declarations that
+diff --git a/vlib/v/types/checker_tail.v b/vlib/v/types/checker_tail.v
+index ebac50d22a..90971d53aa 100644
+--- a/vlib/v/types/checker_tail.v
++++ b/vlib/v/types/checker_tail.v
+@@ -1443,6 +1443,9 @@ fn (mut tc TypeChecker) check_lvalue_mutability(id flat.NodeId) {
+ 	if tc.ident_is_mutable_lvalue(root.value) {
+ 		return
+ 	}
++	if root_id != id && tc.selector_base_names_import(root_id) {
++		return
++	}
+ 	// A local shadows a function of the same name (C translated by c2v declares a
+ 	// local `exp` next to `fn C.exp(f64) f64`).
+ 	names_fn := !tc.ident_resolves_to_value(root.value) && tc.fn_value_type(root.value) != none
+@@ -11944,7 +11947,7 @@ fn (tc &TypeChecker) expr_root_constant_name(id flat.NodeId) ?string {
+ 	root := tc.lvalue_root_ident(id) or { return none }
+ 	name := tc.a.node(root).value
+ 	if tc.qualify_const_name(name) in tc.const_types || name in tc.const_types {
+-		return name
++		return if tc.selector_base_names_import(root) { none } else { name }
+ 	}
+ 	return none
+ }
+diff --git a/vlib/v/types/checker_tail_stmt.v b/vlib/v/types/checker_tail_stmt.v
+index 62317af988..d958023977 100644
+--- a/vlib/v/types/checker_tail_stmt.v
++++ b/vlib/v/types/checker_tail_stmt.v
+@@ -9796,6 +9796,17 @@ fn (tc &TypeChecker) ident_is_module_selector_base(id flat.NodeId) bool {
+ 	return tc.valid_node_id(parent_id) && tc.a.node(parent_id).kind == .selector && tc.a.child(tc.a.node(parent_id), 0) == current_id
+ }
+ 
++// selector_base_names_import reports whether the ident names an imported module, as `os` in
++// `os.args`, even when another file of the module declares a function or constant of that name.
++fn (tc &TypeChecker) selector_base_names_import(id flat.NodeId) bool {
++	name := tc.a.node(id).value
++	if !tc.has_explicit_import(name) || tc.ident_resolves_to_value(name) {
++		return false
++	}
++	parent_id := tc.direct_parent_id(id)
++	return tc.valid_node_id(parent_id) && tc.a.node(parent_id).kind == .selector && tc.a.child(tc.a.node(parent_id), 0) == id
++}
++
+ fn (tc &TypeChecker) ident_uses_forbidden_closure_capture(name string) bool {
+ 	if !tc.fn_context.closure_forbidden_captures[name]
+ 		|| tc.fn_context.closure_scope == unsafe { nil } {
+@@ -10493,8 +10504,9 @@ fn (tc &TypeChecker) selector_fn_value_key(node flat.Node) ?string {
+ 	}
+ 	if base.kind == .selector && base.children_count > 0 {
+ 		if inner := tc.child_of_kind(base, 0, .ident) {
+-			if tc.ident_resolves_to_value(inner.value) || inner.value in tc.const_types
+-				|| tc.qualify_const_name(inner.value) in tc.const_types {
++			if tc.ident_resolves_to_value(inner.value) || (!tc.has_explicit_import(inner.value)
++				&& (inner.value in tc.const_types
++					|| tc.qualify_const_name(inner.value) in tc.const_types)) {
+ 				return none
+ 			}
+ 			mod_name := tc.resolve_import_alias(inner.value) or { inner.value }
+@@ -12539,6 +12551,14 @@ fn (tc &TypeChecker) const_int_enum_selector_value(text string) ?int {
+ 	return none
+ }
+ 
++// ident_is_no_const_of_its_module reports that only constants of other modules have the bare
++// name of an identifier. It cannot name them: it is a local, or it is not defined.
++fn (tc &TypeChecker) ident_is_no_const_of_its_module(node &flat.Node, module_name string) bool {
++	return node.value in tc.const_suffixes && !node.value.contains('.')
++		&& tc.const_key_in_module(node.value, module_name) == none
++		&& tc.const_key_for_ident(node) == none
++}
++
+ // const_int_expr supports const int expr handling for TypeChecker.
+ fn (tc &TypeChecker) const_int_expr(id flat.NodeId, module_name string, seen []string) ?int {
+ 	if int(id) < 0 {
+@@ -12555,6 +12575,9 @@ fn (tc &TypeChecker) const_int_expr(id flat.NodeId, module_name string, seen []s
+ 			return match_char_literal_value(node.value)
+ 		}
+ 		.ident {
++			if tc.ident_is_no_const_of_its_module(node, module_name) {
++				return none
++			}
+ 			return tc.const_int_value_in_module(node.value, module_name, seen)
+ 		}
+ 		.paren {
+@@ -12783,6 +12806,9 @@ fn (tc &TypeChecker) const_uint_expr(id flat.NodeId, module_name string, seen []
+ 			}
+ 		}
+ 		.ident {
++			if tc.ident_is_no_const_of_its_module(node, module_name) {
++				return none
++			}
+ 			if v := tc.const_uint_value_in_module(node.value, module_name, seen) {
+ 				return v
+ 			}
+@@ -20948,6 +20974,10 @@ fn (tc &TypeChecker) infer_unannotated_expr_type(id flat.NodeId, node &flat.Node
+ 					return typ
+ 				}
+ 			}
++			// The module in `mod.name` has no type, even if a function or constant is named `mod`.
++			if tc.selector_base_names_import(id) {
++				return unknown_type_quoting('unknown identifier', name)
++			}
+ 			qname_id := tc.qualify_type_name(name_id)
+ 			if qname_id != name_id {
+ 				if typ := tc.file_scope.lookup_id(qname_id) {
+diff --git a/vlib/v/verify/floats.v b/vlib/v/verify/floats.v
+index af4e04e90f..5c36397e43 100644
+--- a/vlib/v/verify/floats.v
++++ b/vlib/v/verify/floats.v
+@@ -368,14 +368,12 @@ enum FloatLookup {
+ 	qualified
+ 	bare_alias
+ 	snapshot
+-	snapshot_alias
+ }
+ 
+ fn (lookup FloatLookup) initializer(a &flat.FlatAst, init flat.NodeId) FloatLookup {
+ 	if lookup == .ordinary || int(init) < 0 || int(init) >= a.nodes.len { return .ordinary }
+-	if lookup in [.snapshot, .snapshot_alias] {
+-		return if a.node(init).kind == .ident { .snapshot_alias } else { .snapshot }
+-	}
++	// Transform types an order snapshot. It resolves each name in the module that wrote it.
++	if lookup == .snapshot { return .snapshot }
+ 	return if a.node(init).kind == .ident { .bare_alias } else { .qualified }
+ }
+ 
+@@ -396,16 +394,7 @@ fn (g &Generator) inferred_float_storage(a &flat.FlatAst, id flat.NodeId, scope
+ 		.ident {
+ 			context := state or { return .opaque }
+ 			file := g.node_source_file(node)
+-			mut owner := if lookup in [.qualified, .snapshot] { g.modules[file] } else { scope }
+-			// When typing an order snapshot, transform can also resolve a bare
+-			// alias target by a unique suffix (const_type_key_in_context).
+-			if lookup == .snapshot_alias && node.value !in g.module_constants[scope] {
+-				if node.value in g.selective_imports[scope] { return .opaque }
+-				owner = g.modules[file]
+-				for other, constants in g.module_constants {
+-					if other != owner && node.value in constants { return .opaque }
+-				}
+-			}
++			owner := if lookup in [.qualified, .snapshot] { g.modules[file] } else { scope }
+ 			if node.value in context.bindings || node.value in g.selective_imports[owner] {
+ 				return .opaque
+ 			}

@@ -1,0 +1,7 @@
+1: plain 5;
+2: extra 7;
+3: plain 5;
+4: extra 7;
+5: plain 8;
+lib from: S S H H S 
+as with another word

@@ -1,0 +1,16 @@
+module lib
+
+// helper returns the number of the WORD
+fn helper() int {
+	return 1
+}
+
+pub struct Opt {
+pub:
+	x int = 3
+	y int
+}
+
+pub fn get(n int) int {
+	return helper() + n
+}

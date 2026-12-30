@@ -1,0 +1,5 @@
+Name: rvpkg
+Description: a package of this test
+Version: 1.0
+Libs:
+Cflags:

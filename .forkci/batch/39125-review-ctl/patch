@@ -1,0 +1,18 @@
+diff --git a/vlib/v/gen/c/types.v b/vlib/v/gen/c/types.v
+index 6e599da092af51cb447c9c7db2f394d5d521d387..c78232a7bbaaf73e54903c84faec5274caccdcbe 100644
+--- a/vlib/v/gen/c/types.v
++++ b/vlib/v/gen/c/types.v
+@@ -1491,9 +1491,12 @@ fn (mut g FlatGen) collect_checker_declaration_signature_types() {
+ 		}
+ 		// Selected declarations already supplied their concrete signatures. A
+ 		// pruned function's tuple can name generic structs that were never emitted.
++		// cached_header_forward_decls declares the functions of cached modules even
++		// if the program does not use them, so their tuples are needed.
+ 		if (ret is types.MultiReturn || (ret is types.ResultType && ret.base_type is types.MultiReturn)
+ 			|| (ret is types.OptionType && ret.base_type is types.MultiReturn))
+-			&& g.has_used_fn_filter() && !g.used_fn_contains(name) {
++			&& g.has_used_fn_filter() && !g.used_fn_contains(name)
++			&& !(g.tc.fn_type_files[name] or { '' }).ends_with('.vh') {
+ 			continue
+ 		}
+ 		if !seen.insert(ret) {

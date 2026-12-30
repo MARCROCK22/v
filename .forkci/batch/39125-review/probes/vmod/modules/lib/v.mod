@@ -1,0 +1,4 @@
+Module {
+	name: 'lib'
+	version: '1.0.1'
+}

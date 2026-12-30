@@ -1,0 +1,7 @@
+import lib
+
+fn main() {
+	println(lib.count())
+	println(lib.risky(5))
+	println(lib.risky(200))
+}

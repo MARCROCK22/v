@@ -1,0 +1,17 @@
+module lib
+
+// helper returns the number of the WORD
+fn helper() int {
+	return 1
+}
+
+spec fn bounded(x u32) bool {
+	return x < 100
+}
+
+pub fn risky(x u32) u32
+	requires
+		bounded(x)
+{
+	return x
+}

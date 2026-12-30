@@ -1,0 +1,16 @@
+import lib
+
+struct Me {}
+
+fn (m Me) name() string {
+	return 'me'
+}
+
+fn main() {
+	println(lib.greet(Me{}))
+	println(lib.parse('blue') or {
+		println(err)
+		lib.Color.red
+	})
+	println((lib.P{} + lib.P{}).x)
+}

@@ -1,0 +1,8 @@
+import lib
+
+fn main() {
+	println(lib.run(5))
+	println(lib.text('a'))
+	a, c := lib.pair()
+	println('${a} ${c}')
+}

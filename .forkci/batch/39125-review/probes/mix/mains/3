@@ -1,0 +1,17 @@
+import lib
+
+struct You {
+	n int
+}
+
+fn (m You) name() string {
+	return 'you ${m.n}'
+}
+
+fn main() {
+	println(lib.greet(You{ n: 3 }))
+	println(lib.maybe(1) or { 'none' })
+	println(lib.maybe(0) or { 'none' })
+	println(lib.text(8))
+	println(lib.run(4))
+}

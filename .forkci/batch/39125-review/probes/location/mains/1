@@ -1,0 +1,6 @@
+import lib
+
+fn main() {
+	println(lib.place().replace('lib.v:', ''))
+	println(lib.place_of(7).replace('lib.v:', ''))
+}

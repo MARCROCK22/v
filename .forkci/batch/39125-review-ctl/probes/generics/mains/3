@@ -1,0 +1,13 @@
+import lib
+
+struct P {
+	x int
+	y int
+}
+
+fn main() {
+	println(lib.fields[P]())
+	println(lib.make(2.5).show())
+	println(lib.adder(5)(3))
+	println(lib.plain())
+}

@@ -1,0 +1,16 @@
+steps() {
+KEEP='requires contract failed|ensures contract failed|^[0-9]+$'
+b
+b
+b
+}
+unset CI GITHUB_JOB GITHUB_ACTIONS; export V3CACHE=$VTMP/v3 V3_CACHE_TRACE=1; top=$PWD
+b() { n=$((n+1)); printf '\nfn step_%s() {}\n' $n >> main.v
+  if "$V" $F -show-timings -o prog "$@" . > log 2>&1; then o=$(./prog 2>&1 | grep -aoE "$KEEP" | tr '\n' ';'); else o="not built: $(grep -m2 -aE 'error:|panic' log | tr '\n' ' ' | cut -c1-300)"; fi
+  g=S; grep -aqE '\.vh files:.*/lib_[0-9a-f]+\.vh' log && g=H; grep -aq 'cache fallback' log && g=F
+  echo "$n: $o"; printf '%s ' $g >> ../origin; { echo "$w $n $g"; grep -aE 'cache (miss|fallback)' log | grep -aE 'fallback|=lib'; } >&2; }
+m() { cp "../mains/$1" main.v; }
+l() { sed "s/WORD/$w/g" "../lib/$1" > ../modules/lib/lib.v; }
+KEEP='.+'
+for w in spec text; do mkdir $w; cp -r app modules mains lib $w/; find $w/modules -name '*.v' -exec sed -i "s/WORD/$w/g" {} +; export VMODULES=$top/$w/modules; (cd $w/app; n=0; m 1; steps) > out-$w; done
+cat out-spec; echo "lib from: $(cat spec/origin)"; cmp -s out-spec out-text && cmp -s spec/origin text/origin && echo 'as with another word' || { echo 'NOT as with another word'; cat out-text text/origin; }

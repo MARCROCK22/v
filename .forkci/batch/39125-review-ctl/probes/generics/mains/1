@@ -1,0 +1,6 @@
+import lib
+
+fn main() {
+	println(lib.make(1).show())
+	println(lib.adder(2)(3))
+}

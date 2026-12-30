@@ -1,0 +1,7 @@
+import lib
+
+fn main() {
+	println(lib.make('a').show())
+	println(lib.make(true).show())
+	println(lib.plain())
+}
