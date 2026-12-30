@@ -1,0 +1,145 @@
+diff --git a/vlib/v/tests/generics/generic_struct_literal_type_args_from_fields_test.v b/vlib/v/tests/generics/generic_struct_literal_type_args_from_fields_test.v
+index 8bec7aa2c0aae656462a950c6c5dbc7f9d80a946..db3082da9e823adc4ee9f4cc6c5492fea7be2ff2 100644
+--- a/vlib/v/tests/generics/generic_struct_literal_type_args_from_fields_test.v
++++ b/vlib/v/tests/generics/generic_struct_literal_type_args_from_fields_test.v
+@@ -29,6 +29,96 @@ fn test_a_generic_struct_literal_takes_its_type_arguments_from_its_fields_in_a_g
+ 	assert from_local(2.5) == '2.5'
+ }
+ 
++struct Table[T] {
++	by_name map[string]T
++}
++
++struct BoxTable[T] {
++	by_name map[string]Box[T]
++}
++
++struct Handler[T] {
++	run fn (T) T = unsafe { nil }
++}
++
++struct BoxHandler[T] {
++	text fn (Box[T]) string = unsafe { nil }
++}
++
++interface Source[T] {
++	get() T
++}
++
++struct Reading[T] {
++	source Source[T]
++}
++
++struct Counter {
++	n int
++}
++
++fn (c Counter) get() int {
++	return c.n
++}
++
++fn double(x int) int {
++	return x * 2
++}
++
++fn box_text(box Box[int]) string {
++	return 'box ${box.item}'
++}
++
++// The value was compared with the field of the open struct, `map[string]T`, and
++// not with the one of the inferred `Table[int]`.
++fn test_a_map_variable_for_a_field_of_a_generic_struct_literal() {
++	numbers := {
++		'one': 1
++	}
++	table := Table{
++		by_name: numbers
++	}
++	assert table.by_name['one'] == 1
++	assert typeof(table).name == 'Table[int]'
++	unnamed := Table{numbers}
++	assert unnamed.by_name['one'] == 1
++	boxes := {
++		'two': Box[int]{
++			item: 2
++		}
++	}
++	box_table := BoxTable{
++		by_name: boxes
++	}
++	assert box_table.by_name['two'].item == 2
++}
++
++fn test_a_function_for_a_field_of_a_generic_struct_literal() {
++	named := Handler{
++		run: double
++	}
++	assert named.run(4) == 8
++	literal := Handler{
++		run: fn (x int) int {
++			return x + 1
++		}
++	}
++	assert literal.run(4) == 5
++	of_box := BoxHandler{
++		text: box_text
++	}
++	assert of_box.text(Box[int]{ item: 3 }) == 'box 3'
++}
++
++fn test_a_value_for_a_generic_interface_field_of_a_generic_struct_literal() {
++	reading := Reading{
++		source: Counter{
++			n: 5
++		}
++	}
++	assert reading.source.get() == 5
++}
++
+ fn test_a_generic_struct_literal_takes_its_type_arguments_from_its_fields_in_an_array_or_a_selector() {
+ 	// Outside of a generic body the check inferred them for the literal, but the
+ 	// array or the selector around it had asked for its type first: `[]Box` and
+diff --git a/vlib/v/types/checker_tail_stmt.v b/vlib/v/types/checker_tail_stmt.v
+index 6dd8416c15be7ae6814c208821d0bb46750b5f99..6b03ae72b76b0163436fe1edb5bd23aeeb5885c7 100644
+--- a/vlib/v/types/checker_tail_stmt.v
++++ b/vlib/v/types/checker_tail_stmt.v
+@@ -5033,8 +5033,10 @@ fn (mut tc TypeChecker) check_struct_init(id flat.NodeId, node flat.Node) {
+ 		if deprecation := tc.deprecated_symbols[init_struct.name()] {
+ 			tc.record_deprecation(id, 'struct', deprecation, tc.struct_init_deprecation_pos(node))
+ 		}
++		mut inferred_name_id := u32(0)
+ 		if init_type !is Alias {
+ 			if inferred_type := tc.infer_generic_struct_init_type(node) {
++				inferred_name_id = inferred_type.source_type_id()
+ 				tc.remember_expr_type(id, inferred_type)
+ 				inferred_syntax := flat.source_type_syntax(inferred_type.source_type_id())
+ 				tc.check_generic_type_constraints(id, node.pos, inferred_syntax.application_base(), inferred_syntax.application_args(), TypeParamScope{})
+@@ -5126,6 +5128,19 @@ fn (mut tc TypeChecker) check_struct_init(id flat.NodeId, node flat.Node) {
+ 				expected = fields[i].typ
+ 			}
+ 			value_node := tc.a.node(value_id)
++			mut field_owner_id := init_name_id
++			if inferred_name_id != 0 && value_node.kind != .map_init {
++				// `G{ table: table }` is a `G[int]`: compare `table` with `map[string]int`.
++				// The checks of these types do not accept the open `map[string]T`.
++				open_type := unalias_type(expected)
++				if open_type is Map || open_type is FnType || open_type is Interface {
++					field_name := if field.value.len > 0 { field.value } else { fields[i].name }
++					if inferred_field_type := tc.struct_field_type(inferred_name_id, field_name) {
++						expected = inferred_field_type
++						field_owner_id = inferred_name_id
++					}
++				}
++			}
+ 			if unalias_type(expected) is Array && value_node.kind == .map_init {
+ 				tc.record_error_at(.assignment_mismatch, 'cannot use `{}` for array field `${field.value}`; use `[]` instead',
+ 					value_id, token.new_span(value_node.pos.id, value_node.pos.offset,
+@@ -5288,7 +5303,7 @@ fn (mut tc TypeChecker) check_struct_init(id flat.NodeId, node flat.Node) {
+ 					continue
+ 				}
+ 				if clean_expected is FnType {
+-					expected_fn_id, expected_alias_id := tc.struct_field_diagnostic_fn_type(init_name_id, field.value, i) or { u32(0), u32(0) }
++					expected_fn_id, expected_alias_id := tc.struct_field_diagnostic_fn_type(field_owner_id, field.value, i) or { u32(0), u32(0) }
+ 					actual_fn_id := tc.expr_diagnostic_fn_type(value_id) or { u32(0) }
+ 					if expected_fn_id != 0 && actual_fn_id != 0
+ 						&& expected_fn_id != actual_fn_id && (fn_diagnostic_parameter_modes_id(expected_fn_id) != fn_diagnostic_parameter_modes_id(actual_fn_id)

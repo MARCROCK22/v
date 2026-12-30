@@ -1,0 +1,2 @@
+vlib/v/tests/generics/generic_struct_literal_type_args_from_fields_test.v
+vlib/v/types/checker_tail_stmt.v

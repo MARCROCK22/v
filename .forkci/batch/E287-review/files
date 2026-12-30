@@ -1,0 +1,2 @@
+vlib/v/gen/c/struct.v
+vlib/v/tests/same_name_interface_and_struct/main_interface_struct_homonym_test.v

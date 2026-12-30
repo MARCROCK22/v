@@ -1,0 +1,1 @@
+"$V" $F -nocolor -o x . > out.txt 2>&1; if grep -aq 'declared with a .@.noinit' out.txt; then echo refused; elif [ -x x ]; then ./x; else grep -a error: out.txt | head -3; fi

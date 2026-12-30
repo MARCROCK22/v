@@ -1,0 +1,362 @@
+diff --git a/vlib/v/tests/generics/generic_struct_literal_type_args_from_fields_test.v b/vlib/v/tests/generics/generic_struct_literal_type_args_from_fields_test.v
+index 8bec7aa2c0..db3082da9e 100644
+--- a/vlib/v/tests/generics/generic_struct_literal_type_args_from_fields_test.v
++++ b/vlib/v/tests/generics/generic_struct_literal_type_args_from_fields_test.v
+@@ -29,6 +29,96 @@ fn test_a_generic_struct_literal_takes_its_type_arguments_from_its_fields_in_a_g
+ 	assert from_local(2.5) == '2.5'
+ }
+ 
++struct Table[T] {
++	by_name map[string]T
++}
++
++struct BoxTable[T] {
++	by_name map[string]Box[T]
++}
++
++struct Handler[T] {
++	run fn (T) T = unsafe { nil }
++}
++
++struct BoxHandler[T] {
++	text fn (Box[T]) string = unsafe { nil }
++}
++
++interface Source[T] {
++	get() T
++}
++
++struct Reading[T] {
++	source Source[T]
++}
++
++struct Counter {
++	n int
++}
++
++fn (c Counter) get() int {
++	return c.n
++}
++
++fn double(x int) int {
++	return x * 2
++}
++
++fn box_text(box Box[int]) string {
++	return 'box ${box.item}'
++}
++
++// The value was compared with the field of the open struct, `map[string]T`, and
++// not with the one of the inferred `Table[int]`.
++fn test_a_map_variable_for_a_field_of_a_generic_struct_literal() {
++	numbers := {
++		'one': 1
++	}
++	table := Table{
++		by_name: numbers
++	}
++	assert table.by_name['one'] == 1
++	assert typeof(table).name == 'Table[int]'
++	unnamed := Table{numbers}
++	assert unnamed.by_name['one'] == 1
++	boxes := {
++		'two': Box[int]{
++			item: 2
++		}
++	}
++	box_table := BoxTable{
++		by_name: boxes
++	}
++	assert box_table.by_name['two'].item == 2
++}
++
++fn test_a_function_for_a_field_of_a_generic_struct_literal() {
++	named := Handler{
++		run: double
++	}
++	assert named.run(4) == 8
++	literal := Handler{
++		run: fn (x int) int {
++			return x + 1
++		}
++	}
++	assert literal.run(4) == 5
++	of_box := BoxHandler{
++		text: box_text
++	}
++	assert of_box.text(Box[int]{ item: 3 }) == 'box 3'
++}
++
++fn test_a_value_for_a_generic_interface_field_of_a_generic_struct_literal() {
++	reading := Reading{
++		source: Counter{
++			n: 5
++		}
++	}
++	assert reading.source.get() == 5
++}
++
+ fn test_a_generic_struct_literal_takes_its_type_arguments_from_its_fields_in_an_array_or_a_selector() {
+ 	// Outside of a generic body the check inferred them for the literal, but the
+ 	// array or the selector around it had asked for its type first: `[]Box` and
+diff --git a/vlib/v/tests/generics/generics_from_modules/genericmodule/holder.v b/vlib/v/tests/generics/generics_from_modules/genericmodule/holder.v
+new file mode 100644
+index 0000000000..acb37de405
+--- /dev/null
++++ b/vlib/v/tests/generics/generics_from_modules/genericmodule/holder.v
+@@ -0,0 +1,52 @@
++module genericmodule
++
++import v.tests.generics.generics_from_modules.newmodule as nm
++
++// Holder has the parameter `T` only inside of the types of its fields.
++pub struct Holder[T] {
++pub:
++	one Box[T]
++}
++
++pub struct ListHolder[T] {
++pub:
++	many []Box[T]
++}
++
++pub struct MapHolder[T] {
++pub:
++	named map[string]Box[T]
++}
++
++pub struct FixedHolder[T] {
++pub:
++	pair [2]Box[T]
++}
++
++pub struct OptionHolder[T] {
++pub:
++	maybe ?Box[T]
++}
++
++pub struct PointerHolder[T] {
++pub:
++	ref &Box[T]
++}
++
++pub struct NestedHolder[T] {
++pub:
++	nested Box[Box[T]]
++}
++
++// PairHolder has a parameter for each of its fields.
++pub struct PairHolder[A, B] {
++pub:
++	left  Box[A]
++	right Box[B]
++}
++
++// Request has a field with a type of a module that this file imports as `nm`.
++pub struct Request[T] {
++pub:
++	params nm.Params[T]
++}
+diff --git a/vlib/v/tests/generics/generics_from_modules/infer_struct_from_generic_field_homonym_test.v b/vlib/v/tests/generics/generics_from_modules/infer_struct_from_generic_field_homonym_test.v
+new file mode 100644
+index 0000000000..519901525e
+--- /dev/null
++++ b/vlib/v/tests/generics/generics_from_modules/infer_struct_from_generic_field_homonym_test.v
+@@ -0,0 +1,21 @@
++import v.tests.generics.generics_from_modules.genericmodule
++
++// Box has the name of a struct of `genericmodule`. The field `one Box[T]` of
++// `genericmodule.Holder` does not mean this one.
++struct Box[T] {
++	label T
++}
++
++fn test_a_generic_struct_of_the_caller_with_the_name_of_the_type_of_the_field() {
++	own := Box[string]{
++		label: 'own'
++	}
++	holder := genericmodule.Holder{
++		one: genericmodule.Box[int]{
++			value: 3
++		}
++	}
++	assert own.label == 'own'
++	assert typeof(holder.one.value).name == 'int'
++	assert holder.one.value == 3
++}
+diff --git a/vlib/v/tests/generics/generics_from_modules/infer_struct_from_generic_field_test.v b/vlib/v/tests/generics/generics_from_modules/infer_struct_from_generic_field_test.v
+new file mode 100644
+index 0000000000..e32ed5ff2a
+--- /dev/null
++++ b/vlib/v/tests/generics/generics_from_modules/infer_struct_from_generic_field_test.v
+@@ -0,0 +1,105 @@
++import v.tests.generics.generics_from_modules.genericmodule
++import v.tests.generics.generics_from_modules.newmodule
++
++// The literals below do not write the type arguments of their struct: these come
++// from fields such as `one Box[T]`. `Box` is a name of the file that declares the
++// struct, and this file does not know it.
++fn test_a_field_of_a_generic_struct_of_the_same_module() {
++	holder := genericmodule.Holder{
++		one: genericmodule.Box[int]{
++			value: 3
++		}
++	}
++	assert typeof(holder.one.value).name == 'int'
++	assert holder.one.value == 3
++	text := genericmodule.Holder{
++		one: genericmodule.Box[string]{
++			value: 'three'
++		}
++	}
++	assert text.one.value == 'three'
++}
++
++fn test_a_field_without_its_name() {
++	one := genericmodule.Box[int]{
++		value: 4
++	}
++	holder := genericmodule.Holder{one}
++	assert holder.one.value == 4
++}
++
++fn test_containers_of_a_generic_struct() {
++	one := genericmodule.Box[int]{
++		value: 5
++	}
++	many := [one, one]
++	list := genericmodule.ListHolder{
++		many: many
++	}
++	assert list.many.len == 2
++	assert list.many[1].value == 5
++	table := genericmodule.MapHolder{
++		named: {
++			'five': genericmodule.Box[int]{
++				value: 5
++			}
++		}
++	}
++	assert table.named['five'].value == 5
++	pair := [one, one]!
++	fixed := genericmodule.FixedHolder{
++		pair: pair
++	}
++	assert fixed.pair[1].value == 5
++}
++
++fn test_an_option_and_a_pointer_of_a_generic_struct() {
++	one := genericmodule.Box[int]{
++		value: 6
++	}
++	option := genericmodule.OptionHolder{
++		maybe: one
++	}
++	maybe := option.maybe or { genericmodule.Box[int]{} }
++	assert maybe.value == 6
++	pointer := genericmodule.PointerHolder{
++		ref: &one
++	}
++	assert pointer.ref.value == 6
++}
++
++fn test_a_generic_struct_in_a_generic_struct() {
++	holder := genericmodule.NestedHolder{
++		nested: genericmodule.Box[genericmodule.Box[int]]{
++			value: genericmodule.Box[int]{
++				value: 7
++			}
++		}
++	}
++	assert holder.nested.value.value == 7
++}
++
++fn test_two_type_parameters() {
++	pair := genericmodule.PairHolder{
++		left:  genericmodule.Box[int]{
++			value: 8
++		}
++		right: genericmodule.Box[string]{
++			value: 'eight'
++		}
++	}
++	assert pair.left.value == 8
++	assert pair.right.value == 'eight'
++}
++
++fn test_a_field_of_a_module_that_has_another_name_here() {
++	request := genericmodule.Request{
++		params: newmodule.Params[int]{
++			a: [9]
++			b: 1
++			c: 10
++		}
++	}
++	assert request.params.a == [9]
++	assert request.params.c == 10
++}
+diff --git a/vlib/v/types/checker_tail_stmt.v b/vlib/v/types/checker_tail_stmt.v
+index 6dd8416c15..a8c15a98b2 100644
+--- a/vlib/v/types/checker_tail_stmt.v
++++ b/vlib/v/types/checker_tail_stmt.v
+@@ -5033,8 +5033,10 @@ fn (mut tc TypeChecker) check_struct_init(id flat.NodeId, node flat.Node) {
+ 		if deprecation := tc.deprecated_symbols[init_struct.name()] {
+ 			tc.record_deprecation(id, 'struct', deprecation, tc.struct_init_deprecation_pos(node))
+ 		}
++		mut inferred_name_id := u32(0)
+ 		if init_type !is Alias {
+ 			if inferred_type := tc.infer_generic_struct_init_type(node) {
++				inferred_name_id = inferred_type.source_type_id()
+ 				tc.remember_expr_type(id, inferred_type)
+ 				inferred_syntax := flat.source_type_syntax(inferred_type.source_type_id())
+ 				tc.check_generic_type_constraints(id, node.pos, inferred_syntax.application_base(), inferred_syntax.application_args(), TypeParamScope{})
+@@ -5126,6 +5128,19 @@ fn (mut tc TypeChecker) check_struct_init(id flat.NodeId, node flat.Node) {
+ 				expected = fields[i].typ
+ 			}
+ 			value_node := tc.a.node(value_id)
++			mut field_owner_id := init_name_id
++			if inferred_name_id != 0 && value_node.kind != .map_init {
++				// `G{ table: table }` is a `G[int]`: compare `table` with `map[string]int`.
++				// The checks of these types do not accept the open `map[string]T`.
++				open_type := unalias_type(expected)
++				if open_type is Map || open_type is FnType || open_type is Interface {
++					field_name := if field.value.len > 0 { field.value } else { fields[i].name }
++					if inferred_field_type := tc.struct_field_type(inferred_name_id, field_name) {
++						expected = inferred_field_type
++						field_owner_id = inferred_name_id
++					}
++				}
++			}
+ 			if unalias_type(expected) is Array && value_node.kind == .map_init {
+ 				tc.record_error_at(.assignment_mismatch, 'cannot use `{}` for array field `${field.value}`; use `[]` instead',
+ 					value_id, token.new_span(value_node.pos.id, value_node.pos.offset,
+@@ -5288,7 +5303,7 @@ fn (mut tc TypeChecker) check_struct_init(id flat.NodeId, node flat.Node) {
+ 					continue
+ 				}
+ 				if clean_expected is FnType {
+-					expected_fn_id, expected_alias_id := tc.struct_field_diagnostic_fn_type(init_name_id, field.value, i) or { u32(0), u32(0) }
++					expected_fn_id, expected_alias_id := tc.struct_field_diagnostic_fn_type(field_owner_id, field.value, i) or { u32(0), u32(0) }
+ 					actual_fn_id := tc.expr_diagnostic_fn_type(value_id) or { u32(0) }
+ 					if expected_fn_id != 0 && actual_fn_id != 0
+ 						&& expected_fn_id != actual_fn_id && (fn_diagnostic_parameter_modes_id(expected_fn_id) != fn_diagnostic_parameter_modes_id(actual_fn_id)
+@@ -6900,6 +6915,7 @@ fn (mut tc TypeChecker) infer_generic_struct_init_param_texts(node flat.Node, ba
+ 	init_name_id := tc.qualify_type_name(base_name_id)
+ 	fields := tc.structs[init_name_id] or { tc.structs[base_name_id] or { return map[u32]u32{} } }
+ 	source_fields := tc.source_struct_field_decls(init_name_id)
++	decl_file := tc.struct_files[init_name_id] or { tc.struct_files[base_name_id] or { '' } }
+ 	mut inferred := map[u32]u32{}
+ 	for param in params {
+ 		if param in tc.fn_context.generic_params {
+@@ -6934,7 +6950,12 @@ fn (mut tc TypeChecker) infer_generic_struct_init_param_texts(node flat.Node, ba
+ 			field_type_text = field_type.source_type_id()
+ 		}
+ 		actual := tc.resolve_type(value_id)
++		// The names in the type of the field, `Box` of `b Box[T]`, are those of the
++		// file that declares the struct, not those of the file of the literal.
++		saved_generic_decl_file := tc.generic_decl_file
++		tc.generic_decl_file = decl_file
+ 		tc.infer_generic_type_text_from_type(field_type_text, actual, params, mut inferred)
++		tc.generic_decl_file = saved_generic_decl_file
+ 	}
+ 	return inferred
+ }

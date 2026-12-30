@@ -1,0 +1,287 @@
+diff --git a/vlib/v/transform/expr.v b/vlib/v/transform/expr.v
+index b9f412a..ed3f86c 100644
+--- a/vlib/v/transform/expr.v
++++ b/vlib/v/transform/expr.v
+@@ -3075,7 +3075,7 @@ fn (mut t Transformer) make_membership_eq_expr_with_seen(lhs NodeId, rhs NodeId,
+ 		}
+ 		return t.make_interface_semantic_eq_expr(lhs, rhs, clean, seen)
+ 	}
+-	struct_type := t.struct_lookup_name(clean)
++	struct_type := t.struct_eq_lookup_name(clean)
+ 	if struct_type != 0 {
+ 		if method_name := t.struct_operator_fn_name_any(struct_type, '==') {
+ 			t.mark_fn_used_name(method_name)
+@@ -3094,6 +3094,18 @@ fn (mut t Transformer) make_membership_eq_expr_with_seen(lhs NodeId, rhs NodeId,
+ 	return t.make_infix(.eq, lhs, rhs)
+ }
+ 
++// struct_eq_lookup_name returns the name of the struct `type_id` for its comparison. A type that is
++// locked to `main` and has no `==` method keeps the lock: its bare name also finds the method of a
++// type of this module that has the same name.
++fn (t &Transformer) struct_eq_lookup_name(type_id u32) u32 {
++	name_id := t.struct_lookup_name(type_id)
++	if name_id == 0 || !flat.source_type_query(type_id).has(.main_prefix)
++		|| t.is_known_fn_name('${source_type_name(name_id)}.==') {
++		return name_id
++	}
++	return t.lock_colliding_main_generic_type_text(name_id, t.cur_module)
++}
++
+ // A repeated struct type needs a runtime call, rather than another inline
+ // expansion or a byte comparison of its strings and container descriptors.
+ fn (mut t Transformer) make_recursive_struct_eq_expr(lhs NodeId, rhs NodeId, struct_type_id u32) NodeId {
+@@ -3219,12 +3231,13 @@ fn (t &Transformer) struct_eq_reaches_seen_interface(struct_type_id u32, seen []
+ 			for impl in impl_names {
+ 				// Only boxed types participate in the emitted interface dispatch.
+ 				if t.interface_boxed_type_marked(iface, impl) {
+-					pending << impl
++					_, impl_target := t.interface_table_impl_names(impl)
++					pending << impl_target
+ 				}
+ 			}
+ 			continue
+ 		}
+-		struct_name := t.struct_lookup_name(clean)
++		struct_name := t.struct_eq_lookup_name(clean)
+ 		if struct_name == 0 { continue }
+ 		if _ := t.struct_operator_fn_name_any(struct_name, '==') { continue }
+ 		struct_type := t.lock_colliding_main_generic_type_text(struct_name, t.cur_module)
+@@ -3925,16 +3938,17 @@ fn (mut t Transformer) make_interface_semantic_eq_expr(lhs NodeId, rhs NodeId, i
+ 		if impl_id == expr_map_type_id || t.interface_auto_str_impl_is_open_generic(impl_id) {
+ 			continue
+ 		}
+-		type_id := t.interface_impl_type_id(iface_id, impl_id) or { continue }
+-		impl_pointer_id := pointer_to(impl_id)
++		impl_name, impl_target := t.interface_table_impl_names(impl_id)
++		type_id := t.interface_table_type_id(iface_id, impl_id, impl_name) or { continue }
++		impl_pointer_id := pointer_to(impl_name)
+ 		lhs_object := t.cast_to(impl_pointer_id, t.make_selector(lhs_value, '_object', flat.source_type_voidptr))
+ 		rhs_object := t.cast_to(impl_pointer_id, t.make_selector(rhs_value, '_object', flat.source_type_voidptr))
+ 		lhs_concrete := t.make_prefix(.mul, lhs_object)
+ 		rhs_concrete := t.make_prefix(.mul, rhs_object)
+-		t.annotate(lhs_concrete, impl_id)
+-		t.annotate(rhs_concrete, impl_id)
++		t.annotate(lhs_concrete, impl_name)
++		t.annotate(rhs_concrete, impl_name)
+ 		saved := t.take_pending()
+-		value_eq := t.make_membership_eq_expr_with_seen(lhs_concrete, rhs_concrete, impl_id, next_seen)
++		value_eq := t.make_membership_eq_expr_with_seen(lhs_concrete, rhs_concrete, impl_target, next_seen)
+ 		mut then_body := []NodeId{}
+ 		t.drain_pending(mut then_body)
+ 		t.pending_stmts = saved
+diff --git a/vlib/v/transform/fn.v b/vlib/v/transform/fn.v
+index 7c728e6..3f2222d 100644
+--- a/vlib/v/transform/fn.v
++++ b/vlib/v/transform/fn.v
+@@ -6698,23 +6698,24 @@ fn (mut t Transformer) lower_interface_auto_str_with_nil(expr NodeId, iface_name
+ 			}
+ 			concrete_types << impl_id
+ 		}
+-		for concrete_type in concrete_types {
+-			type_id := t.interface_impl_type_id(iface_name_id, concrete_type) or {
+-				t.interface_impl_type_id(iface_name_id, impl_id) or { continue }
++		for table_type in concrete_types {
++			concrete_type, target_type := t.interface_table_impl_names(table_type)
++			type_id := t.interface_table_type_id(iface_name_id, table_type, concrete_type) or {
++				continue
+ 			}
+ 			concrete_pointer_id := pointer_to(concrete_type)
+ 			object := t.cast_to(concrete_pointer_id, t.make_selector(value, '_object', flat.source_type_voidptr))
+ 			concrete := t.make_deref(object, concrete_type)
+ 			saved := t.take_pending()
+-			inner_type := (if alias_target_id := t.tc.type_aliases.type_id(concrete_type) {
++			inner_type := (if alias_target_id := t.tc.type_aliases.type_id(table_type) {
+ 				if has_shape(alias_target_id, .function_compact)
+ 					|| source_type_syntax(alias_target_id).function_space_prefix() {
+ 					alias_target_id
+ 				} else {
+-					concrete_type
++					target_type
+ 				}
+ 			} else {
+-				concrete_type
++				target_type
+ 			})
+ 			str_method := t.tc.concrete_method_signature_key(inner_type, 'str') or { '' }
+ 			wrapped := if t.stringify_type_at_circular_limit(inner_type) {
+@@ -6725,6 +6726,8 @@ fn (mut t Transformer) lower_interface_auto_str_with_nil(expr NodeId, iface_name
+ 				mut inner := if inner_type == flat.source_type_voidptr {
+ 					t.mark_fn_used_name('voidptr.str')
+ 					t.make_call_typed('voidptr.str', [concrete], flat.source_type_string)
++				} else if target_type != concrete_type && inner_type == target_type {
++					t.alias_str_wrap(concrete, table_type, target_type, false)
+ 				} else {
+ 					t.wrap_string_conversion(concrete, inner_type)
+ 				}
+@@ -14519,7 +14522,8 @@ fn (mut t Transformer) build_interface_type_idx_chain(tag NodeId, iface_name_id
+ 	is_container := t.make_infix(.eq, marker, t.make_int_literal(0))
+ 	fallback := t.make_if_value(is_container, tag, t.make_int_literal(0), flat.source_type_int)
+ 	ids, impls := t.interface_tag_cases(iface_name_id, impls_ids)
+-	values := impls.map(t.make_int_literal(t.type_index(it, t.cur_module)))
++	// A name of the tables without a module is one of `main`, not of the current module.
++	values := impls.map(t.make_int_literal(t.type_index(it, 'main')))
+ 	return t.build_interface_tag_tree(tag, ids, values, 0, ids.len, fallback, flat.source_type_int)
+ }
+ 
+@@ -14537,7 +14541,8 @@ fn (mut t Transformer) interface_tag_cases(iface_name_id u32, impls_ids []u32) (
+ 	mut seen := map[int]bool{}
+ 	mut pairs := [][2]int{cap: impls_ids.len}
+ 	for i, impl in impls_ids {
+-		type_id := t.interface_impl_type_id(iface_name_id, impl) or { continue }
++		impl_name, _ := t.interface_table_impl_names(impl)
++		type_id := t.interface_table_type_id(iface_name_id, impl, impl_name) or { continue }
+ 		if seen[type_id] { continue }
+ 		seen[type_id] = true
+ 		pairs << [type_id, i]!
+diff --git a/vlib/v/transform/interface.v b/vlib/v/transform/interface.v
+index 31601e5..e6d2916 100644
+--- a/vlib/v/transform/interface.v
++++ b/vlib/v/transform/interface.v
+@@ -596,7 +596,7 @@ fn (mut t Transformer) convert_interface_expr_to_interface(source_expr NodeId, s
+ 			out_typ := t.make_named_selector(out_name, '_typ', flat.source_type_int)
+ 			[t.make_assign(out_typ, t.make_int_literal(mapping.target_id))]
+ 		} else {
+-			impl_name := t.interface_concrete_impl_name(mapping.impl) or { mapping.impl }
++			impl_name, _ := t.interface_table_impl_names(mapping.impl)
+ 			impl_ptr_type := pointer_to(impl_name)
+ 			impl_ptr := t.cast_to(impl_ptr_type, object)
+ 			mut fields := [
+@@ -761,6 +761,39 @@ fn (t &Transformer) interface_impl_is_open_generic(name_id u32) bool {
+ 	return false
+ }
+ 
++// interface_table_impl_names returns how the current module has to spell `impl_id`, a name of
++// the tables of an interface, and the type behind that name if it is an alias. A table name
++// without a module is one of `main`: if this module declares the same name, lock it to `main`.
++// Without a lock, both results are `impl_id`.
++fn (t &Transformer) interface_table_impl_names(impl_id u32) (u32, u32) {
++	name_id := t.lock_colliding_main_generic_type_text(impl_id, t.cur_module)
++	if name_id == impl_id || isnil(t.tc) { return name_id, name_id }
++	mut target_id := impl_id
++	for _ in 0 .. 64 {
++		target_id = t.tc.type_aliases.type_id(target_id) or { break }
++	}
++	if target_id == impl_id { return name_id, name_id }
++	return name_id, t.lock_colliding_main_generic_type_text(target_id, t.cur_module)
++}
++
++// interface_table_type_id returns the id of `impl_id`, a name of the tables of an interface
++// that this module spells `name_id`. A locked name keeps the id of the table: looked up
++// again, the bare name would be the type of this module.
++fn (t &Transformer) interface_table_type_id(iface_name_id u32, impl_id u32, name_id u32) ?int {
++	if name_id == impl_id { return t.interface_impl_type_id(iface_name_id, impl_id) }
++	iface_id := t.resolve_interface_type_name(iface_name_id)
++	if iface_id == 0 || isnil(t.tc) { return none }
++	index := t.interface_impl_index_for_transform(iface_id)
++	if type_id := index.ids[impl_id] { return type_id }
++	// As in interface_impl_type_id, the live checker also knows the late names.
++	late_ids := if t.is_builtin_ierror_interface_name(iface_id) {
++		types.stable_interface_type_ids(t.tc.ierror_impl_names())
++	} else {
++		t.tc.interface_type_ids(iface_id)
++	}
++	return late_ids[impl_id] or { none }
++}
++
+ fn (mut t Transformer) interface_conversion_impl_mappings(source_iface_id u32, target_iface_id u32) []InterfaceImplMapping {
+ 	mut result := []InterfaceImplMapping{}
+ 	if source_iface_id == u32(0) || target_iface_id == u32(0) || isnil(t.tc) { return result }
+@@ -774,7 +807,8 @@ fn (mut t Transformer) interface_conversion_impl_mappings(source_iface_id u32, t
+ 		target_id := target_index.ids[impl] or {
+ 			// Alias spellings can differ between equivalent interface snapshots.
+ 			if !t.interface_impl_satisfies_target(impl, target_iface_id) { continue }
+-			t.interface_impl_type_id(target_iface_id, impl) or { continue }
++			impl_name, _ := t.interface_table_impl_names(impl)
++			t.interface_table_type_id(target_iface_id, impl, impl_name) or { continue }
+ 		}
+ 		result << InterfaceImplMapping{
+ 			impl:      impl
+diff --git a/vlib/v/transform/sum.v b/vlib/v/transform/sum.v
+index 9391d22..dc7f1d8 100644
+--- a/vlib/v/transform/sum.v
++++ b/vlib/v/transform/sum.v
+@@ -1220,8 +1220,8 @@ fn (t &Transformer) interface_main_impl_type_ids(iface_name_id u32, locked_name_
+ 	}
+ 	if ids.len == 0 { return ids }
+ 	// A box made in this module can still add the locked name to the tables. Its id only
+-	// depends on the name.
+-	for name in [concrete_id, source_type_syntax(concrete_id).compact_fn_spelling()] {
++	// depends on the name. Keep the lock: this module would read a bare name as its own.
++	for name in [locked_name_id, source_type_syntax(locked_name_id).compact_fn_spelling()] {
+ 		if id := t.interface_container_cast_type_id(iface_name_id, name) { ids << id }
+ 	}
+ 	return ids
+diff --git a/vlib/v/transform/transform.v b/vlib/v/transform/transform.v
+index c9b28d4..f0c7189 100644
+--- a/vlib/v/transform/transform.v
++++ b/vlib/v/transform/transform.v
+@@ -15900,13 +15900,14 @@ fn (mut t Transformer) heap_copy_escaping_interface_box_local(name string) ?stri
+ 	tmp_name := t.new_temp('iface_ret')
+ 	t.pending_stmts << t.make_decl_assign_typed(tmp_name, source, iface_name_id)
+ 	for impl in impls {
+-		impl_id := t.interface_impl_type_id(iface_name_id, impl) or { continue }
++		impl_name, _ := t.interface_table_impl_names(impl)
++		impl_id := t.interface_table_type_id(iface_name_id, impl, impl_name) or { continue }
+ 		tmp := t.make_ident(tmp_name)
+ 		typ := t.make_selector(tmp, '_typ', flat.source_type_int)
+ 		cond := t.make_infix(.eq, typ, t.make_int_literal(impl_id))
+ 		object_lhs := t.make_named_selector(tmp_name, '_object', flat.source_type_voidptr)
+ 		object_rhs := t.make_named_selector(tmp_name, '_object', flat.source_type_voidptr)
+-		dup := t.make_memdup_call_for_type(object_rhs, impl)
++		dup := t.make_memdup_call_for_type(object_rhs, impl_name)
+ 		t.pending_stmts << t.make_if(cond, t.make_block([
+ 			t.make_assign(object_lhs, dup),
+ 		]), t.make_empty())
+@@ -18725,12 +18726,13 @@ fn (mut t Transformer) build_interface_field_assign_chain(base_ptr NodeId, impl_
+ 	tag := t.make_selector_op(base_ptr, '_typ', flat.source_type_int, .arrow)
+ 	cond := t.make_infix(.eq, tag, t.make_int_literal(type_id))
+ 	object := t.make_selector_op(base_ptr, '_object', flat.source_type_voidptr, .arrow)
+-	impl_ptr_id := pointer_to(impl_id)
++	impl_name, impl_target := t.interface_table_impl_names(impl_id)
++	impl_ptr_id := pointer_to(impl_name)
+ 	object_ptr := t.cast_to(impl_ptr_id, object)
+-	impl_base := t.normalize_type_alias(impl_id)
+-	alias_is_pointer := !is_pointer_type(impl_id) && is_pointer_type(impl_base)
++	impl_base := t.normalize_type_alias(impl_target)
++	alias_is_pointer := !is_pointer_type(impl_name) && is_pointer_type(impl_base)
+ 	field_base := if alias_is_pointer {
+-		alias_value := t.make_deref(object_ptr, impl_id)
++		alias_value := t.make_deref(object_ptr, impl_name)
+ 		alias_value
+ 	} else {
+ 		object_ptr
+@@ -18738,7 +18740,7 @@ fn (mut t Transformer) build_interface_field_assign_chain(base_ptr NodeId, impl_
+ 	field_owner := if alias_is_pointer {
+ 		raw_base(impl_base)
+ 	} else {
+-		impl_id
++		impl_target
+ 	}
+ 	field_lhs := t.struct_field_selector_for_type(field_base, field_owner, field, field_type_id,
+ 		true) or {
+@@ -18788,19 +18790,20 @@ fn (mut t Transformer) build_interface_field_selector_chain(base NodeId, base_ty
+ 	tag_matches := t.make_infix(.eq, tag, t.make_int_literal(type_id))
+ 	object_not_nil := t.make_infix(.ne, object, t.a.add(.nil_literal))
+ 	mut cond := t.make_infix(.logical_and, tag_matches, object_not_nil)
+-	impl_ptr_id := pointer_to(impl_id)
++	impl_name, impl_target := t.interface_table_impl_names(impl_id)
++	impl_ptr_id := pointer_to(impl_name)
+ 	object_ptr := t.cast_to(impl_ptr_id, object)
+-	impl_base := t.normalize_type_alias(impl_id)
+-	alias_is_pointer := !is_pointer_type(impl_id) && is_pointer_type(impl_base)
++	impl_base := t.normalize_type_alias(impl_target)
++	alias_is_pointer := !is_pointer_type(impl_name) && is_pointer_type(impl_base)
+ 	field_base := if alias_is_pointer {
+-		alias_value := t.make_deref(object_ptr, impl_id)
++		alias_value := t.make_deref(object_ptr, impl_name)
+ 		cond = t.make_infix(.logical_and, cond,
+ 			t.make_infix(.ne, alias_value, t.a.add(.nil_literal)))
+ 		alias_value
+ 	} else {
+ 		object_ptr
+ 	}
+-	field_owner := if alias_is_pointer { t.trim_pointer_type(impl_base) } else { impl_id }
++	field_owner := if alias_is_pointer { t.trim_pointer_type(impl_base) } else { impl_target }
+ 	value := t.struct_field_selector_for_type(field_base, field_owner, field, field_type_id,
+ 		true) or {
+ 		return t.build_interface_field_selector_chain(base, base_type_id, iface_name_id, impl_index, field,
