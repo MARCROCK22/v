@@ -1,0 +1,2 @@
+vlib/v/tests/generics/generic_call_arg_in_open_generic_body_test.v
+vlib/v/transform/monomorphize.v
