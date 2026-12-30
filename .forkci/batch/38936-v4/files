@@ -1,0 +1,16 @@
+vlib/v/driver/driver.v
+vlib/v/flat/flat.v
+vlib/v/fmt/tests/conditional_compilation_keep.vv
+vlib/v/parser/declaration_caches_and_expressions_test.v
+vlib/v/parser/parser.v
+vlib/v/parser/parser_parallel_notd_v3_no_parallel.v
+vlib/v/parser/speculated_batch_test.v
+vlib/v/tests/comptime_if_imported_const/a/shape/shape.v
+vlib/v/tests/comptime_if_imported_const/main_test.v
+vlib/v/tests/comptime_if_imported_const/shape/shape.v
+vlib/v/tests/comptime_if_imported_const/sites/names.v
+vlib/v/tests/comptime_if_imported_const/sites/sites.v
+vlib/v/tests/comptime_if_imported_const/v.mod
+vlib/v/transform/comptime.v
+vlib/v/transform/comptime_test.v
+vlib/v/transform/transform.v

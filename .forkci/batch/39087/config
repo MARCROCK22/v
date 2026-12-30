@@ -1,0 +1,10 @@
+BASE_SHA=8b5595c7eeecc1e94fedbda81ae32bc64e9a4a28
+BASE_RUN_CFG=52624607664
+OSES='ubuntu-24.04'
+FLAGS='default|-cc gcc|-no-parallel'
+NEW_PROD=0
+PROBE_JOBS=6
+PICK=str
+NEAR='vlib/builtin vlib/strings vlib/v/transform vlib/v/tests/builtin_arrays vlib/v/tests/builtin_strings_and_interpolation vlib/v/tests/printing vlib/v/tests/stringification vlib/v/tests/aliases vlib/v/tests/closures vlib/v/tests/loops vlib/v/tests/options vlib/v/tests/sumtypes vlib/v/tests/generics vlib/v/tests/*str*_test.v'
+
+NEW_PROD=0

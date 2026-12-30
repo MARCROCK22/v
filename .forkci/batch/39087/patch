@@ -1,0 +1,109 @@
+diff --git a/vlib/v/tests/builtin_arrays/array_to_string_test.v b/vlib/v/tests/builtin_arrays/array_to_string_test.v
+index 502f13fc695ae7c25dcefbf55bd65a669e83c770..16e1961b5f05aaf3ed3b4971c1c712da8ba382ab 100644
+--- a/vlib/v/tests/builtin_arrays/array_to_string_test.v
++++ b/vlib/v/tests/builtin_arrays/array_to_string_test.v
+@@ -55,3 +55,44 @@ fn test_interpolation_array_of_map_to_string() {
+ 	}
+ 	assert '${ams}' == "[{'a': 'b', 'c': 'd'}, {'e': 'f', 'g': 'h'}]"
+ }
++
++struct Shelf {
++mut:
++	ids []int
++}
++
++fn mut_param_text(mut a []int) string {
++	return a.str()
++}
++
++fn mut_reference_text(mut a &[]int) string {
++	return a.str()
++}
++
++// `mut a []int` is stored as a pointer, but `a` is not a reference in the program: its text has no `&`.
++fn test_str_of_a_mutable_array_is_the_text_of_its_value() {
++	mut a := [1, 2]
++	assert mut_param_text(mut a) == '[1, 2]'
++	mut rows := [[1, 2], [3]]
++	mut texts := []string{}
++	for mut row in rows {
++		row << 4
++		texts << row.str()
++		texts << (row).str()
++	}
++	assert texts == ['[1, 2, 4]', '[1, 2, 4]', '[3, 4]', '[3, 4]']
++	text := fn [mut a] () string {
++		a << 3
++		return a.str()
++	}
++	assert text() == '[1, 2, 3]'
++	mut shelf := Shelf{[7]}
++	assert mut_param_text(mut shelf.ids) == '[7]'
++}
++
++fn test_str_of_a_reference_to_an_array_keeps_the_reference_mark() {
++	mut a := [1, 2]
++	mut p := &a
++	assert p.str() == '&[1, 2]'
++	assert mut_reference_text(mut p) == '&[1, 2]'
++}
+diff --git a/vlib/v/tests/builtin_arrays/fixed_array_to_string_test.v b/vlib/v/tests/builtin_arrays/fixed_array_to_string_test.v
+index baa72abc1f3f810c116b39374b5a897d4ff27b4c..2c2beb021b75f45247e9f0892eee9600029773a3 100644
+--- a/vlib/v/tests/builtin_arrays/fixed_array_to_string_test.v
++++ b/vlib/v/tests/builtin_arrays/fixed_array_to_string_test.v
+@@ -39,3 +39,20 @@ fn test_fixed_array_to_string() {
+ 	d2[2] = 3.3
+ 	assert '${d2}' == '[1.1, 2.2, 3.3]'
+ }
++
++fn fixed_mut_param_text(mut a [3]int) string {
++	a[0] = 9
++	return a.str()
++}
++
++fn test_str_of_a_mutable_fixed_array_is_the_text_of_its_value() {
++	mut a := [1, 2, 3]!
++	assert fixed_mut_param_text(mut a) == '[9, 2, 3]'
++	mut rows := [[1, 2]!, [3, 4]!]
++	mut texts := []string{}
++	for mut row in rows {
++		row[1] = 5
++		texts << row.str()
++	}
++	assert texts == ['[1, 5]', '[3, 5]']
++}
+diff --git a/vlib/v/transform/fn.v b/vlib/v/transform/fn.v
+index 7c728e6cccb5b4268a9e8d88ec749cfc7de8adde..e6436a6588583373d8772fce0a1d6753c9a418ec 100644
+--- a/vlib/v/transform/fn.v
++++ b/vlib/v/transform/fn.v
+@@ -7148,6 +7148,15 @@ fn (t &Transformer) checker_selected_custom_receiver_method(call_id NodeId, meth
+ 	return !(receiver.len > 0 && t.is_interface_type(source_type_id(receiver)))
+ }
+ 
++// is_value_stored_as_pointer reports whether `id` names a variable that is not a reference in the
++// program, but is stored as one: a `mut a []int` parameter, a `for mut` variable or a mutable capture.
++fn (t &Transformer) is_value_stored_as_pointer(id NodeId) bool {
++	node := t.checked_node(id) or { return false }
++	if node.kind == .ident && t.fixed_array_value_rvalues[node.value_text()] { return true }
++	value_type := t.pointer_value_expr_type(id) or { return false }
++	return !is_pointer_type(t.normalize_type_alias(value_type))
++}
++
+ fn (mut t Transformer) lower_ref_collection_str(expr NodeId, collection_type_id u32) NodeId {
+ 	ptr_type := pointer_to(collection_type_id)
+ 	ptr_name := t.new_temp('ref_str_ptr')
+@@ -11166,6 +11175,14 @@ fn (mut t Transformer) try_lower_array_method_call(call_id NodeId, node Node) ?N
+ 		}
+ 	}
+ 	if fn_node.value == 'str' && t.is_builder_receiver(base_id, base_type) { return none }
++	if fn_node.value == 'str' && !smartcast_container && is_pointer_type(base_type)
++		&& (is_array_type(clean_base_type) || t.is_fixed_array_type(clean_base_type)) {
++		receiver_id := t.unwrap_parens(base_id)
++		if t.is_value_stored_as_pointer(receiver_id) {
++			// Only the storage is a reference: print the value, as `println(a)` does.
++			return t.stringify_expr(receiver_id, false)
++		}
++	}
+ 	if fn_node.value == 'str' && is_pointer_type(base_type)
+ 		&& (is_array_type(clean_base_type) || t.is_fixed_array_type(clean_base_type)) {
+ 		return t.lower_ref_collection_str(t.transform_expr(base_id), clean_base_type)
