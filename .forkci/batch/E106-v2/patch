@@ -1,0 +1,106 @@
+diff --git a/vlib/v/tests/consts/const_test.v b/vlib/v/tests/consts/const_test.v
+index ab2caa08b59b43c157787c024a9079cc8fd6802c..854125db1ecb60e5975f52fa5282bd1b4d5d105f 100644
+--- a/vlib/v/tests/consts/const_test.v
++++ b/vlib/v/tests/consts/const_test.v
+@@ -47,6 +47,20 @@ fn test_multistmt_const() {
+ 	assert jkl == false
+ }
+ 
++const mapped_rows = [[1, 2].map(it * it), [3].map(it * it)]
++const mapped_names = [['a', 'b'].map(it + '!')]
++const filtered_squares = [1, 2, 3].map(it * it).filter(it > 1)
++const doubled_lengths = ['a', 'bcd'].map(it.len).map(it * 2)
++
++fn test_type_of_a_map_call_inside_the_value_of_a_const() {
++	assert mapped_rows.str() == '[[1, 4], [9]]'
++	assert mapped_rows[1][0] + 1 == 10
++	assert mapped_names[0].join(' ') == 'a! b!'
++	assert mapped_names.str() == "[['a!', 'b!']]"
++	assert filtered_squares.str() == '[4, 9]'
++	assert doubled_lengths.str() == '[2, 6]'
++}
++
+ const aaa = iopt()?
+ const bbb = sopt()!
+ 
+diff --git a/vlib/v/types/checker.v b/vlib/v/types/checker.v
+index c2f90368a2aa491c8c6a672b4494d0acbeabe767..7c5224ee4d6ce12b375fdc1d5ced2a4f86c0474e 100644
+--- a/vlib/v/types/checker.v
++++ b/vlib/v/types/checker.v
+@@ -1251,6 +1251,7 @@ pub mut:
+ 	vls_typed_bodies                 map[int]bool // the generic functions whose bodies were typed so
+ 	keep_placeholder_types           bool         // a fork keeps the types that are a type parameter itself, which the cache of types leaves out
+ 	placeholder_types                map[int]Type // those types
++	typing_initializers              bool         // the types of constants are collected, before their values are checked
+ 	incremental                      &IncrementalCheck = unsafe { nil } // what an incremental check keeps (see start_incremental_check)
+ 	capture_items                    bool                  // each body checked notes where its diagnostics end (see incremental_capture)
+ 	item_marks                       []IncrementalItemMark // those notes
+@@ -6748,6 +6749,10 @@ fn (mut tc TypeChecker) resolve_const_types_of(const_exprs map[string]flat.NodeI
+ 	}
+ 	saved_module := tc.cur_module
+ 	saved_file := tc.cur_file
++	tc.typing_initializers = true
++	defer {
++		tc.typing_initializers = false
++	}
+ 	// Fixed-array constants have a complete storage type from their outer
+ 	// literal shape. Publish that type before resolving their element values so
+ 	// addressed references such as `&a[0]` can type-check inside `a` itself.
+diff --git a/vlib/v/types/checker_tail.v b/vlib/v/types/checker_tail.v
+index fafbec7a3b4e733df8ceae9f0895e8ab8700207e..f494ede5a0983994ef60dfabdf46c38a62a74850 100644
+--- a/vlib/v/types/checker_tail.v
++++ b/vlib/v/types/checker_tail.v
+@@ -19125,8 +19125,30 @@ fn is_fn_type_id(type_id u32) bool {
+ 	return shape.has(.function_compact) || shape.has(.function_spaced)
+ }
+ 
++// initializer_map_elem_type is the type of the elements that `.map()` returns in the value of a
++// constant: `[[1, 2].map(it * 2)]`. The type of a constant is needed before its value is checked.
++// In a function, the check of the call gives the type.
++fn (tc &TypeChecker) initializer_map_elem_type(node &flat.Node) ?Type {
++	if !tc.typing_initializers {
++		return none
++	}
++	// Only the scopes change, and they are the same again at the end.
++	mut mtc := unsafe { &TypeChecker(voidptr(tc)) }
++	elem_type := mtc.array_map_elem_type(*node, false)
++	if elem_type is Void || type_contains_unknown(elem_type) {
++		return none
++	}
++	return elem_type
++}
++
+ // array_map_return_elem_type supports array map return elem type handling for TypeChecker.
+ fn (mut tc TypeChecker) array_map_return_elem_type(node flat.Node) Type {
++	return tc.array_map_elem_type(node, true)
++}
++
++// array_map_elem_type is the type of the elements that `.map()` returns. With `check`, the argument
++// is checked first, which reports its errors and records the types in it.
++fn (mut tc TypeChecker) array_map_elem_type(node flat.Node, check bool) Type {
+ 	if node.children_count < 2 {
+ 		return builtin_void_type
+ 	}
+@@ -19154,7 +19176,7 @@ fn (mut tc TypeChecker) array_map_return_elem_type(node flat.Node) Type {
+ 	// Otherwise chained/nested `.map()` expressions retain a provisional
+ 	// `[]unknown` type and poison generic inference at their call site. Lambda
+ 	// bodies are checked separately with their own parameter scope.
+-	if arg.kind !in [.lambda_expr, .fn_literal] {
++	if check && arg.kind !in [.lambda_expr, .fn_literal] {
+ 		// This only finds the element type; the argument is checked again with the call,
+ 		// so its scopes mustn't take ownership drop slots here as well.
+ 		$if ownership ? {
+diff --git a/vlib/v/types/checker_tail_stmt.v b/vlib/v/types/checker_tail_stmt.v
+index 6dd8416c15be7ae6814c208821d0bb46750b5f99..c62fb274299f3cd86ef893f0f9510aabc75dc353 100644
+--- a/vlib/v/types/checker_tail_stmt.v
++++ b/vlib/v/types/checker_tail_stmt.v
+@@ -21167,7 +21167,8 @@ fn (tc &TypeChecker) infer_unannotated_expr_type(id flat.NodeId, node &flat.Node
+ 								'pop' { return array_elem_type(clean_array) }
+ 								'str' { return builtin_string_type }
+ 								'map' {
+-									return tc.array_map_result_type_from_receiver(clean_type, unknown_type('array.map'))
++									elem_type := tc.initializer_map_elem_type(node) or { unknown_type('array.map') }
++									return tc.array_map_result_type_from_receiver(clean_type, elem_type)
+ 								}
+ 								else {}
+ 							}

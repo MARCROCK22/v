@@ -1,0 +1,4 @@
+vlib/v/tests/consts/const_test.v
+vlib/v/types/checker.v
+vlib/v/types/checker_tail.v
+vlib/v/types/checker_tail_stmt.v

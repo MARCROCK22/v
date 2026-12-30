@@ -1,0 +1,34 @@
+fn twice[T](v T) T {
+	return v + v
+}
+
+fn wrap[T](v T) []T {
+	return [v]
+}
+
+fn plain(v int) int {
+	return v + v
+}
+
+struct Box[T] {
+	value T
+}
+
+fn box[T](v T) Box[T] {
+	return Box[T]{v}
+}
+
+fn all() {
+	_ = twice(1)
+	_ = wrap(1)
+	_ = plain(1)
+	_ = box(1)
+}
+
+const x = [twice('a')]
+
+fn main() {
+	all()
+	println(x)
+	println(x[0].len)
+}

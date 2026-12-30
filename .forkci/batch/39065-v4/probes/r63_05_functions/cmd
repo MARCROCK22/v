@@ -1,0 +1,1 @@
+("$V" $F -nocolor -o p . 2>&1 | grep -oE '[a-z_]+\.vs?h?:[0-9]+:[0-9]+: error: .*' || echo accepted) | LC_ALL=C sort -t: -k1,1 -k2,2n

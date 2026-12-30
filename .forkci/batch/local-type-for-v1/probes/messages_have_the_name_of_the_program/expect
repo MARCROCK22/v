@@ -1,0 +1,3 @@
+main.v:6:15: error: iterating over .values is supported only for enums, and Local is not an enum
+main.v:9:15: error: Local is not Sum type to use with .variants
+main.v:12:15: error: iterating over `.params` is supported only for functions, and `Local` is not a function

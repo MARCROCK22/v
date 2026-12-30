@@ -1,0 +1,1 @@
+"$V" fmt main.v > f.txt 2>&1; cmp f.txt main.v && echo same

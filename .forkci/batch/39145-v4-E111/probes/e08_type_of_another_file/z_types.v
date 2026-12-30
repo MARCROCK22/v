@@ -1,0 +1,3 @@
+struct Late {
+	n int
+}

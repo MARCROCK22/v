@@ -1,0 +1,315 @@
+diff --git a/vlib/v/compiler_tests/dump_error_and_fixed_array_codegen_test.v b/vlib/v/compiler_tests/dump_error_and_fixed_array_codegen_test.v
+index abcbcdff80d7c926ba7a06ba94078c67b41421e1..98a00ac41affe19866383bfcc8d2c02a3cd4871f 100644
+--- a/vlib/v/compiler_tests/dump_error_and_fixed_array_codegen_test.v
++++ b/vlib/v/compiler_tests/dump_error_and_fixed_array_codegen_test.v
+@@ -152,6 +152,34 @@ fn test_dump_expr_respects_nop_dump_and_preserves_evaluation() {
+ 	assert dump_expr_compact_c(generated).count('bump(&calls)') == 1, generated
+ }
+ 
++// https://github.com/vlang/v/issues/39106
++fn test_dump_in_the_value_of_a_constant() {
++	dir := os.join_path(os.vtmp_dir(), 'v_dump_const_${tempname.unique_token()}')
++	os.mkdir(dir)!
++	defer {
++		os.rmdir_all(dir) or {}
++	}
++	bin := os.join_path(dir, 'v_dump_const')
++	src := bin + '.v'
++	os.write_file(src, "const size = dump(2 + 2)
++const twice = dump(size * 2)
++const name = unsafe { dump('a' + 'b') }
++
++fn main() {
++	println('\${size} \${twice} \${name}')
++}
++")!
++	compile := os.exec([@VEXE, '-nocache', '-b', 'c', '-o', bin, src])
++	assert compile.exit_code == 0, compile.output
++	stdout, stderr := dump_expr_run(bin, [])
++	assert stdout == '4 8 ab', stdout
++	lines := stderr.split_into_lines()
++	assert lines.len == 3, stderr
++	assert lines[0].ends_with(':1] 2 + 2: 4'), stderr
++	assert lines[1].ends_with(':2] size * 2: 8'), stderr
++	assert lines[2].ends_with(': ab'), stderr
++}
++
+ fn test_ierror_str_uses_builtin_formatter() {
+ 	root := os.join_path(os.vtmp_dir(), 'v_ierror_str_codegen_${tempname.unique_token()}')
+ 	os.mkdir(root)!
+diff --git a/vlib/v/gen/c/stmt.v b/vlib/v/gen/c/stmt.v
+index 468666ecea1b3f63c022f7939ee04e06caa4eb69..3b637a005bc72608390779b1e181c8ef0fe6ba25 100644
+--- a/vlib/v/gen/c/stmt.v
++++ b/vlib/v/gen/c/stmt.v
+@@ -12080,6 +12080,16 @@ fn (mut g FlatGen) gen_assign_or_expr(node flat.Node, lhs_idx int, or_node flat.
+ 	or_body_id := g.a.child(&or_node, 1)
+ 	or_body := g.a.nodes[int(or_body_id)]
+ 	expr_node := g.a.nodes[int(expr_id)]
++	if expr_node.kind == .index {
++		clean := types.unwrap_pointer(g.tc.resolve_type(g.a.child(&expr_node, 0)))
++		if clean is types.Map {
++			g.gen_expr(g.a.child(&node, lhs_idx))
++			g.write(' = ')
++			g.gen_or_map_index(expr_node, clean, or_body)
++			g.writeln(';')
++			return
++		}
++	}
+ 	tmp := g.tmp_name()
+ 	expr_type := g.optional_source_type_for_expr(expr_id, g.or_expr_source_type(expr_id, expr_node))
+ 	if !type_is_optional_result(expr_type) {
+@@ -12105,10 +12115,8 @@ fn (mut g FlatGen) gen_assign_or_expr(node flat.Node, lhs_idx int, or_node flat.
+ 	if or_node.value in ['!', '?'] {
+ 		g.gen_propagation_failure(or_node, expr_type)
+ 	} else {
+-		for j in 0 .. or_body.children_count {
+-			child_id := g.a.child(&or_body, j)
+-			g.gen_node(child_id)
+-		}
++		_, value_type := g.optional_value_info(expr_type, opt_ct)
++		g.gen_or_body_value(or_body, g.expr_to_string(g.a.child(&node, lhs_idx)), value_type)
+ 		g.gen_scope_ownership_drops()
+ 	}
+ 	g.indent--
+diff --git a/vlib/v/tests/consts/const_if_guard_test.v b/vlib/v/tests/consts/const_if_guard_test.v
+index bc331ca42a259c7eb0469651e410a2e5e2ae4fba..a2e925f8084f675669aa442dd0782e90eeabce9b 100644
+--- a/vlib/v/tests/consts/const_if_guard_test.v
++++ b/vlib/v/tests/consts/const_if_guard_test.v
+@@ -117,6 +117,40 @@ const in_call = add_one(if v := res_int(true) { v } else { 0 })
+ const in_interpolation = 'v=${if v := opt_str('x') { v } else { 'none' }}'
+ const depends_on_guard_const = opt_some + '/' + env_value
+ 
++// Values without a guard are lowered as in a function too:
++// https://github.com/vlang/v/issues/39107
++struct Version {
++	number int
++	build  int
++}
++
++fn (a Version) == (b Version) bool {
++	return a.number == b.number
++}
++
++type Setting = int | string
++
++const version_first = Version{1, 0}
++const versions = [Version{1, 5}, Version{2, 6}]
++const version_found = Version{1, 0} in [Version{1, 5}, Version{2, 6}]
++const version_missing = Version{3, 0} !in versions
++const version_if = if Version{1, 0} == Version{1, 5} { 'same' } else { 'different' }
++const version_match = match true {
++	versions[0] == versions[1] { 'second' }
++	versions[0] == version_first { 'first' }
++	else { 'none' }
++}
++const version_unsafe = unsafe {
++	if Version{1, 0} == Version{1, 5} { 1 } else { 2 }
++}
++const length_match = match opt_some.len {
++	3 { res_ok + 1 }
++	else { 0 }
++}
++const setting = Setting('text')
++const setting_is_string = setting is string
++const setting_text = setting as string
++
+ fn test_issue_repro() {
+ 	assert env_value == 'zzz'
+ }
+@@ -175,3 +209,17 @@ fn test_module_consts() {
+ 	assert if_guard_mod.env_value == 'module default'
+ 	assert if_guard_mod.doubled == 22
+ }
++
++fn test_overloaded_operators_without_a_guard() {
++	assert version_found
++	assert version_missing
++	assert version_if == 'same'
++	assert version_match == 'first'
++	assert version_unsafe == 1
++}
++
++fn test_match_and_sum_type_values() {
++	assert length_match == 43
++	assert setting_is_string
++	assert setting_text == 'text'
++}
+diff --git a/vlib/v/tests/consts/const_test.v b/vlib/v/tests/consts/const_test.v
+index ab2caa08b59b43c157787c024a9079cc8fd6802c..b0c00871f655f1763314408e57db2e44f31b8d73 100644
+--- a/vlib/v/tests/consts/const_test.v
++++ b/vlib/v/tests/consts/const_test.v
+@@ -47,6 +47,24 @@ fn test_multistmt_const() {
+ 	assert jkl == false
+ }
+ 
++const mapped_rows = [[1, 2].map(it * it), [3].map(it * it)]
++const mapped_names = [['a', 'b'].map(it + '!')]
++const filtered_squares = [1, 2, 3].map(it * it).filter(it > 1)
++const doubled_lengths = ['a', 'bcd'].map(it.len).map(it * 2)
++const mapped_in_unsafe = unsafe { ['a', 'b'].map(it + '!') }
++const mapped_in_if = if jkl { ['c'] } else { ['a', 'b'].map(it + '?') }
++
++fn test_type_of_a_map_call_inside_the_value_of_a_const() {
++	assert mapped_rows.str() == '[[1, 4], [9]]'
++	assert mapped_rows[1][0] + 1 == 10
++	assert mapped_names[0].join(' ') == 'a! b!'
++	assert mapped_names.str() == "[['a!', 'b!']]"
++	assert filtered_squares.str() == '[4, 9]'
++	assert doubled_lengths.str() == '[2, 6]'
++	assert mapped_in_unsafe.str() == "['a!', 'b!']"
++	assert mapped_in_if.str() == "['a?', 'b?']"
++}
++
+ const aaa = iopt()?
+ const bbb = sopt()!
+ 
+diff --git a/vlib/v/transform/transform.v b/vlib/v/transform/transform.v
+index f2536fff8d4d71e8fe44d39617ccbd64452ee718..7df8ace5d70013cc45c9ecc077d717e31b161ac9 100644
+--- a/vlib/v/transform/transform.v
++++ b/vlib/v/transform/transform.v
+@@ -8047,9 +8047,12 @@ fn (mut t Transformer) transform_const_decl(node Node) {
+ 				// Overwrite the field's value slot in place (each const_field owns
+ 				// its own single-element child range, so this is safe).
+ 				t.a.set_child_slot(cf_id, int(cf.children_start), new_val)
+-			} else if t.expr_has_if_guard(val_id) {
+-				// `if x := opt { x } else { y }` must unwrap `opt` into `x` in a
+-				// statement; it has no plain C expression form.
++			} else if val.kind in [.if_expr, .match_stmt, .block, .in_expr, .is_expr, .as_expr,
++				.dump_expr, .typeof_expr, .lock_expr, .spawn_expr, .sql_expr]
++				|| t.expr_has_if_guard(val_id) {
++				// As in a function body, the lowering calls overloaded operators, prints
++				// for `dump`, and gives statements to a value without a plain C form, such
++				// as `if x := opt { x } else { y }`.
+ 				new_val := t.transform_const_expr_no_pending(val_id)
+ 				t.a.set_child_slot(cf_id, int(cf.children_start), new_val)
+ 			}
+@@ -8092,10 +8095,10 @@ fn (mut t Transformer) transform_const_expr_no_pending(id NodeId) NodeId {
+ 	old_pending := t.take_pending()
+ 	mut pending := []NodeId{}
+ 	transformed := if t.has_fn_entry {
+-		t.transform_expr(id)
++		t.transform_const_initializer(id)
+ 	} else {
+ 		outer_entry := t.begin_fn_entry()
+-		value := t.transform_expr(id)
++		value := t.transform_const_initializer(id)
+ 		pending << t.end_fn_entry(outer_entry)
+ 		value
+ 	}
+@@ -8116,6 +8119,15 @@ fn (mut t Transformer) transform_const_expr_no_pending(id NodeId) NodeId {
+ 	})
+ }
+ 
++// transform_const_initializer lowers the value `id` of an initializer. A `match`, alone or at
++// the end of a block, needs the type of its value: without it, it is lowered as a statement.
++fn (mut t Transformer) transform_const_initializer(id NodeId) NodeId {
++	if t.node_value(t.unwrap_parens(id)).kind in [.match_stmt, .block] {
++		return t.transform_value_operand(id)
++	}
++	return t.transform_expr(id)
++}
++
+ // transform_const_or_expr transforms transform const or expr data for transform.
+ fn (mut t Transformer) transform_const_or_expr(_id NodeId, node Node, const_typ_id u32) NodeId {
+ 	if node.children_count < 2 { return _id }
+@@ -8228,7 +8240,7 @@ fn (mut t Transformer) transform_const_value(id NodeId) NodeId {
+ 	node := t.node_value(id)
+ 	if block_val := t.const_block_value(node) { return t.transform_const_value(block_val) }
+ 	if node.kind == .map_init { return id }
+-	return t.transform_expr(id)
++	return t.transform_const_expr_no_pending(id)
+ }
+ 
+ // const_block_value supports const block value handling for Transformer.
+diff --git a/vlib/v/types/checker.v b/vlib/v/types/checker.v
+index c2f90368a2aa491c8c6a672b4494d0acbeabe767..290b20be29a017a51b51ce5cc15a18ed58ce60ab 100644
+--- a/vlib/v/types/checker.v
++++ b/vlib/v/types/checker.v
+@@ -1251,6 +1251,7 @@ pub mut:
+ 	vls_typed_bodies                 map[int]bool // the generic functions whose bodies were typed so
+ 	keep_placeholder_types           bool         // a fork keeps the types that are a type parameter itself, which the cache of types leaves out
+ 	placeholder_types                map[int]Type // those types
++	typing_initializers              bool         // the types of constants and globals are collected, before their values are checked
+ 	incremental                      &IncrementalCheck = unsafe { nil } // what an incremental check keeps (see start_incremental_check)
+ 	capture_items                    bool                  // each body checked notes where its diagnostics end (see incremental_capture)
+ 	item_marks                       []IncrementalItemMark // those notes
+@@ -5985,6 +5986,10 @@ pub fn (tc &TypeChecker) keeps_bare_global_of(module_name string, name string) b
+ fn (mut tc TypeChecker) resolve_inferred_global_types_of(a &flat.FlatAst, entries []i32) {
+ 	tc.cur_module = ''
+ 	tc.cur_file = ''
++	tc.typing_initializers = true
++	defer {
++		tc.typing_initializers = false
++	}
+ 	for tl_idx in entries {
+ 		node := a.nodes[tl_idx]
+ 		match node.kind {
+@@ -6748,6 +6753,10 @@ fn (mut tc TypeChecker) resolve_const_types_of(const_exprs map[string]flat.NodeI
+ 	}
+ 	saved_module := tc.cur_module
+ 	saved_file := tc.cur_file
++	tc.typing_initializers = true
++	defer {
++		tc.typing_initializers = false
++	}
+ 	// Fixed-array constants have a complete storage type from their outer
+ 	// literal shape. Publish that type before resolving their element values so
+ 	// addressed references such as `&a[0]` can type-check inside `a` itself.
+diff --git a/vlib/v/types/checker_tail.v b/vlib/v/types/checker_tail.v
+index fafbec7a3b4e733df8ceae9f0895e8ab8700207e..0c188440f4b735eee4650e31bae7b0e865f964da 100644
+--- a/vlib/v/types/checker_tail.v
++++ b/vlib/v/types/checker_tail.v
+@@ -19125,8 +19125,30 @@ fn is_fn_type_id(type_id u32) bool {
+ 	return shape.has(.function_compact) || shape.has(.function_spaced)
+ }
+ 
++// initializer_map_elem_type is the type of the elements that `.map()` returns in the value of a
++// constant or a global: `unsafe { [1, 2].map(it * 2) }`. The type of such a value is needed before
++// the value is checked. In a function, the check of the call gives the type.
++fn (tc &TypeChecker) initializer_map_elem_type(node &flat.Node) ?Type {
++	if !tc.typing_initializers {
++		return none
++	}
++	// Only the scopes change, and they are the same again at the end.
++	mut mtc := unsafe { &TypeChecker(voidptr(tc)) }
++	elem_type := mtc.array_map_elem_type(*node, false)
++	if elem_type is Void || type_contains_unknown(elem_type) {
++		return none
++	}
++	return elem_type
++}
++
+ // array_map_return_elem_type supports array map return elem type handling for TypeChecker.
+ fn (mut tc TypeChecker) array_map_return_elem_type(node flat.Node) Type {
++	return tc.array_map_elem_type(node, true)
++}
++
++// array_map_elem_type is the type of the elements that `.map()` returns. With `check`, the argument
++// is checked first, which reports its errors and records the types in it.
++fn (mut tc TypeChecker) array_map_elem_type(node flat.Node, check bool) Type {
+ 	if node.children_count < 2 {
+ 		return builtin_void_type
+ 	}
+@@ -19154,7 +19176,7 @@ fn (mut tc TypeChecker) array_map_return_elem_type(node flat.Node) Type {
+ 	// Otherwise chained/nested `.map()` expressions retain a provisional
+ 	// `[]unknown` type and poison generic inference at their call site. Lambda
+ 	// bodies are checked separately with their own parameter scope.
+-	if arg.kind !in [.lambda_expr, .fn_literal] {
++	if check && arg.kind !in [.lambda_expr, .fn_literal] {
+ 		// This only finds the element type; the argument is checked again with the call,
+ 		// so its scopes mustn't take ownership drop slots here as well.
+ 		$if ownership ? {
+diff --git a/vlib/v/types/checker_tail_stmt.v b/vlib/v/types/checker_tail_stmt.v
+index 6dd8416c15be7ae6814c208821d0bb46750b5f99..c62fb274299f3cd86ef893f0f9510aabc75dc353 100644
+--- a/vlib/v/types/checker_tail_stmt.v
++++ b/vlib/v/types/checker_tail_stmt.v
+@@ -21167,7 +21167,8 @@ fn (tc &TypeChecker) infer_unannotated_expr_type(id flat.NodeId, node &flat.Node
+ 								'pop' { return array_elem_type(clean_array) }
+ 								'str' { return builtin_string_type }
+ 								'map' {
+-									return tc.array_map_result_type_from_receiver(clean_type, unknown_type('array.map'))
++									elem_type := tc.initializer_map_elem_type(node) or { unknown_type('array.map') }
++									return tc.array_map_result_type_from_receiver(clean_type, elem_type)
+ 								}
+ 								else {}
+ 							}

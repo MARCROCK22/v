@@ -1,0 +1,4 @@
+vlib/v/gen/v/gen_test.v
+vlib/v/parser/parser.v
+vlib/v/tests/comptime/comptime_for_local_struct_test.v
+vlib/v/types/checker.v

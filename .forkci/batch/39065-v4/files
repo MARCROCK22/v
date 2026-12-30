@@ -1,0 +1,6 @@
+vlib/v/compiler_tests/check_generic_instances_test.v
+vlib/v/transform/monomorphize.v
+vlib/v/types/checker.v
+vlib/v/types/checker_comptime.v
+vlib/v/types/checker_parallel.v
+vlib/v/types/checker_tail.v

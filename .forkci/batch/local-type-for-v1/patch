@@ -1,0 +1,148 @@
+diff --git a/vlib/v/gen/v/gen_test.v b/vlib/v/gen/v/gen_test.v
+index a9aaa950c855bde78c8733d40420148bf232b3c0..1d949a1fc8ec9d1bd44be1d2138dfe5e69bf072e 100644
+--- a/vlib/v/gen/v/gen_test.v
++++ b/vlib/v/gen/v/gen_test.v
+@@ -2262,6 +2262,21 @@ fn test_formatter_demangles_function_local_aggregate_types() {
+ 	assert vfmt('function_local_aggregate_types_twice', out) == out
+ }
+ 
++fn test_formatter_demangles_a_function_local_struct_in_a_comptime_loop() {
++	source := "fn main() {
++	struct Local {
++		value int
++	}
++
++	\$for field in Local.fields {
++		println(field.name)
++	}
++}
++"
++	out := vfmt('function_local_struct_in_a_comptime_loop', source)
++	assert out == source, out
++}
++
+ fn test_formatter_keeps_comma_expression_branches_unbraced() {
+ 	source := 'fn pick(var1 string, var2 string) (int, int) {
+ 	shorter, longer := if var1.len <= var2.len {
+diff --git a/vlib/v/parser/parser.v b/vlib/v/parser/parser.v
+index 5e80618ce75b3006bfdf8b1af1a8a1458fe18f35..c9cfc73343fc2de63443cf61137d8d8f92ca20ee 100644
+--- a/vlib/v/parser/parser.v
++++ b/vlib/v/parser/parser.v
+@@ -5846,6 +5846,8 @@ fn (mut p Parser) parse_comptime_for(dollar_start int) flat.NodeId {
+ 		p.skip_block()
+ 		return flat.empty_node
+ 	}
++	// A struct that is declared in a function is known under another name.
++	base_id = p.resolve_local_type_id(base_id)
+ 	p.comptime_for_vars << val_var
+ 	previous_method_var := p.comptime_method_var
+ 	if kind == 'methods' {
+diff --git a/vlib/v/tests/comptime/comptime_for_local_struct_test.v b/vlib/v/tests/comptime/comptime_for_local_struct_test.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..3672ee0dee02884657a61d6b242a3d0856f24c40
+--- /dev/null
++++ b/vlib/v/tests/comptime/comptime_for_local_struct_test.v
+@@ -0,0 +1,58 @@
++// The parser gives a struct that is declared in a function a name of its own.
++struct Point {
++	x int
++	y int
++}
++
++fn fields_of_a_local_struct() []string {
++	struct Local {
++		first  int
++		second string
++	}
++
++	mut names := []string{}
++	$for field in Local.fields {
++		names << field.name
++	}
++	assert Local{}.first == 0
++	return names
++}
++
++fn fields_of_a_local_struct_in_a_generic_function[T](x T) []string {
++	struct Local {
++		inside int
++	}
++
++	mut names := ['${x}']
++	$for field in Local.fields {
++		names << field.name
++	}
++	assert Local{}.inside == 0
++	return names
++}
++
++// `Point` is another struct after the block.
++fn fields_of_a_struct_with_the_name_of_another() []string {
++	mut names := []string{}
++	{
++		struct Point {
++			z int
++		}
++
++		$for field in Point.fields {
++			names << field.name
++		}
++		assert Point{}.z == 0
++	}
++	$for field in Point.fields {
++		names << field.name
++	}
++	return names
++}
++
++fn test_a_loop_over_the_fields_of_a_local_struct() {
++	assert fields_of_a_local_struct() == ['first', 'second']
++	assert fields_of_a_local_struct_in_a_generic_function(1) == ['1', 'inside']
++	assert fields_of_a_local_struct_in_a_generic_function('s') == ['s', 'inside']
++	assert fields_of_a_struct_with_the_name_of_another() == ['z', 'x', 'y']
++}
+diff --git a/vlib/v/types/checker.v b/vlib/v/types/checker.v
+index c2f90368a2aa491c8c6a672b4494d0acbeabe767..5d2b2cf3d8ab626285b4093096ede84f7a0756ba 100644
+--- a/vlib/v/types/checker.v
++++ b/vlib/v/types/checker.v
+@@ -23080,7 +23080,7 @@ fn (mut tc TypeChecker) check_comptime_for_members(_id flat.NodeId, node flat.No
+ 	}
+ 	source_is_fn := node.typ_text() in tc.fn_ret_types || tc.qualify_fn_name(node.typ_text()) in tc.fn_ret_types
+ 	if parts[1] == 'params' && source_is_type && !source_is_fn {
+-		tc.record_error_at(.unknown_type, 'iterating over `.params` is supported only for functions, and `${node.typ_text()}` is not a function', _id, tc.comptime_for_source_pos(node))
++		tc.record_error_at(.unknown_type, 'iterating over `.params` is supported only for functions, and `${comptime_for_source_text(node)}` is not a function', _id, tc.comptime_for_source_pos(node))
+ 		return
+ 	}
+ 	if !source_is_type && !source_is_value && !source_is_fn && node.typ != 0
+@@ -23360,13 +23360,13 @@ fn (mut tc TypeChecker) check_comptime_for_resolved_source(id flat.NodeId, node
+ 	mut message := ''
+ 	if kind == 'fields' && source_type !is Unknown && source_type !is Void
+ 		&& source_type !is Struct && source_type !is Interface {
+-		message = 'iterating over .fields is supported only for structs and interfaces, and ${node.typ_text()} is neither'
++		message = 'iterating over .fields is supported only for structs and interfaces, and ${comptime_for_source_text(node)} is neither'
+ 	} else if kind == 'values' && source_type !is Unknown && source_type !is Void
+ 		&& source_type !is Enum {
+-		message = 'iterating over .values is supported only for enums, and ${node.typ_text()} is not an enum'
++		message = 'iterating over .values is supported only for enums, and ${comptime_for_source_text(node)} is not an enum'
+ 	} else if kind == 'variants' && source_type !is Unknown && source_type !is Void
+ 		&& source_type !is SumType {
+-		message = '${flat.source_type_name(flat.source_type_syntax(source_type.source_type_id()).unqualified())} is not Sum type to use with .variants'
++		message = '${flat.source_type_name(flat.source_type_syntax(source_type.source_type_id()).unqualified()).all_before('@local@')} is not Sum type to use with .variants'
+ 	}
+ 	if message == '' {
+ 		return false
+@@ -23437,7 +23437,13 @@ fn (tc &TypeChecker) source_part_pos(pos token.Pos, prefix string, part string)
+ }
+ 
+ fn (tc &TypeChecker) comptime_for_source_pos(node flat.Node) token.Pos {
+-	return tc.source_part_pos(node.pos, ' in ', node.typ_text())
++	return tc.source_part_pos(node.pos, ' in ', comptime_for_source_text(node))
++}
++
++// comptime_for_source_text returns the source of a `$for` loop as the program names it. The parser adds a
++// suffix to the name of a struct that is declared in a function.
++fn comptime_for_source_text(node flat.Node) string {
++	return node.typ_text().all_before('@local@')
+ }
+ 
+ fn (mut tc TypeChecker) check_comptime_reflection_condition_types(id flat.NodeId, loop_var string) {
