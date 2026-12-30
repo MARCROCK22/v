@@ -1,0 +1,6 @@
+import text.font
+
+fn main() {
+	println(font.new_reader([u8(1), 2, 3]).len())
+	println(font.new_reader([u8(1), 2, 3]).has(1, 2))
+}

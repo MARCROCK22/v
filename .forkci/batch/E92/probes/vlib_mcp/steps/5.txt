@@ -1,0 +1,9 @@
+import mcp
+
+fn main() {
+	c := mcp.connect_http('http://127.0.0.1:1/', mcp.ClientConfig{}) or {
+		println('not connected')
+		return
+	}
+	println(c.is_stateless_2026())
+}

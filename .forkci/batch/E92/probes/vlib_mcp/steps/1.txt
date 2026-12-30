@@ -1,0 +1,5 @@
+import mcp
+
+fn main() {
+	println(mcp.EmptyObject{}.str())
+}

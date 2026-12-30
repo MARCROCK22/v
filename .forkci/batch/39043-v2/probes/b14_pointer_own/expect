@@ -1,0 +1,2 @@
+main.v:50:11: error: `state` is immutable, cannot have a mutable reference to it
+main.v:50:11: error: cannot have mutable reference to const `state`

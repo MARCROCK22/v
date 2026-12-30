@@ -1,0 +1,5 @@
+import net.grpc
+
+fn main() {
+	println(grpc.percent_decode('a%20b'))
+}

@@ -1,0 +1,1 @@
+main.v:50:7: error: cannot have mutable reference to const `literal`

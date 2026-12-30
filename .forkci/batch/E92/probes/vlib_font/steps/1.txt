@@ -1,0 +1,5 @@
+import text.font
+
+fn main() {
+	println(font.imin(3, 4))
+}

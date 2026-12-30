@@ -1,0 +1,8 @@
+BASE_SHA=8b5595c7eeecc1e94fedbda81ae32bc64e9a4a28
+BASE_RUN_CFG=52624607664
+OSES='ubuntu-24.04'
+FLAGS='default|-no-parallel'
+NEW_PROD=0
+NEAR='vlib/v/tests/builtin_arrays vlib/v/tests/fns vlib/v/tests/closures vlib/v/tests/generics vlib/v/tests/*array*_test.v vlib/v/tests/*sort*_test.v vlib/builtin vlib/arrays vlib/encoding/txtar vlib/archive/tar vlib/build vlib/v/eval/runtime_sort_test.v vlib/v/gen/c/array_reads_and_sumtype_storage_test.v vlib/v/tests/infix_auto_deref_both_operands_test.v vlib/v/types/checker_*_test.v vlib/v/types/source_value_checker_flow_test.v vlib/v/transform/*lambda*_test.v vlib/v/compiler_tests/*lambda*_test.v vlib/v/compiler_tests/*sort*_test.v vlib/v/compiler_tests/generic_constraint*_test.v vlib/v/compiler_tests/array_*_test.v vlib/v/compiler_tests/type_checker_errors_test.v vlib/v/compiler_tests/review_checker_regressions_test.v vlib/v/compiler_tests/ownership_review_checker_regressions_test.v'
+
+NEW_PROD=0

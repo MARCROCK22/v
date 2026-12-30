@@ -1,0 +1,1 @@
+main.v:5:12: error: cannot have mutable reference to const `config.limits`

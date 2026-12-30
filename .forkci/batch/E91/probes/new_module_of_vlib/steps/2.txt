@@ -1,0 +1,6 @@
+import encoding.hex
+import lib
+
+fn main() {
+	println(lib.used() + hex.encode('ab'.bytes()).len + 38)
+}

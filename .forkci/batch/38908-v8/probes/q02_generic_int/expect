@@ -1,0 +1,35 @@
+for int,int
+formap int
+guard int,int
+mapm int,int
+mapn int
+closure int,int
+var int,int
+mutvar int
+arrvar []int
+clonevar int
+pair int
+refvar int
+iff int,int
+ifor int
+take int,int
+typed int,int
+two int,[]int
+mapit int
+first int
+slice int
+dictidx int
+held int
+heldnew int
+heldinit int
+assoc int,int
+decl int,int
+assign int,int
+append int,int
+derefcall int
+mkif int,int
+many int 2int 1
+manyif int 2
+anym true
+filterm 1
+orm int,int

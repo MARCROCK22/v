@@ -1,0 +1,9 @@
+import net.grpc
+
+fn main() {
+	println(grpc.code_from_int(5)!)
+	println(grpc.code_from_int(99) or {
+		println(err)
+		grpc.Code.unknown
+	})
+}

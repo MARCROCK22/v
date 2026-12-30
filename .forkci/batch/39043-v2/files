@@ -1,0 +1,10 @@
+vlib/v/checker/tests/modules/assign_to_const_of_imported_module_err.out
+vlib/v/checker/tests/modules/assign_to_const_of_imported_module_err/config/config.v
+vlib/v/checker/tests/modules/assign_to_const_of_imported_module_err/main.v
+vlib/v/checker/tests/modules/reference_to_const_of_imported_module_err.out
+vlib/v/checker/tests/modules/reference_to_const_of_imported_module_err/config/config.v
+vlib/v/checker/tests/modules/reference_to_const_of_imported_module_err/main.v
+vlib/v/compiler_tests/imported_constant_mutation_test.v
+vlib/v/types/checker_comptime.v
+vlib/v/types/checker_tail.v
+vlib/v/types/checker_tail_stmt.v

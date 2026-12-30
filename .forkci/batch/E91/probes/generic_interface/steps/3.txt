@@ -1,0 +1,13 @@
+import answers
+import lib
+
+struct M {}
+
+fn (m M) get() int {
+	return 3
+}
+
+fn main() {
+	a := lib.unused(M{})
+	println(a + lib.used() + answers.answer())
+}

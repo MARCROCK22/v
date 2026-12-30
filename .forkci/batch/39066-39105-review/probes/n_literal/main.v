@@ -1,0 +1,20 @@
+const a = u8(200)
+const r0 = u64(a + 1)
+const r1 = u64(a + 100)
+const r2 = u64(a + 1000)
+const r3 = u64(1000 + a)
+const r4 = u64(a * 300)
+
+fn main() {
+	la := u8(200)
+	f0 := u64(la + 1)
+	println('${r0} ${f0}')
+	f1 := u64(la + 100)
+	println('${r1} ${f1}')
+	f2 := u64(la + 1000)
+	println('${r2} ${f2}')
+	f3 := u64(1000 + la)
+	println('${r3} ${f3}')
+	f4 := u64(la * 300)
+	println('${r4} ${f4}')
+}

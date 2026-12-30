@@ -1,0 +1,9 @@
+import text.font
+
+fn main() {
+	if _ := font.parse_math_table([u8(1), 2]) {
+		println('table')
+	} else {
+		println('no table')
+	}
+}

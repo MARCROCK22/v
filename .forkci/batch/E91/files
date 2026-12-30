@@ -1,0 +1,6 @@
+vlib/v/driver/driver.v
+vlib/v/markused/decl_cache_and_const_roots_test.v
+vlib/v/markused/markused.v
+vlib/v/tests/module_cache_reuse_test.v
+vlib/v/transform/monomorphize.v
+vlib/v/transform/monomorphize_test.v

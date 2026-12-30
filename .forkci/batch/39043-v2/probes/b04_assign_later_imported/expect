@@ -1,0 +1,2 @@
+main.v:6:6: error: `config.limits` is immutable, cannot have a mutable reference to it
+main.v:6:6: error: cannot have mutable reference to const `config.limits`

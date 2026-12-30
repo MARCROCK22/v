@@ -1,0 +1,1 @@
+main.v:16:15: error: `own` takes `T` from its receiver `Holder[int]` (embedded in `Outer[string, int]`): `T` is `int`, not `string`
