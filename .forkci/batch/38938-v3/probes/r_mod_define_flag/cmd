@@ -1,0 +1,1 @@
+"$V" $F run . && "$V" $F -d big run . && "$V" $F run .

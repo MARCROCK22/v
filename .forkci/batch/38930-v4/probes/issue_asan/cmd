@@ -1,0 +1,1 @@
+"$V" -ownership -gc none -g -cc clang -cflags "-fsanitize=address" -o prog . && ASAN_OPTIONS=detect_leaks=0 ./prog

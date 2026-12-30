@@ -1,0 +1,7 @@
+vlib/v/gen/c/types.v
+vlib/v/tests/enums/enum_imported_constant_test.v
+vlib/v/tests/enums/enumlimits/enumlimits.v
+vlib/v/tests/enums/enumlimits/other/other.v
+vlib/v/tests/enums/enumlimitsuser/enumlimitsuser.v
+vlib/v/types/checker_comptime.v
+vlib/v/types/checker_tail_stmt.v

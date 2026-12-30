@@ -1,0 +1,1 @@
+"$V" $F run . && cp main.v main.bak && sed -i 's/^fn main() {$/fn main() {\n\tdefer { println("x") }/' main.v && "$V" $F run .; r=$?; mv main.bak main.v; exit $r

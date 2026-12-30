@@ -1,0 +1,1 @@
+"$V" $F -o prog . >log 2>&1 && echo COMPILED || { grep -qE "C compilation|C error" log && echo C-ERROR; grep -oE 'sizes' log | sort -u | head -1; } | sed "s/sizes/rejected/"

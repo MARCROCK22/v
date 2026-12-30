@@ -1,0 +1,1 @@
+"$V" $F -o prog . >log 2>&1 && echo COMPILED || { grep -qE "C compilation|C error" log && echo C-ERROR || echo REFUSED; }
