@@ -1,0 +1,66 @@
+module main
+
+struct Qst {
+mut:
+	x int
+}
+
+fn (q Qst) get() int {
+	return q.x
+}
+
+interface Ifc {
+	get() int
+}
+
+type Sum = int | string
+type Id = int
+type Fun = fn () int
+
+enum Enm {
+	a
+	b
+}
+
+struct Box {}
+
+
+
+fn ss(v Sum) string {
+	return match v {
+		int { 'i${v}' }
+		string { 's${v}' }
+	}
+}
+
+
+struct H {
+	f ?Sum
+}
+
+
+
+
+
+
+
+fn first() {
+mut o := ?Sum(Sum(7))
+s := if v := o { 'some ' + ss(v) } else { 'none' }
+println(s)
+}
+
+fn second() {
+mut o := ?Sum(Sum(7))
+f := fn [mut o] () {
+s := if v := o { 'some ' + ss(v) } else { 'none' }
+println(s)
+}
+f()
+}
+
+fn main() {
+first()
+println('----')
+second()
+}

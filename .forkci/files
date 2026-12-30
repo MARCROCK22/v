@@ -1,0 +1,14 @@
+vlib/v/tests/closures/mutable_option_capture_test.v
+vlib/v/tests/generics/generic_dump_test.v
+vlib/v/tests/generics/generic_for_mut_val_test.v
+vlib/v/transform/expr.v
+vlib/v/transform/fn.v
+vlib/v/transform/if.v
+vlib/v/transform/monomorphize.v
+vlib/v/transform/transform.v
+vlib/v/transform/type_propagation.v
+vlib/v/types/checker.v
+vlib/v/types/checker_comptime.v
+vlib/v/types/checker_tail.v
+vlib/v/types/checker_tail_stmt.v
+vlib/v/types/scope.v
