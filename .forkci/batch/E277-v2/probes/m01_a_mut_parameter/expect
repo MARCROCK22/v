@@ -1,0 +1,8 @@
+literal_last [1, 2]
+literal_first [1, 2]
+literal_between [1, 2]
+call_last [1, 2]
+call_first [1, 2]
+call_alone [1, 2]
+inner_lambda_last [1, 2]
+inner_lambda_first [1, 2]

@@ -1,0 +1,2 @@
+vlib/v/tests/fns/lambda_expr_test.v
+vlib/v/transform/fn.v

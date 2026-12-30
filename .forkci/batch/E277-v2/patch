@@ -1,0 +1,100 @@
+diff --git a/vlib/v/tests/fns/lambda_expr_test.v b/vlib/v/tests/fns/lambda_expr_test.v
+index a99c70965c6f70da1dde06ce2e3be67892a3ec20..4f14801bb060d8d8f1f861e007ac4df274437914 100644
+--- a/vlib/v/tests/fns/lambda_expr_test.v
++++ b/vlib/v/tests/fns/lambda_expr_test.v
+@@ -91,3 +91,54 @@ fn test_lambda_expr_with_if_and_match_body() {
+ 	k := 5
+ 	assert [1, 2].map(|x| if x > 1 { x + k } else { k }) == [5, 7]
+ }
++
++struct Offset {
++	by int
++}
++
++fn convert[T, R](values []T, f fn ([]T) R) R {
++	return f(values)
++}
++
++fn test_an_inner_lambda_uses_a_variable_around_both() {
++	n := 1
++	offset := Offset{10}
++	x, y := 100, 200
++	assert convert([1, 3], |values| values.map(|v| v + n)) == [2, 4]
++	assert convert([1, 3], |values| values.filter(|v| v > n).len) == 1
++	assert convert([1, 3], |values| values.map(|v| v + offset.by)) == [11, 13]
++	assert convert([1, 3], |values| values.map(|v| f1(|w| v + w + n))) == [12, 14]
++	// `x` and `y` are the parameters here, not the variables.
++	assert convert([1, 3], |x| x.map(|y| y + 1)) == [2, 4]
++	assert x + y == 300
++}
++
++fn test_a_function_literal_in_a_lambda_captures_a_variable_around_both() {
++	n := 1
++	assert convert([1, 3], |values| values.map(fn [n] (v int) int {
++		return v + n
++	})) == [2, 4]
++}
++
++fn append_after_a_use(mut xs []int) int {
++	return f1(|x| x + xs.len + f1(fn [mut xs] (y int) int {
++		xs << y
++		return y
++	}))
++}
++
++fn append_before_a_use(mut xs []int) int {
++	return f1(|x| f1(fn [mut xs] (y int) int {
++		xs << y
++		return y
++	}) + xs.len + x)
++}
++
++fn test_a_mutable_capture_in_a_lambda_shares_a_mutable_parameter() {
++	mut after := [1]
++	append_after_a_use(mut after)
++	assert after == [1, 10]
++	mut before := [1]
++	append_before_a_use(mut before)
++	assert before == [1, 10]
++}
+diff --git a/vlib/v/transform/fn.v b/vlib/v/transform/fn.v
+index 7c728e6cccb5b4268a9e8d88ec749cfc7de8adde..6ede95da51f88a08d65e3e6acaca010c6ac807a5 100644
+--- a/vlib/v/transform/fn.v
++++ b/vlib/v/transform/fn.v
+@@ -4890,6 +4890,10 @@ fn (mut t Transformer) collect_lambda_capture_names(id NodeId, locals map[string
+ 	match node.kind {
+ 		.ident {
+ 			if node.value.len > 0 && node.value !in locals && t.var_type(node.value) != 0 {
++				// `mut` decides if the storage is shared, so another use must not replace it.
++				if captured := names[node.value] {
++					if t.a.node(captured).is_mut { return }
++				}
+ 				names[node.value] = id
+ 			}
+ 			return
+@@ -4919,7 +4923,24 @@ fn (mut t Transformer) collect_lambda_capture_names(id NodeId, locals map[string
+ 			t.collect_lambda_match_captures(node, locals, mut names)
+ 			return
+ 		}
+-		.fn_literal, .lambda_expr {
++		.fn_literal {
++			// Its captures are its identifier children. The lambda around it has to hold them.
++			for i in 0 .. node.children_count {
++				child_id := t.child(node, i)
++				if t.a.node(child_id).kind == .ident {
++					t.collect_lambda_capture_names(child_id, locals, mut names)
++				}
++			}
++			return
++		}
++		.lambda_expr {
++			// What an inner lambda uses has to reach it through the lambda around it.
++			if node.children_count == 0 { return }
++			mut inner_scope := locals.clone()
++			for i in 0 .. node.children_count - 1 {
++				t.note_lambda_local_binding(t.child(node, i), mut inner_scope)
++			}
++			t.collect_lambda_capture_names(t.last_child(node), inner_scope, mut names)
+ 			return
+ 		}
+ 		.call {

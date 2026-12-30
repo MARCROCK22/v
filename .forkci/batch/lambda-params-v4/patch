@@ -1,0 +1,173 @@
+diff --git a/vlib/v/tests/builtin_arrays/array_lambda_generic_method_test.v b/vlib/v/tests/builtin_arrays/array_lambda_generic_method_test.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..6e16f4ccabc34da5d2fa6a5a52f54c910d6f9e10
+--- /dev/null
++++ b/vlib/v/tests/builtin_arrays/array_lambda_generic_method_test.v
+@@ -0,0 +1,73 @@
++struct Weights {
++	factor int
++}
++
++fn (w Weights) of[U](value U) int {
++	return w.factor * int(value)
++}
++
++fn (w Weights) name[U](_ U) string {
++	return U.name
++}
++
++fn test_a_lambda_passes_its_parameter_to_a_generic_method() {
++	w := Weights{1}
++	values := [1, 3, 2]
++	assert values.map(|x| w.of(x)) == [1, 3, 2]
++	assert values.any(|x| w.of(x) == 3)
++	assert !values.all(|x| w.of(x) == 3)
++	assert values.filter(|x| w.of(x) > 1) == [3, 2]
++	assert values.count(|x| w.of(x) > 1) == 2
++	assert [1, 2]!.any(|x| w.of(x) == 2)
++	assert ['a'].any(|x| w.name(x) == 'string')
++	assert [[1]].all(|x| w.name(x) == '[]int')
++}
++
++fn test_a_lambda_that_compares_passes_its_parameters_to_a_generic_method() {
++	last_first := Weights{-1}
++	values := [1, 3, 2]
++	assert values.sorted(|x, y| last_first.of(x) < last_first.of(y)) == [3, 2, 1]
++	mut sorted := values.clone()
++	sorted.sort(|x, y| last_first.of(x) < last_first.of(y))
++	assert sorted == [3, 2, 1]
++}
++
++fn test_a_nested_lambda_passes_both_parameters_to_a_generic_method() {
++	w := Weights{1}
++	assert [1, 2].filter(|x| [2, 3].any(|y| w.of(x) == w.of(y))) == [2]
++}
++
++fn test_a_lambda_in_count_can_give_an_integer() {
++	assert [1, 3, 2].count(|x| x & 1) == [1, 3, 2].count(it & 1)
++}
++
++fn test_a_lambda_sees_the_variables_named_as_the_implicit_ones() {
++	values := [3, 1, 2]
++	it := 'abc'
++	a, b := 'x', 'xyz'
++	assert values.map(|x| x + it.len) == [6, 4, 5]
++	assert values.filter(|x| x < it.len) == [1, 2]
++	assert values.any(|x| x == it.len)
++	assert values.sorted(|x, y| x * b.len < y * b.len) == [1, 2, 3]
++	assert values.sorted(|x, y| x + a.len > y + a.len) == [3, 2, 1]
++	assert ['to', 'three'].map(values.map(|x| x + it.len)) == [[5, 3, 4], [8, 6, 7]]
++}
++
++fn in_order[T](w Weights, values []T) []T {
++	return values.sorted(|a, b| w.of(a) < w.of(b))
++}
++
++fn weights[T](w Weights, values []T) []int {
++	return values.map(|it| w.of(it))
++}
++
++fn heavy[T](w Weights, values []T) []T {
++	return values.filter(|it| w.of(it) > 2)
++}
++
++// The names of the parameters are the implicit ones.
++fn test_a_lambda_in_a_generic_function_passes_its_parameters_to_a_generic_method() {
++	assert in_order(Weights{-1}, [1, 3, 2]) == [3, 2, 1]
++	assert weights(Weights{2}, [1, 3]) == [2, 6]
++	assert heavy(Weights{2}, [1, 3]) == [3]
++}
+diff --git a/vlib/v/types/checker_comptime.v b/vlib/v/types/checker_comptime.v
+index f8c084071bb3a230ee16ffdb986935de48bfb5ff..609d5735bfdc1ffc7ab995bf7fd18b3c065c1506 100644
+--- a/vlib/v/types/checker_comptime.v
++++ b/vlib/v/types/checker_comptime.v
+@@ -15095,6 +15095,17 @@ fn (mut tc TypeChecker) lambda_expected_fn_type(id flat.NodeId) FnType {
+ 					return tc.fn_type([elem_type], tc.intern_type_reference(unknown_type('inferred array map lambda return type')), []bool{})
+ 				}
+ 			}
++			dsl_name := tc.unresolved_array_dsl_call_name(parent)
++			if dsl_name.len > 0 {
++				if arr := tc.call_receiver_array_type(parent) {
++					params := if is_array_sort_dsl_call_name(dsl_name) {
++						[*arr.elem_type, *arr.elem_type]
++					} else {
++						[*arr.elem_type]
++					}
++					return tc.fn_type(params, tc.intern_type_reference(unknown_type('array callback return type')), []bool{})
++				}
++			}
+ 			if info := tc.resolve_call_info(parent_id, *parent) {
+ 				for i in 1 .. parent.children_count {
+ 					if tc.call_arg_value(tc.a.child(parent, i)) != id {
+diff --git a/vlib/v/types/checker_tail.v b/vlib/v/types/checker_tail.v
+index fafbec7a3b4e733df8ceae9f0895e8ab8700207e..3dd6ee3c0f4861319dd25902a37e9692b4709be1 100644
+--- a/vlib/v/types/checker_tail.v
++++ b/vlib/v/types/checker_tail.v
+@@ -17418,7 +17418,7 @@ fn (mut tc TypeChecker) check_builtin_array_call_args(id flat.NodeId, node flat.
+ 				}
+ 				tc.record_error_at(.call_arg_mismatch, 'function needs exactly 1 argument', arg_id, pos)
+ 			} else if !tc.type_compatible(fn_type.params[0].typ, array_type.elem_type)
+-				|| !tc.type_compatible(fn_type.return_type, Type(bool_)) {
++				|| !tc.array_callback_returns_predicate(method, arg, fn_type.return_type) {
+ 				tc.record_error(.call_arg_mismatch, 'type mismatch, should use `fn(a ${array_type.elem_type.name()}) bool {...}`', arg_id)
+ 			}
+ 		} else if arg.kind in [.string_literal, .string_interp] {
+@@ -17453,6 +17453,17 @@ fn (mut tc TypeChecker) check_builtin_array_call_args(id flat.NodeId, node flat.
+ 	return false
+ }
+ 
++// array_callback_returns_predicate reports whether the callback `arg` of `any`, `all`,
++// `filter` or `count` returns what the method can test.
++fn (tc &TypeChecker) array_callback_returns_predicate(method string, arg flat.Node, result &Type) bool {
++	if tc.type_compatible(result, builtin_bool_type) {
++		return true
++	}
++	// `count(|x| x & 1)` tests an integer, as `count(it & 1)` does.
++	return method == 'count' && arg.kind == .lambda_expr
++		&& array_count_dsl_predicate_compatible(result)
++}
++
+ // filter_factory_it_read finds a read that would happen before the filter binds its element.
+ fn (tc &TypeChecker) filter_factory_it_read(id flat.NodeId) ?flat.NodeId {
+ 	node := tc.a.node(id)
+@@ -19500,16 +19511,36 @@ fn call_explicit_arg_count(node flat.Node) int {
+ 	return n
+ }
+ 
+-// push_array_dsl_scope updates push array dsl scope state for TypeChecker.
++// push_array_dsl_scope opens the scope for the argument of an array method, with `a` and `b`,
++// or `it`, bound to an element.
+ fn (mut tc TypeChecker) push_array_dsl_scope(node flat.Node, name string) {
+ 	tc.push_scope()
+ 	arr := tc.call_receiver_array_type(node) or { return }
+ 	if is_array_sort_dsl_call_name(name) {
+-		tc.cur_scope.insert_id(flat.source_type_id('a'), 'a', arr.elem_type)
+-		tc.cur_scope.insert_id(flat.source_type_id('b'), 'b', arr.elem_type)
++		tc.bind_array_dsl_name(node, 'a', arr.elem_type)
++		tc.bind_array_dsl_name(node, 'b', arr.elem_type)
+ 		return
+ 	}
+-	tc.cur_scope.insert_id(flat.source_type_id('it'), 'it', arr.elem_type)
++	tc.bind_array_dsl_name(node, 'it', arr.elem_type)
++}
++
++// bind_array_dsl_name binds `name` to an element for the argument of `call`. A lambda names its
++// elements itself: in its body, a name that is not one of its parameters is the one around the call.
++fn (mut tc TypeChecker) bind_array_dsl_name(call flat.Node, name string, elem_type &Type) {
++	if call.children_count > 1 {
++		if lambda := tc.node_of_kind(tc.call_arg_value(tc.a.child(&call, 1)), .lambda_expr) {
++			mut is_param := false
++			for i in 0 .. lambda.children_count - 1 {
++				if tc.a.child_node(lambda, i).value == name {
++					is_param = true
++				}
++			}
++			if !is_param {
++				return
++			}
++		}
++	}
++	tc.cur_scope.insert_id(flat.source_type_id(name), name, elem_type)
+ }
+ 
+ fn is_array_sort_dsl_call_name(name string) bool {

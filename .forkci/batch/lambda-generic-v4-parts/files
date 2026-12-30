@@ -1,0 +1,6 @@
+vlib/v/tests/generics/generic_function_argument_inference_test.v
+vlib/v/tests/generics/generic_function_bound_names_test.v
+vlib/v/transform/monomorphize.v
+vlib/v/transform/transform.v
+vlib/v/types/checker.v
+vlib/v/types/checker_tail.v

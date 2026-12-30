@@ -1,0 +1,32 @@
+guard IdBox,IdBox
+mapm IdBox,IdBox
+mapn IdBox
+closure IdBox,IdBox
+var IdBox,IdBox
+mutvar IdBox
+arrvar []IdBox
+pair IdBox
+refvar IdBox
+iff IdBox,IdBox
+ifor IdBox
+take IdBox,IdBox
+typed IdBox,IdBox
+two IdBox,[]IdBox
+mapit IdBox
+first IdBox
+slice IdBox
+dictidx IdBox
+held IdBox
+heldnew IdBox
+heldinit IdBox
+assoc IdBox,IdBox
+decl IdBox,IdBox
+assign IdBox,IdBox
+append IdBox,IdBox
+derefcall IdBox
+mkif IdBox,IdBox
+many IdBox 2IdBox 1
+manyif IdBox 2
+anym true
+filterm 1
+orm IdBox,IdBox
