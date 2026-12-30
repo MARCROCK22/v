@@ -1,0 +1,1 @@
+"$V" $F run . > out.txt 2> err.txt; echo "rc $?"; head -c 200 out.txt; grep -E "(error|warning|notice):" err.txt | head -4

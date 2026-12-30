@@ -1,0 +1,1 @@
+for f in "" -W; do "$V" $F $f -check ./lib/app/zone > out.txt 2>&1; echo "rc $?"; grep -E "(error|warning|notice):" out.txt | head -3; done
