@@ -1,0 +1,6 @@
+vlib/v/markused/call_helpers_test.v
+vlib/v/markused/decl_cache_and_const_roots_test.v
+vlib/v/markused/markused.v
+vlib/v/tests/comptime/comptime_call_void_test.v
+vlib/v/tests/comptime/comptime_for_in_default_field_value_test.v
+vlib/v/tests/generics/generic_call_in_operator_of_a_receiver_test.v

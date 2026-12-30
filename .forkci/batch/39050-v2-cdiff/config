@@ -1,0 +1,10 @@
+BASE_SHA=8b5595c7eeecc1e94fedbda81ae32bc64e9a4a28
+BASE_RUN_CFG=52624607664
+OSES='ubuntu-24.04'
+NEW_PROD=0
+PROBE_JOBS=6
+FLAGS='default'
+SELF=1
+NEAR=''
+CDIFF='vlib/v/tests/generics vlib/v/tests/options vlib/v/tests/builtin_arrays vlib/v/tests/builtin_strings_and_interpolation vlib/v/tests/comptime vlib/datatypes vlib/json2 vlib/orm vlib/arrays vlib/sync'
+

@@ -1,0 +1,1 @@
+"$V" $F run . > out.txt 2>&1; grep -m2 -oE "error: .*|C compilation.*" out.txt; true
