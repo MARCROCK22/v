@@ -1,0 +1,1 @@
+"$V" $F run . && sed -i "s/size = 5/size = 6/" cfg/cfg.v && "$V" $F run . && printf "\n// changed\n" >> main.v && "$V" $F run . && sed -i "s/size = 6/size = 5/; s/ratio = 1.5/ratio = 1.1/" cfg/cfg.v && "$V" $F run .

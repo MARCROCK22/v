@@ -1,0 +1,2 @@
+vlib/v/tests/options/option_sumtype_unwrap_test.v
+vlib/v/transform/transform.v

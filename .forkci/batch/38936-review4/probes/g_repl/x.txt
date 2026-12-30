@@ -1,0 +1,2 @@
+import cfg
+$if cfg.size == 5 { println('five') } $else { println('other') }

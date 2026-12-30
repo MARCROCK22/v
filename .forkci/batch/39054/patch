@@ -1,0 +1,105 @@
+diff --git a/vlib/v/tests/options/option_sumtype_unwrap_test.v b/vlib/v/tests/options/option_sumtype_unwrap_test.v
+index 0305e17729bc79998ba449d9ad5b96c50e0a01e3..4011944d45603a7b409629c92d427e7a5e2e1176 100644
+--- a/vlib/v/tests/options/option_sumtype_unwrap_test.v
++++ b/vlib/v/tests/options/option_sumtype_unwrap_test.v
+@@ -105,3 +105,44 @@ fn test_variadic_options_to_sumtype_array() {
+ 	elems := new_elems(0, none, 2)
+ 	assert '${elems}' == '[Elem(0), Elem(Empty{}), Elem(2)]'
+ }
++
++fn matched_id_text(id ?Id) string {
++	if id != none {
++		match id {
++			int { return 'int ${id}' }
++			string { return 'string ${id}' }
++			Null { return 'null ${id}' }
++		}
++	}
++	return 'none'
++}
++
++fn test_interpolation_of_a_matched_option_payload() {
++	assert matched_id_text(Id(7)) == 'int 7'
++	assert matched_id_text(Id('a')) == 'string a'
++	assert matched_id_text(Id(Null{})) == 'null Null{}'
++	assert matched_id_text(none) == 'none'
++}
++
++struct IdHolder {
++	id ?Id
++}
++
++fn (h IdHolder) text() string {
++	if h.id != none {
++		if h.id is int {
++			return 'int ${h.id:03}'
++		}
++	}
++	return 'other'
++}
++
++fn test_interpolation_of_a_narrowed_option_field() {
++	assert IdHolder{
++		id: Id(7)
++	}.text() == 'int 007'
++	assert IdHolder{
++		id: Id('a')
++	}.text() == 'other'
++	assert IdHolder{}.text() == 'other'
++}
+diff --git a/vlib/v/transform/transform.v b/vlib/v/transform/transform.v
+index f2536fff8d4d71e8fe44d39617ccbd64452ee718..257c5aa52c3d02113bd58a4e72458a2fbf0244fe 100644
+--- a/vlib/v/transform/transform.v
++++ b/vlib/v/transform/transform.v
+@@ -8444,9 +8444,16 @@ fn (mut t Transformer) transform_string_interp_part(child_id NodeId) NodeId {
+ 	// transformed expression is the narrowed `.value` selector. Prefer that
+ 	// smartcast type so interpolation stringifies `T`, not a second Option wrapper.
+ 	mut typ := u32(0)
++	// An `is` check or a `match` can narrow the unwrapped payload again. The operand is then
++	// `v.value._int`: neither the type of the payload nor the declared `?T` is its type.
++	mut payload_is_narrowed := false
+ 	for sc in t.smartcasts_for_expr(expr_id) {
+ 		if sc.sum_type_name == option_unwrap_marker_id {
+ 			typ = sc.variant_name
++			payload_is_narrowed = false
++		} else if typ != 0 {
++			typ = 0
++			payload_is_narrowed = true
+ 		}
+ 	}
+ 	expr_node := t.node_value(expr_id)
+@@ -8474,8 +8481,11 @@ fn (mut t Transformer) transform_string_interp_part(child_id NodeId) NodeId {
+ 				typ = 0
+ 			}
+ 		}
++		if payload_is_narrowed && t.is_optional_type_name(t.normalize_type_alias(typ)) {
++			typ = 0
++		}
+ 	}
+-	if typ == 0 && expr_node.kind == .ident {
++	if typ == 0 && !payload_is_narrowed && expr_node.kind == .ident {
+ 		raw_var_type_id := t.raw_var_type(expr_node.value_text())
+ 		if t.is_optional_type_name(raw_var_type_id) {
+ 			typ = raw_var_type_id
+@@ -8484,7 +8494,7 @@ fn (mut t Transformer) transform_string_interp_part(child_id NodeId) NodeId {
+ 	if typ == 0 {
+ 		typ = t.declared_selector_pointer_alias_type(expr_id) or { u32(0) }
+ 	}
+-	if typ == 0 {
++	if typ == 0 && !payload_is_narrowed {
+ 		raw_type := t.raw_expr_type_without_smartcast(expr_id)
+ 		if t.is_optional_type_name(raw_type) {
+ 			typ = raw_type
+@@ -8593,8 +8603,10 @@ fn (t &Transformer) string_interp_interface_smartcast_ref_type(expr_id NodeId) ?
+ 	key := t.expr_key(expr_id)
+ 	if key.len == 0 { return none }
+ 	sc := t.find_smartcast(key) or { return none }
+-	source_type := t.trim_pointer_type(t.original_expr_type(expr_id))
+-
++	mut source_type := t.trim_pointer_type(t.original_expr_type(expr_id))
++	if t.is_optional_type_name(source_type) && sc.sum_type_name != option_unwrap_marker_id {
++		source_type = t.trim_pointer_type(t.optional_base_type(source_type))
++	}
+ 	if !t.is_interface_type_name(source_type) { return none }
+ 	target_type := t.trim_pointer_type(t.smartcast_target_type(sc))
+ 	// Builtin scalar values (notably string) are represented by structs in C,

@@ -1,0 +1,8 @@
+BASE_SHA=8b5595c7eeecc1e94fedbda81ae32bc64e9a4a28
+BASE_RUN_CFG=52624607664
+OSES='ubuntu-24.04'
+FLAGS='default|-cc gcc|-no-parallel'
+NEW_PROD=0
+NEAR='vlib/v/tests/operator_of_same_named_module_struct vlib/v/tests/operators vlib/v/tests/generics vlib/v/tests/sumtypes vlib/v/tests/aliases vlib/v/tests/comptime vlib/v/tests/main_type_named_like_module_type_in_generics vlib/v/tests/module_type_named_like_main_type vlib/v/tests/generic_box_of_main_type_named_like_lib_type vlib/v/tests/generic_fn_field_main_type_short_name_collision vlib/v/tests/interface_cast_sum_homonym vlib/v/tests/generic_array_alias_main_type vlib/v/tests/generic_type_alias_method_27465 vlib/v/transform vlib/arrays vlib/datatypes'
+
+NEW_PROD=0

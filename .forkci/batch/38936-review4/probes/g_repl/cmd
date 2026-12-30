@@ -1,0 +1,1 @@
+"$V" repl < x.txt 2>&1 | grep -oE "five|other|error.*" | head -3
