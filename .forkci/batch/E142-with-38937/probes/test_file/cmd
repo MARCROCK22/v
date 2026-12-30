@@ -1,0 +1,1 @@
+"$V" $F test . >/dev/null && echo passed

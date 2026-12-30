@@ -1,0 +1,11 @@
+vlib/v/gen/c/struct.v
+vlib/v/tests/fns/closure_test.v
+vlib/v/tests/fns/imported_default_callback/main_test.v
+vlib/v/tests/fns/imported_default_callback/selected/selected.v
+vlib/v/tests/structs/default_exprs_mod/default_exprs_mod.v
+vlib/v/tests/structs/imported_struct_default_exprs_test.v
+vlib/v/tests/structs/imported_struct_default_fn_literal_test.v
+vlib/v/transform/scoped_call_text_notd_v3_no_parallel_test.v
+vlib/v/transform/struct.v
+vlib/v/transform/transform.v
+vlib/v/transform/transform_parallel_notd_v3_no_parallel.v

@@ -1,0 +1,170 @@
+diff --git a/vlib/v/tests/fns/closure_test.v b/vlib/v/tests/fns/closure_test.v
+index cab8c7ef4d658a2be892b1b62d071c9d1fc8afa7..9059a9ce9df3793193f941ea03ae49a96c4982f7 100644
+--- a/vlib/v/tests/fns/closure_test.v
++++ b/vlib/v/tests/fns/closure_test.v
+@@ -429,3 +429,31 @@ fn nested_closure_grid_cross_walk(size int, start_x int, start_y int) [][]int {
+ 		return nested_closure_range(size, elem)
+ 	})
+ }
++
++struct ClosureInFieldDefault {
++	count  fn (int) int = fn (n int) int {
++		add := fn [n] () int {
++			return n + 1
++		}
++		return add()
++	}
++	repeat fn (string, int) string = fn (text string, times int) string {
++		mut result := ''
++		add := fn [mut result, text] () string {
++			result += text
++			return result
++		}
++		for _ in 1 .. times {
++			add()
++		}
++		return add()
++	}
++}
++
++// The function that creates the struct must not contain a function literal itself: only then the
++// literals of the defaults are lifted in a scoped batch.
++fn test_closure_inside_function_literal_of_field_default() {
++	value := ClosureInFieldDefault{}
++	assert value.count(4) == 5
++	assert value.repeat('ab', 3) == 'ababab'
++}
+diff --git a/vlib/v/tests/fns/imported_default_callback/main_test.v b/vlib/v/tests/fns/imported_default_callback/main_test.v
+index cd1edf2f55c41d7beb9f9d3a67636f2b2343819b..cd614f7a87a78fff41686ab82a2dec5d96dd760f 100644
+--- a/vlib/v/tests/fns/imported_default_callback/main_test.v
++++ b/vlib/v/tests/fns/imported_default_callback/main_test.v
+@@ -24,3 +24,8 @@ fn test_imported_callback_return_and_selective_parameter_types() {
+ 	assert imported_defaults.on_event(&foreign.Event{ value: 91 }) == 91
+ 	assert imported_defaults.make_event().value == 73
+ }
++
++fn test_imported_callback_default_with_closure() {
++	defaults := selected.ClosureDefaults{}
++	assert defaults.on_event(&foreign.Event{ value: 91 }) == 92
++}
+diff --git a/vlib/v/tests/fns/imported_default_callback/selected/selected.v b/vlib/v/tests/fns/imported_default_callback/selected/selected.v
+index ab1b75aaf00a4ec5767ac29b8e0d74b7b1b28b19..6a6681087cd5dc0fee313c3b3f647d6094c59b55 100644
+--- a/vlib/v/tests/fns/imported_default_callback/selected/selected.v
++++ b/vlib/v/tests/fns/imported_default_callback/selected/selected.v
+@@ -11,3 +11,14 @@ pub:
+ 		return Event{ value: 73 }
+ 	}
+ }
++
++pub struct ClosureDefaults {
++pub:
++	on_event fn (&Event) int = fn (event &Event) int {
++		value := event.value
++		next := fn [value] () int {
++			return value + 1
++		}
++		return next()
++	}
++}
+diff --git a/vlib/v/transform/scoped_call_text_notd_v3_no_parallel_test.v b/vlib/v/transform/scoped_call_text_notd_v3_no_parallel_test.v
+index 7f41d0d3fde49bcbde7fddc163eecacc6eb09c37..5dcc7eb2ddd18c9fe8e6eae3d1be2559ce261673 100644
+--- a/vlib/v/transform/scoped_call_text_notd_v3_no_parallel_test.v
++++ b/vlib/v/transform/scoped_call_text_notd_v3_no_parallel_test.v
+@@ -73,3 +73,38 @@ fn test_scoped_overlay_names_publish_to_dense_and_sparse_master_caches() {
+ 		assert tc.resolved_fn_value_name(3)? == 'main.generated_value'
+ 	}
+ }
++
++fn test_scoped_capture_context_reaches_the_master() {
++	mut a := flat.FlatAst.new()
++	mut tc := types.TypeChecker.new(&a)
++	mut master := new_transformer(mut a, &tc, map[string]bool{})
++	mut helper := master.fork_worker(&a, tc.fork_for_parallel_transform(&a))
++	new_node_start := a.nodes.len
++	scope := transform_worker_scope_begin(true)
++	mut batch := helper.fork_scoped_batch_worker(&a, helper.tc.fork_for_parallel_transform(&a))
++	batch.add_fn_literal_capture_context('CaptureContext'.clone(), 'main', ['n'.clone()], {
++		'n': flat.source_type_int
++	})
++	transform_worker_scope_leave(scope)
++	helper.absorb_scoped_batch(batch, scope, new_node_start)
++	helper.promote_scoped_ast_storage(scope)
++	context_id := flat.source_type_id('CaptureContext')
++	helper_fields := helper.tc.structs[context_id] or { []types.StructField{} }
++	assert helper_fields.len == 1
++	assert !transform_scope_owns(scope, helper_fields.data)
++	assert !transform_scope_owns(scope, helper_fields[0].name.str)
++	for name in helper.generated_capture_contexts {
++		assert !transform_scope_owns(scope, name.str)
++	}
++	transform_worker_scope_free(scope)
++	// Other helpers can read the maps of the master while this one runs.
++	assert context_id !in master.structs
++	assert context_id !in tc.structs
++	master.merge_worker_used_fns(helper)
++	info := master.structs[context_id] or { StructInfo{} }
++	assert info.fields.map(it.name) == ['n']
++	fields := tc.structs[context_id] or { []types.StructField{} }
++	assert fields.map(it.name) == ['n']
++	assert fields[0].typ == types.Type(types.int_)
++	assert tc.struct_modules[context_id] == 'main'
++}
+diff --git a/vlib/v/transform/transform.v b/vlib/v/transform/transform.v
+index f2536fff8d4d71e8fe44d39617ccbd64452ee718..6b3fad4980e1f3a3d010f0ea69bf0159599a0a84 100644
+--- a/vlib/v/transform/transform.v
++++ b/vlib/v/transform/transform.v
+@@ -6657,11 +6657,18 @@ fn clone_struct_fields_owned(fields []types.StructField) []types.StructField {
+ }
+ 
+ // merge_worker_capture_contexts publishes closure context metadata created by
+-// monomorph workers. Their struct maps are private because peers can lift
+-// different literals concurrently.
++// monomorph workers and scoped batches. Their struct maps are private because
++// peers can lift different literals concurrently.
+ fn (mut t Transformer) merge_worker_capture_contexts(w &Transformer) {
+ 	if w.generated_capture_contexts.len == 0 { return }
++	// A batch is merged while other helpers run, and they can read the same maps.
++	if t.struct_maps_shared {
++		t.structs = t.structs.clone()
++		t.struct_maps_shared = false
++	}
+ 	for name in w.generated_capture_contexts {
++		// A helper passes the contexts of its batches on to its own parent.
++		t.generated_capture_contexts << name.clone()
+ 		name_id := source_type_id(name)
+ 		if info := w.structs[name_id] {
+ 			t.structs[name_id] = clone_struct_info_owned(info)
+@@ -6669,6 +6676,7 @@ fn (mut t Transformer) merge_worker_capture_contexts(w &Transformer) {
+ 	}
+ 	if isnil(t.tc) || isnil(w.tc) { return }
+ 	mut master_tc := unsafe { &types.TypeChecker(voidptr(t.tc)) }
++	master_tc.ensure_private_transform_structs()
+ 	for name in w.generated_capture_contexts {
+ 		name_id := source_type_id(name)
+ 		if fields := w.tc.structs[name_id] {
+@@ -13328,7 +13336,12 @@ fn (mut t Transformer) transform_fn_body(fn_idx int) {
+ 	defer { t.cur_fn_decl_idx = outer_fn_decl_idx }
+ 	old_fn_literal_owner := t.fn_literal_owner
+ 	old_fn_literal_count := t.fn_literal_count
+-	t.fn_literal_owner = if t.cur_module in ['', 'main'] { '' } else { fn_node.value }
++	// Helpers do not see the names that the others give, also not in the main module.
++	t.fn_literal_owner = if t.cur_module in ['', 'main'] && !t.literal_free_fn_body {
++		''
++	} else {
++		fn_node.value
++	}
+ 	t.fn_literal_count = 0
+ 	old_source_file := t.cur_fn_source_file
+ 	old_source_module := t.cur_fn_source_module
+diff --git a/vlib/v/transform/transform_parallel_notd_v3_no_parallel.v b/vlib/v/transform/transform_parallel_notd_v3_no_parallel.v
+index a8eb4ae0cdc29beb924a3c14f1e8e77caf7da76d..3063f10951ef5a64883dd8cbafbf9fcafe905886 100644
+--- a/vlib/v/transform/transform_parallel_notd_v3_no_parallel.v
++++ b/vlib/v/transform/transform_parallel_notd_v3_no_parallel.v
+@@ -3010,6 +3010,7 @@ fn (mut t Transformer) absorb_scoped_batch(batch &Transformer, scope voidptr, ne
+ 		t.clear_fn_return_name_cache()
+ 	}
+ 	t.merge_worker_signatures(batch)
++	t.merge_worker_capture_contexts(batch)
+ 	// Setters record writes to every pre-existing node, including nodes reached
+ 	// indirectly by generic lowering. Publish those and the appended region;
+ 	// scanning the growing AST after each batch makes publication quadratic.
