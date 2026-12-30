@@ -1,0 +1,10 @@
+rc=1
+main.v:9:6: error: cannot evaluate `$if` condition `low % 0 == 1`
+main.v:14:6: error: cannot evaluate `$if` condition `low / 0 == 0`
+main.v:19:6: error: cannot evaluate `$if` condition `low >>> 1 == 0`
+main.v:24:6: error: cannot evaluate `$if` condition `low << 31 == 0`
+main.v:29:6: error: cannot evaluate `$if` condition `low << 40 == 0`
+main.v:34:6: error: cannot evaluate `$if` condition `low * 2000000000 == 0`
+main.v:39:6: error: cannot evaluate `$if` condition `ratio / 0 > 1.0`
+main.v:44:6: error: cannot evaluate `$if` condition `low == 'x'`
+main.v:49:6: error: cannot evaluate `$if` condition `low == true`

@@ -1,0 +1,2 @@
+rc=1
+main.v:3:5: error: cannot evaluate `$if` condition `(cfg.Num is string) && (cfg.size == 5)`

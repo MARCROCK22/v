@@ -1,0 +1,3 @@
+rc=1
+main.v:9:6: error: cannot evaluate `$if` condition `low`
+main.v:14:6: error: cannot evaluate `$if` condition `!low`

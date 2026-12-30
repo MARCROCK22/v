@@ -1,0 +1,1 @@
+rm -f err.txt; "$V" $F run . 2> err.txt; echo "rc=$?"; grep -ao 'error: five' err.txt | sort -u

@@ -1,0 +1,1 @@
+cp main.v before; "$V" fmt -w main.v > /dev/null 2>&1; cmp -s before main.v && echo same || diff before main.v; "$V" $F run .

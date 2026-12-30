@@ -1,0 +1,3 @@
+rc=1
+main.v:5:5: error: cannot evaluate `$if` condition `cfg.level == 4`
+main.v:17:1: error: invalid expression: unexpected token `}`

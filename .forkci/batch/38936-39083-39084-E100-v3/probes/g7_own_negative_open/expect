@@ -1,0 +1,4 @@
+rc=1
+main.v:8:5: error: cannot evaluate `$if` condition `low % 0 == 1`
+main.v:14:5: error: cannot evaluate `$if` condition `low >>> 1 == 0`
+main.v:20:5: error: cannot evaluate `$if` condition `low << 40 == 0`

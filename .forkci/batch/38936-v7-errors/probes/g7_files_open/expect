@@ -1,0 +1,2 @@
+rc=1
+b.v:9:5: error: cannot evaluate `$if` condition `low >>> 1 == 0`

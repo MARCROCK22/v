@@ -1,0 +1,2 @@
+rc=1
+lib/lib.v:5:5: error: cannot evaluate `$if` condition `cfg.level == 4`

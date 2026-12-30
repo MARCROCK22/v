@@ -1,0 +1,4 @@
+rc=1
+main.v:8:6: error: cannot evaluate `$if` condition `cfg.size in ['x']`
+main.v:13:6: error: cannot evaluate `$if` condition `low in ['x']`
+main.v:18:6: error: cannot evaluate `$if` condition `cfg.made in [5]`

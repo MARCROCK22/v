@@ -1,0 +1,12 @@
+rc=1
+main.v:6:6: error: cannot evaluate `$if` condition `cfg.size % 0 == 1`
+main.v:11:6: error: cannot evaluate `$if` condition `cfg.level < 4`
+main.v:16:6: error: cannot evaluate `$if` condition `cfg.size << 30 == 0`
+main.v:21:6: error: cannot evaluate `$if` condition `cfg.size << 40 == 0`
+main.v:26:6: error: cannot evaluate `$if` condition `cfg.big * cfg.big == 0`
+main.v:36:6: error: cannot evaluate `$if` condition `cfg.size ** -1 == 0`
+main.v:46:6: error: cannot evaluate `$if` condition `cfg.minus >>> 1 == 0`
+main.v:51:6: error: cannot evaluate `$if` condition `cfg.ratio / 0 > 1.0`
+main.v:56:6: error: cannot evaluate `$if` condition `cfg.doubled & 2 == 2`
+main.v:61:6: error: cannot evaluate `$if` condition `cfg.level & 4 == 4`
+main.v:66:6: error: cannot evaluate `$if` condition `cfg.made + 1 == 6`

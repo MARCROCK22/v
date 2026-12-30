@@ -1,0 +1,2 @@
+rc=1
+main.v:8:18: error: cannot evaluate `$if` condition `low % 0 == 1`

@@ -1,0 +1,1 @@
+error: cannot evaluate `$if` condition `cfg.sum == '23'` at compile time; use a runtime `if` instead

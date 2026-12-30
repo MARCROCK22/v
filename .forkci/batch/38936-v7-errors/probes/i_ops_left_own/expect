@@ -1,0 +1,6 @@
+rc=1
+main.v:28:6: error: cannot evaluate `$if` condition `level < 4`
+main.v:63:6: error: cannot evaluate `$if` condition `minus >>> 1 == 0`
+main.v:73:6: error: cannot evaluate `$if` condition `doubled & 2 == 2`
+main.v:78:6: error: cannot evaluate `$if` condition `level & 4 == 4`
+main.v:83:6: error: cannot evaluate `$if` condition `made + 1 == 6`

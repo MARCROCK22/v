@@ -1,0 +1,2 @@
+rc=1
+main.v:17:6: error: cannot evaluate `$if` condition `size % 0 == 0`
