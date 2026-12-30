@@ -1,0 +1,1 @@
+"$V" $F -shared -o out ./lib/app/zone; echo "rc $?"; nm -D --defined-only out.so | awk '{print $3}' | grep -i -E "zone|exported" | sort | head -30
