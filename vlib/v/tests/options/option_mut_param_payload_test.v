@@ -166,3 +166,79 @@ fn test_mut_option_struct_alias_param() {
 	set_struct_alias(mut a)
 	assert struct_alias_name(mut a) == 'alias'
 }
+
+struct Listed {
+mut:
+	list []int
+}
+
+fn narrowed_ints_text(mut a ?[]int) string {
+	if a != none {
+		println(a)
+		a << 3
+		return '${a}'
+	}
+	return 'none'
+}
+
+fn guarded_ints_text(mut a ?[]int) string {
+	if a == none {
+		return 'none'
+	}
+	return '${a}'
+}
+
+fn narrowed_map_text(mut a ?map[string]int) string {
+	if a != none {
+		return '${a}'
+	}
+	return 'none'
+}
+
+fn narrowed_fixed_text(mut a ?[2]int) string {
+	if a != none {
+		return '${a}'
+	}
+	return 'none'
+}
+
+fn narrowed_ints_str(mut a ?[]int) string {
+	if a != none {
+		return a.str()
+	}
+	return 'none'
+}
+
+fn narrowed_fixed_str(mut a ?[2]int) string {
+	if a == none {
+		return 'none'
+	}
+	return a.str()
+}
+
+fn narrowed_field_text(mut a ?Listed) string {
+	if a != none {
+		a.list << 9
+		return '${a.list}'
+	}
+	return 'none'
+}
+
+fn test_narrowed_mut_option_param_as_text() {
+	mut ints := ?[]int([1, 2])
+	assert narrowed_ints_text(mut ints) == '[1, 2, 3]'
+	assert guarded_ints_text(mut ints) == '[1, 2, 3]'
+	assert narrowed_ints_str(mut ints) == '[1, 2, 3]'
+	mut m := ?map[string]int({
+		'a': 1
+	})
+	assert narrowed_map_text(mut m) == "{'a': 1}"
+	mut f := ?[2]int([1, 2]!)
+	assert narrowed_fixed_text(mut f) == '[1, 2]'
+	assert narrowed_fixed_str(mut f) == '[1, 2]'
+	mut l := ?Listed(Listed{[1]})
+	assert narrowed_field_text(mut l) == '[1, 9]'
+	mut no_ints := ?[]int(none)
+	assert narrowed_ints_text(mut no_ints) == 'none'
+	assert guarded_ints_text(mut no_ints) == 'none'
+}

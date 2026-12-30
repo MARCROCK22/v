@@ -8287,12 +8287,16 @@ fn (g &FlatGen) usable_expr_type_reference_uncached(id flat.NodeId) &types.Type 
 					return g.tc.intern_type_reference(typ)
 				}
 			}
+			// The module in `mod.name` has no type, even if a constant is named `mod`.
+			if !is_local && g.selector_base_names_import(id, node) {
+				return g.tc.intern_type_reference(types.Type(types.Unknown{}))
+			}
 			if is_local {
 				if typ := g.global_type_for_ident(node.value) {
 					return g.tc.intern_type_reference(typ)
 				}
 			}
-			if typ := g.const_ident_type(node.value) {
+			if typ := g.const_ident_type(node) {
 				return g.tc.intern_type_reference(typ)
 			}
 			if typ := g.fn_value_type_for_ident(node.value) {
@@ -8302,7 +8306,7 @@ fn (g &FlatGen) usable_expr_type_reference_uncached(id flat.NodeId) &types.Type 
 		if node.kind == .selector && node.children_count > 0 {
 			base_node := g.a.child_node(node, 0)
 			if base_node.kind == .ident {
-				if storage := g.current_module_selector_const_name(base_node.value, node.value) {
+				if storage := g.current_module_selector_const_name(base_node.value, node.value, node) {
 					if typ := g.tc.const_types[storage] {
 						if typ !is types.Unknown && typ !is types.Void {
 							return g.tc.intern_type_reference(typ)

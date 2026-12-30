@@ -105,3 +105,44 @@ fn test_variadic_options_to_sumtype_array() {
 	elems := new_elems(0, none, 2)
 	assert '${elems}' == '[Elem(0), Elem(Empty{}), Elem(2)]'
 }
+
+fn matched_id_text(id ?Id) string {
+	if id != none {
+		match id {
+			int { return 'int ${id}' }
+			string { return 'string ${id}' }
+			Null { return 'null ${id}' }
+		}
+	}
+	return 'none'
+}
+
+fn test_interpolation_of_a_matched_option_payload() {
+	assert matched_id_text(Id(7)) == 'int 7'
+	assert matched_id_text(Id('a')) == 'string a'
+	assert matched_id_text(Id(Null{})) == 'null Null{}'
+	assert matched_id_text(none) == 'none'
+}
+
+struct IdHolder {
+	id ?Id
+}
+
+fn (h IdHolder) text() string {
+	if h.id != none {
+		if h.id is int {
+			return 'int ${h.id:03}'
+		}
+	}
+	return 'other'
+}
+
+fn test_interpolation_of_a_narrowed_option_field() {
+	assert IdHolder{
+		id: Id(7)
+	}.text() == 'int 007'
+	assert IdHolder{
+		id: Id('a')
+	}.text() == 'other'
+	assert IdHolder{}.text() == 'other'
+}

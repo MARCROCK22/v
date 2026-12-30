@@ -457,13 +457,13 @@ fn (mut t Transformer) lower_array_init_to_runtime(id NodeId, node Node) NodeId 
 	if t.is_fixed_array_type(clean_value_id) && !is_array_type(node.typ) {
 		return id
 	}
-	elem_type := (if is_array_type(node.typ) {
+	elem_type := t.written_type_name(id, (if is_array_type(node.typ) {
 		raw_base(node.typ)
 	} else if !elem_value_shape.has(.array_type) && clean_value_shape.has(.array_type) {
 		raw_base(clean_value_id)
 	} else {
 		elem_value_id
-	})
+	}))
 	mut len_expr := t.make_int_literal(0)
 	mut cap_expr := t.make_int_literal(0)
 	mut init_expr := flat.empty_node
@@ -1192,7 +1192,7 @@ fn (mut t Transformer) fixed_array_len_value(fixed_type_id u32) ?int {
 	syntax := source_type_syntax(length_id)
 	if syntax.decimal() { return syntax.decimal_value() }
 	if !isnil(t.tc) {
-		return t.tc.const_int_value_in_module(source_type_name(length_id), t.cur_module, []string{}) or { none }
+		return t.const_length_value(length_id) or { none }
 	}
 	return none
 }
@@ -2469,7 +2469,8 @@ fn (t &Transformer) normalize_type_alias_chain(typ_id u32) u32 {
 	if current == typ_id { return typ_id }
 	mut seen := map[u32]bool{}
 	seen[typ_id] = true
-	for {
+	// Two aliases that name each other in containers give a new type in each step.
+	for _ in 0 .. 64 {
 		if current in seen { break }
 		seen[current] = true
 		next := t.normalize_type_alias(current)
@@ -3320,11 +3321,22 @@ fn (mut t Transformer) materialize_array_callback(id NodeId, prefix string) (Nod
 	return callback_ident, setup
 }
 
+// make_callback_call calls the function or the function value `name` with an array element. A
+// constant needs the name of its module, and it is no function declaration that the call can be
+// resolved to.
+fn (mut t Transformer) make_callback_call(name string, elem NodeId, type_id u32) NodeId {
+	if t.var_type(name) == 0 && t.module_const_is_callee(name, t.cur_module) {
+		return t.make_call_expr_typed(t.make_ident('${t.cur_module}.${name}'), [elem], type_id)
+	}
+	return t.make_call_typed(name, [elem], type_id)
+}
+
 // array_receiver_raw_elem_type is the element type of the receiver of the array method
 // `fn_node` as the source names it, when that is an alias of `elem_type`: `UUID` for a
 // `[]UUID`, whose elements are lowered as `[16]u8`. An element bound with the alias keeps
-// the methods of the alias, like its own `str`. Otherwise it is `elem_type`.
-fn (t &Transformer) array_receiver_raw_elem_type(fn_node Node, elem_type_id u32) u32 {
+// the methods of the alias, like its own `str`. It is also a container whose text uses the
+// `str` method of an alias, like `[]UUID` for a `[][]UUID`. Otherwise it is `elem_type`.
+fn (mut t Transformer) array_receiver_raw_elem_type(fn_node Node, elem_type_id u32) u32 {
 	if fn_node.children_count == 0 { return elem_type_id }
 	receiver := t.first_child(fn_node)
 	mut raw := t.raw_var_type_for_expr(receiver) or { u32(0) }
@@ -3341,6 +3353,10 @@ fn (t &Transformer) array_receiver_raw_elem_type(fn_node Node, elem_type_id u32)
 		raw = t.raw_checker_node_type(receiver)
 	}
 	raw = t.trim_pointer_type(raw)
+	// The type of a call can lack the alias, or still name a type parameter.
+	lowered := if t.is_fixed_array_type(raw) { raw } else { array_of(elem_type_id) }
+	named := t.type_with_element_aliases(receiver, lowered, raw)
+	if named != lowered { raw = named }
 	raw_elem := if is_array_type(raw) {
 		t.array_elem_type(raw)
 	} else if has_shape(raw, .leading_bracket) {
@@ -3348,7 +3364,12 @@ fn (t &Transformer) array_receiver_raw_elem_type(fn_node Node, elem_type_id u32)
 	} else {
 		u32(0)
 	}
-	if raw_elem == 0 || raw_elem == elem_type_id || !t.is_type_alias_name(raw_elem)
+	if raw_elem == 0 || raw_elem == elem_type_id { return elem_type_id }
+	if t.type_uses_alias_str_method(raw_elem)
+		&& t.normalize_type_alias_chain(raw_elem) == t.normalize_type_alias_chain(elem_type_id) {
+		return raw_elem
+	}
+	if !t.is_type_alias_name(raw_elem)
 		|| t.normalize_type_alias(raw_elem) != t.normalize_type_alias(elem_type_id) {
 		return elem_type_id
 	}
@@ -3399,7 +3420,7 @@ fn (mut t Transformer) transform_array_predicate(predicate_id NodeId, default_el
 	saved_pending := t.take_pending()
 	mut callback_setup := []NodeId{}
 	predicate := if predicate_fn_name.len > 0 {
-		t.make_call_typed(predicate_fn_name, [t.make_ident(elem_name)], flat.source_type_bool)
+		t.make_callback_call(predicate_fn_name, t.make_ident(elem_name), flat.source_type_bool)
 	} else if predicate_is_fn_value || predicate_allocates_closure {
 		fn_value, setup := t.materialize_array_callback(predicate_id, prefix)
 		callback_setup = setup.clone()
@@ -3511,7 +3532,7 @@ fn (mut t Transformer) lower_array_filter_call(node Node, fn_node Node, base_typ
 	saved_pending := t.take_pending()
 	mut callback_setup := []NodeId{}
 	predicate := if predicate_fn_name.len > 0 {
-		t.make_call_typed(predicate_fn_name, [t.make_ident(elem_name)], flat.source_type_bool)
+		t.make_callback_call(predicate_fn_name, t.make_ident(elem_name), flat.source_type_bool)
 	} else if predicate_is_fn_value || predicate_allocates_closure {
 		fn_value, setup := t.materialize_array_callback(predicate_id, 'filter_callback')
 		callback_setup = setup.clone()
@@ -3696,7 +3717,7 @@ fn (mut t Transformer) lower_array_map_call(node Node, fn_node Node, base_type_i
 		t.pointer_value_rvalues[elem_name] = true
 	}
 	mapped_expr := if map_fn_name.len > 0 {
-		t.make_call_typed(map_fn_name, [t.make_ident(elem_name)], result_elem_type)
+		t.make_callback_call(map_fn_name, t.make_ident(elem_name), result_elem_type)
 	} else if map_expr_is_fn_value || map_callback_allocates_closure {
 		fn_value, setup := t.materialize_array_callback(map_expr_id, 'map_callback')
 		callback_setup = setup.clone()
@@ -7077,7 +7098,7 @@ fn (t &Transformer) array_sort_alias_less(elem_type_id u32, raw_elem_type_id u32
 		|| !t.is_type_alias_name(t.trim_pointer_type(raw_elem_type_id)) {
 		return none
 	}
-	return t.struct_operator_call_info_any(t.trim_pointer_type(raw_elem_type_id), .lt)
+	return t.struct_operator_call_info(t.trim_pointer_type(raw_elem_type_id), .lt)
 }
 
 // struct_operator_call calls the operator `info` on `lhs` and `rhs`.
@@ -7115,7 +7136,7 @@ fn (mut t Transformer) array_sort_simple_operator_expr(node Node, cur NodeId, pr
 	} else if raw_elem_type_id != 0 && raw_elem_type_id != elem_type_id
 		&& t.is_type_alias_name(t.trim_pointer_type(raw_elem_type_id)) {
 		// The elements are an alias, lowered as its base type: `UUID` as `[16]u8`.
-		t.struct_operator_call_info_any(t.trim_pointer_type(raw_elem_type_id), node.op) or {
+		t.struct_operator_call_info(t.trim_pointer_type(raw_elem_type_id), node.op) or {
 			return none
 		}
 	} else {

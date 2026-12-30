@@ -71,3 +71,65 @@ fn test_anon_fn_statement_returning_thread_with_multi_returns() {
 	}(1).wait()
 	assert a == 1 && b == 2
 }
+
+fn get_strings() []string {
+	return ['a', 'b']
+}
+
+fn get_counts() map[string]int {
+	return {
+		'a': 1
+	}
+}
+
+fn start_strings() thread []string {
+	return spawn get_strings()
+}
+
+fn start_counts() thread map[string]int {
+	return spawn get_counts()
+}
+
+fn twice[T](x T) []T {
+	return [x, x]
+}
+
+fn start_twice[T](x T) thread []T {
+	return spawn twice[T](x)
+}
+
+fn wait_for[T](t thread []T) []T {
+	return t.wait()
+}
+
+struct ThreadsOfContainers {
+	strings thread []string
+	counts  thread map[string]int
+}
+
+fn test_threads_with_arrays_and_maps() {
+	t := start_strings()
+	strings := t.wait()
+	assert strings == ['a', 'b']
+	c := start_counts()
+	counts := c.wait()
+	assert counts['a'] == 1
+	threads := ThreadsOfContainers{
+		strings: start_strings()
+		counts:  start_counts()
+	}
+	field_strings := threads.strings.wait()
+	assert field_strings == ['a', 'b']
+	field_counts := threads.counts.wait()
+	assert field_counts['a'] == 1
+}
+
+fn test_threads_with_arrays_in_generic_functions() {
+	strings := wait_for(start_strings())
+	assert strings == ['a', 'b']
+	numbers := wait_for(start_twice(3))
+	assert numbers == [3, 3]
+	t := start_twice('c')
+	texts := t.wait()
+	assert texts == ['c', 'c']
+}

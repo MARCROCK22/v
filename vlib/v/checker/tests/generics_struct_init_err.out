@@ -19,13 +19,6 @@ vlib/v/checker/tests/generics_struct_init_err.vv:67:23: error: could not infer g
       |                          ~~~~~~~
    68 |     assert ret == -6
    69 | }
-vlib/v/checker/tests/generics_struct_init_err.vv:44:25: error: could not infer generic type `T` in call to `call`
-   42 | 
-   43 | fn holder_call_12[T](func T, a int) int {
-   44 |     return FnHolder1{func}.call(a)
-      |                            ~~~~~~~
-   45 | }
-   46 |
 vlib/v/checker/tests/generics_struct_init_err.vv:48:25: error: could not infer generic type `T` in call to `call`
    46 | 
    47 | fn holder_call_22[T](func T, a int) int {

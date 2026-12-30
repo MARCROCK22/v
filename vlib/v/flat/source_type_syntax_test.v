@@ -89,6 +89,22 @@ fn test_source_type_syntax_retains_permissive_query_boundaries() {
 	]
 }
 
+fn test_source_type_syntax_thread_payload_is_no_application() {
+	for text in ['thread []T', 'thread ?[]T', 'thread !&[]T', 'thread chan []T', 'thread map[K]V',
+		'thread fn (int) []T'] {
+		syntax := source_type_syntax(source_type_id(text))
+		assert syntax.kind() == .thread, text
+		assert !syntax.generic_app_valid(), text
+	}
+	// The checker rebuilds the signatures of generic calls from the text with this view.
+	assert source_type_syntax(source_type_id('thread []T')).application_valid()
+	boxed := source_type_syntax(source_type_id('thread Box[T]'))
+	assert boxed.kind() == .thread
+	assert boxed.application_valid()
+	assert boxed.generic_app_valid()
+	assert boxed.generic_app_args() == [source_type_id('T')]
+}
+
 fn test_source_type_syntax_parameter_normalization() {
 	cases := ['mut value &Dog', 'value []T', 'mut []T', 'shared Thing', 'arg fn (int) int', 'int']
 	expected := ['&&Dog', '[]T', '&[]T', 'shared Thing', 'fn (int) int', 'int']

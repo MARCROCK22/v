@@ -1319,9 +1319,14 @@ fn (mut t Transformer) lower_indexed_for_in(id NodeId, node Node, key_id NodeId,
 	}
 	mut elem_type := t.infer_for_in_elem_type(actual_iter_type, node)
 	if elem_type == 0 { return [id] }
+	mut named_elem_type := u32(0)
 	if declared_elem_id := t.declared_for_in_elem_type(container_id, node) {
 		if t.normalize_type_alias(declared_elem_id) == t.normalize_type_alias(elem_type) {
 			elem_type = declared_elem_id
+		} else {
+			// `type Ids = []Id` is an alias around another one: the element is lowered as
+			// `[]int`, but its text is the one of `Ids`.
+			named_elem_type = t.type_naming_str_aliases(declared_elem_id, elem_type) or { u32(0) }
 		}
 	}
 	mut idx_name := key.value
@@ -1428,6 +1433,7 @@ fn (mut t Transformer) lower_indexed_for_in(id NodeId, node Node, key_id NodeId,
 		index_decls << t.make_guard_value_decls(key.value, t.make_ident(idx_name), flat.source_type_int)
 	}
 	elem_decls := t.make_guard_value_decls(elem_name, elem_expr, elem_var_type)
+	if named_elem_type != 0 { t.name_container_variable(elem_name, named_elem_type) }
 	mut transformed_body := []NodeId{}
 	if elem_is_mut && elem_needs_ref {
 		had_pointer_value_lvalue := t.pointer_value_lvalues[elem_name] or { false }
@@ -1887,7 +1893,7 @@ fn (mut t Transformer) make_for_in_fixed_array_len_expr(source_id u32) NodeId {
 	if length_syntax.decimal() { return t.make_int_literal(length_syntax.decimal_value()) }
 	len_text := source_type_name(length_id)
 	if !isnil(t.tc) {
-		if v := t.tc.const_int_value(len_text, []string{}) {
+		if v := t.const_length_value(length_id) {
 			return t.make_int_literal(v)
 		}
 	}

@@ -1,0 +1,28 @@
+vlib/v/checker/tests/const_mut_arg_err.vv:30:11: error: cannot modify constant `items`
+   28 | 
+   29 | fn main() {
+   30 |     grow(mut items[0])
+      |              ~~~~~
+   31 |     grow(mut limits.item)
+   32 |     fill(mut limits.sides)
+vlib/v/checker/tests/const_mut_arg_err.vv:31:11: error: cannot modify constant `limits`
+   29 | fn main() {
+   30 |     grow(mut items[0])
+   31 |     grow(mut limits.item)
+      |              ~~~~~~
+   32 |     fill(mut limits.sides)
+   33 |     items[0].add_to(mut items[0])
+vlib/v/checker/tests/const_mut_arg_err.vv:32:11: error: cannot modify constant `limits`
+   30 |     grow(mut items[0])
+   31 |     grow(mut limits.item)
+   32 |     fill(mut limits.sides)
+      |              ~~~~~~
+   33 |     items[0].add_to(mut items[0])
+   34 |     unsafe { grow(mut items[0]) }
+vlib/v/checker/tests/const_mut_arg_err.vv:33:22: error: cannot modify constant `items`
+   31 |     grow(mut limits.item)
+   32 |     fill(mut limits.sides)
+   33 |     items[0].add_to(mut items[0])
+      |                         ~~~~~
+   34 |     unsafe { grow(mut items[0]) }
+   35 |     println(items)

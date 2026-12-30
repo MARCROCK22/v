@@ -1242,7 +1242,7 @@ fn (tc &TypeChecker) comptime_static_enum_field_value(id flat.NodeId, enum_modul
 			}
 		}
 		.ident {
-			if value := tc.const_int_value_in_module(node.value, enum_module, []string{}) {
+			if value := tc.comptime_enum_const_value(node.value, enum_module, mut resolving) {
 				return value
 			}
 			return tc.comptime_static_enum_field_ref_value(node.value, enum_module, enum_name, mut field_values, field_exprs, mut resolving) or { return none }
@@ -1271,12 +1271,18 @@ fn (tc &TypeChecker) comptime_static_enum_field_value(id flat.NodeId, enum_modul
 		}
 		.prefix {
 			value := tc.comptime_static_enum_field_value(tc.first_child_id(&node)?, enum_module, enum_name, mut field_values, field_exprs, mut resolving) or { return none }
-			return match node.op {
+			result := match node.op {
 				.minus { -value }
 				.plus { value }
 				.bit_not { ~value }
-				else { none }
+				else { return none }
 			}
+			// A narrow result wraps in the type of its operand, like the run-time operation.
+			typ := unalias_type(tc.comptime_enum_local_expr_type(id, map[string]Type{})).source_type_id()
+			if comptime_enum_arith_wraps_in_type(typ) {
+				return comptime_enum_integer_cast(result, typ)
+			}
+			return result
 		}
 		.infix {
 			if node.children_count < 2 {
@@ -1305,6 +1311,9 @@ fn (tc &TypeChecker) comptime_static_enum_field_value(id flat.NodeId, enum_modul
 		.selector {
 			if field := tc.comptime_static_enum_selector_ref_field(id, enum_module, enum_name) {
 				return tc.comptime_static_enum_field_ref_value(field, enum_module, enum_name, mut field_values, field_exprs, mut resolving)
+			}
+			if value := tc.comptime_enum_module_const_value(&node, enum_module, mut resolving) {
+				return value
 			}
 			prefix := tc.comptime_static_enum_selector_base_text(tc.a.child(&node, 0))
 			file := if source := tc.a.source_files[node.pos.id] { source.name } else { tc.cur_file }
@@ -1340,6 +1349,76 @@ fn (tc &TypeChecker) comptime_static_enum_field_value(id flat.NodeId, enum_modul
 	}
 
 	return none
+}
+
+// comptime_enum_module_const_value folds `mod.name`, a constant that an enum value or an enum
+// helper reads through a module. The imports of the file that contains it decide what `mod` is.
+pub fn (tc &TypeChecker) comptime_enum_module_const_value(selector &flat.Node, enum_module string, mut resolving map[string]bool) ?i64 {
+	base := tc.child_of_kind(selector, 0, .ident)?
+	file := if source := tc.a.source_files[selector.pos.id] { source.name } else { tc.cur_file }
+	module_name := tc.file_imports[file_import_key(file, base.value)] or {
+		own_name := if is_main_module_name(enum_module) {
+			'main'
+		} else {
+			enum_module.all_after_last('.')
+		}
+		if base.value != own_name {
+			return none
+		}
+		return tc.comptime_enum_const_value(selector.value, enum_module, mut resolving)
+	}
+	return tc.comptime_enum_const_value('${module_name}.${selector.value}', enum_module, mut resolving)
+}
+
+// comptime_enum_const_value folds a constant that an enum value reads. `name` is its name in
+// `module_name`, or its key: the transformer writes `m.size` in place of the name `size`, and
+// an import alias `m` of another module does not change that key. The initializer is evaluated
+// with its integer types, so the value of a u64 constant is not read as signed. `resolving`
+// ends a cycle of constants and enum values.
+pub fn (tc &TypeChecker) comptime_enum_const_value(name string, module_name string, mut resolving map[string]bool) ?i64 {
+	mut key := name
+	if name.contains('.') {
+		key = tc.main_const_key(name) or { name }
+	} else {
+		// Most plain names in an enum value are names of its fields.
+		if tc.const_expr_short_names_count == tc.const_exprs.len
+			&& const_eval_plain_identifier(name) && name !in tc.const_expr_short_names {
+			return none
+		}
+		key, _ = tc.const_decl_key_in_module(name, module_name, []string{}) or { return none }
+	}
+	expr_id := tc.const_exprs[key] or { return none }
+	const_type := tc.const_types[key] or { return none }
+	const_module := tc.const_modules[key] or { module_name }
+	file := tc.const_files[key] or { tc.cur_file }
+	view := if tc.cur_file == file && tc.cur_module == const_module {
+		tc
+	} else {
+		tc.fork_type_parse_view(file, const_module)
+	}
+	// The keys of enum fields in `resolving` have no space.
+	resolving_key := 'const ${key}'
+	if resolving[resolving_key] {
+		return none
+	}
+	resolving[resolving_key] = true
+	value := view.comptime_static_enum_local_expr_value(expr_id, map[string]i64{}, map[string]Type{}, const_module, true, mut resolving) or {
+		resolving.delete(resolving_key)
+		return none
+	}
+	resolving.delete(resolving_key)
+	return comptime_enum_const_value_in_type(value, const_type)
+}
+
+// comptime_enum_const_value_in_type converts a part of a constant to its type. It gives none for
+// a type whose values are not integers of at most 64 bits.
+fn comptime_enum_const_value_in_type(value i64, typ &Type) ?i64 {
+	clean := unalias_type(typ)
+	if clean is Unknown || clean is Enum {
+		return value
+	}
+	_ := const_integer_bit_width(clean) or { return none }
+	return comptime_enum_integer_cast(value, clean.source_type_id())
 }
 
 // comptime_enum_call_value folds an enum helper using its checked declaration context.
@@ -1424,13 +1503,13 @@ fn (tc &TypeChecker) comptime_static_enum_call_value(id flat.NodeId, enum_module
 	for i in 0 .. fn_node.children_count {
 		stmt := tc.a.child_node(fn_node, i)
 		if stmt.kind in [.decl_assign, .assign] {
-			if !helper.comptime_static_enum_update_locals(stmt, mut locals, mut local_types, decl.mod) {
+			if !helper.comptime_static_enum_update_locals(stmt, mut locals, mut local_types, decl.mod, mut resolving) {
 				return none
 			}
 			continue
 		}
 		if stmt.kind == .return_stmt && stmt.children_count > 0 {
-			value := helper.comptime_static_enum_local_expr_value(tc.a.child(stmt, 0), locals, local_types, decl.mod) or { return none }
+			value := helper.comptime_static_enum_local_expr_value(tc.a.child(stmt, 0), locals, local_types, decl.mod, false, mut resolving) or { return none }
 			return comptime_enum_integer_cast(value, unalias_type(helper.parse_type(fn_node.typ)).source_type_id())
 		}
 	}
@@ -1528,13 +1607,13 @@ fn (tc &TypeChecker) comptime_static_enum_helper_decl(id flat.NodeId, enum_modul
 	return decl
 }
 
-fn (tc &TypeChecker) comptime_static_enum_update_locals(stmt flat.Node, mut locals map[string]i64, mut local_types map[string]Type, enum_module string) bool {
+fn (tc &TypeChecker) comptime_static_enum_update_locals(stmt flat.Node, mut locals map[string]i64, mut local_types map[string]Type, enum_module string, mut resolving map[string]bool) bool {
 	if stmt.children_count != 2 || (stmt.kind == .assign && stmt.op != .assign) {
 		return false
 	}
 	lhs := tc.binding_ident(tc.a.child(stmt, 0)) or { return false }
 	rhs_id := tc.a.child(stmt, 1)
-	value := tc.comptime_static_enum_local_expr_value(rhs_id, locals, local_types, enum_module) or { return false }
+	value := tc.comptime_static_enum_local_expr_value(rhs_id, locals, local_types, enum_module, false, mut resolving) or { return false }
 	typ := if stmt.kind == .decl_assign {
 		tc.comptime_enum_local_expr_type(rhs_id, local_types)
 	} else {
@@ -1545,7 +1624,9 @@ fn (tc &TypeChecker) comptime_static_enum_update_locals(stmt flat.Node, mut loca
 	return true
 }
 
-fn (tc &TypeChecker) comptime_static_enum_local_expr_value(id flat.NodeId, locals map[string]i64, local_types map[string]Type, enum_module string) ?i64 {
+// comptime_static_enum_local_expr_value folds an expression in the body of an enum helper, or,
+// with `in_const`, in the initializer of a constant.
+fn (tc &TypeChecker) comptime_static_enum_local_expr_value(id flat.NodeId, locals map[string]i64, local_types map[string]Type, enum_module string, in_const bool, mut resolving map[string]bool) ?i64 {
 	node := tc.checked_node(id)?
 	match node.kind {
 		.int_literal {
@@ -1555,18 +1636,26 @@ fn (tc &TypeChecker) comptime_static_enum_local_expr_value(id flat.NodeId, local
 			if value := locals[node.value] {
 				return value
 			}
-			return i64(tc.const_int_value_in_module(node.value, enum_module, []string{}) or { return none })
+			return tc.comptime_enum_const_value(node.value, enum_module, mut resolving)
 		}
-		.paren, .cast_expr {
-			value := tc.comptime_static_enum_local_expr_value(tc.first_child_id(node)?, locals, local_types, enum_module) or { return none }
-			return if node.kind == .cast_expr {
-				comptime_enum_integer_cast(value, unalias_type(tc.parse_type(node.source_value_id())).source_type_id())
-			} else {
-				value
+		.selector {
+			if value := tc.comptime_enum_module_const_value(node, enum_module, mut resolving) {
+				return value
 			}
 		}
+		.paren, .cast_expr {
+			value := tc.comptime_static_enum_local_expr_value(tc.first_child_id(node)?, locals, local_types, enum_module, in_const, mut resolving) or { return none }
+			if node.kind == .paren {
+				return value
+			}
+			cast_type := unalias_type(tc.parse_type(node.source_value_id()))
+			if in_const {
+				return comptime_enum_const_value_in_type(value, cast_type)
+			}
+			return comptime_enum_integer_cast(value, cast_type.source_type_id())
+		}
 		.prefix {
-			value := tc.comptime_static_enum_local_expr_value(tc.first_child_id(node)?, locals, local_types, enum_module) or { return none }
+			value := tc.comptime_static_enum_local_expr_value(tc.first_child_id(node)?, locals, local_types, enum_module, in_const, mut resolving) or { return none }
 			result := match node.op {
 				.plus { value }
 				.minus { -value }
@@ -1582,8 +1671,8 @@ fn (tc &TypeChecker) comptime_static_enum_local_expr_value(id flat.NodeId, local
 			if node.children_count < 2 {
 				return none
 			}
-			left := tc.comptime_static_enum_local_expr_value(tc.a.child(node, 0), locals, local_types, enum_module) or { return none }
-			right := tc.comptime_static_enum_local_expr_value(tc.a.child(node, 1), locals, local_types, enum_module) or { return none }
+			left := tc.comptime_static_enum_local_expr_value(tc.a.child(node, 0), locals, local_types, enum_module, in_const, mut resolving) or { return none }
+			right := tc.comptime_static_enum_local_expr_value(tc.a.child(node, 1), locals, local_types, enum_module, in_const, mut resolving) or { return none }
 			result_type := unalias_type(tc.comptime_enum_local_expr_type(id, local_types)).source_type_id()
 			typ := if node.op in [.right_shift, .right_shift_unsigned] {
 				unalias_type(tc.comptime_enum_local_expr_type(tc.a.child(node, 0), local_types)).source_type_id()
@@ -1593,10 +1682,17 @@ fn (tc &TypeChecker) comptime_static_enum_local_expr_value(id flat.NodeId, local
 			result := comptime_enum_infix(node.op, left, right, typ) or { return none }
 			return comptime_enum_integer_cast(result, result_type)
 		}
-		else {
-			return none
-		}
+		else {}
 	}
+	if !in_const {
+		return none
+	}
+	// A constant can also be a member of an enum, a character or the size of a type.
+	if node.kind in [.selector, .enum_val] {
+		text := if node.kind == .selector { tc.source_text_for_node(id) } else { node.value }
+		return i64(tc.const_int_enum_selector_value_resolving(text, mut resolving) or { return none })
+	}
+	return i64(tc.const_int_expr(id, enum_module, []string{}) or { return none })
 }
 
 // Division uses the promoted expression type. Right shifts use the left operand type.
@@ -1654,6 +1750,9 @@ fn (tc &TypeChecker) comptime_enum_local_expr_type(id flat.NodeId, local_types m
 	if typ := tc.expr_type(id) {
 		return typ
 	}
+	if typ := tc.comptime_enum_const_type(node) {
+		return typ
+	}
 	if node.kind == .infix && node.children_count >= 2 {
 		left_id := tc.a.child(node, 0)
 		right_id := tc.a.child(node, 1)
@@ -1671,6 +1770,28 @@ fn (tc &TypeChecker) comptime_enum_local_expr_type(id flat.NodeId, local_types m
 		return infix_integer_promotion_type(left, right) or { left }
 	}
 	return builtin_int_type
+}
+
+// comptime_enum_const_type returns the type of an integer constant. Enum values are evaluated
+// before the checker records the types of their expressions.
+fn (tc &TypeChecker) comptime_enum_const_type(node &flat.Node) ?Type {
+	typ := match node.kind {
+		.ident {
+			// The transformer writes `main.size` for `size` in the initializer of a constant.
+			key := tc.main_const_key(node.value) or { node.value }
+			tc.const_type_for_name(key) or { return none }
+		}
+		.selector {
+			tc.const_type_for_selector(*node) or { return none }
+		}
+		else {
+			return none
+		}
+	}
+	if !unalias_type(typ).is_integer() {
+		return none
+	}
+	return typ
 }
 
 fn (tc &TypeChecker) comptime_static_enum_field_ref_value(field_ref string, enum_module string, enum_name u32, mut field_values map[string]i64, field_exprs map[string]flat.NodeId, mut resolving map[string]bool) ?i64 {
@@ -2554,6 +2675,9 @@ fn (mut tc TypeChecker) check_node_with_children(id flat.NodeId, node flat.Node)
 			tc.check_ownership_array_spread_clone(id, node)
 		}
 	} else if node.kind == .map_init {
+		if tc.check_map_missing_values(node) {
+			return
+		}
 		map_type := unalias_type(tc.parse_type(node.source_value_id()))
 		if map_type is Map {
 			if fn_type := fn_type_from_type(unalias_type(map_type.value_type)) {
@@ -3140,6 +3264,25 @@ fn (mut tc TypeChecker) check_missing_array_init_interface_type_args(id flat.Nod
 	}
 	name := flat.source_type_name(name_id)
 	tc.record_error_at(.unknown_type, 'generic interface `${name}` must specify type parameter, e.g. ${name}[int]', id, tc.type_diagnostic_pos(id, name))
+}
+
+// check_map_missing_values reports the entries of a map literal that end with the line of
+// their key. The parser leaves their values empty when no entry of the literal has a `:`.
+fn (mut tc TypeChecker) check_map_missing_values(node flat.Node) bool {
+	mut found := false
+	for i := 0; i + 1 < node.children_count; i += 2 {
+		if tc.a.child_node(&node, i + 1).kind != .empty {
+			continue
+		}
+		key_id := tc.a.child(&node, i)
+		key := tc.a.node(key_id)
+		if key.kind == .prefix && key.value == '...' {
+			continue
+		}
+		tc.record_error_at(.assignment_mismatch, 'expected `:` after map key', key_id, token.new_span(key.pos.id, key.pos.end, key.pos.end + 1))
+		found = true
+	}
+	return found
 }
 
 fn (mut tc TypeChecker) check_map_none_values(node flat.Node) {
@@ -9403,6 +9546,8 @@ fn (mut tc TypeChecker) check_infix(id flat.NodeId, node flat.Node) {
 			if const_id := tc.addressed_const_ident(rhs_id) {
 				const_node := tc.a.node(const_id)
 				tc.record_value_error(.assignment_mismatch, 'cannot have mutable reference to const `${const_node.value}`', const_id)
+			} else if const_id := tc.addressed_module_constant(rhs_id) {
+				tc.record_error_at(.assignment_mismatch, 'cannot have mutable reference to const `${tc.source_text_for_node(const_id)}`', const_id, tc.a.node(const_id).pos)
 			}
 			append_rhs_type := if rhs_node.kind == .enum_val
 				&& unalias_type(lhs_array.elem_type) is Enum {
@@ -10520,7 +10665,7 @@ fn (mut tc TypeChecker) check_array_init(id flat.NodeId, node flat.Node) {
 	if nested_bound_id := nested_fixed_array_bound_id(node.typ) {
 		nested_bound := flat.source_type_name(nested_bound_id)
 		if tc.fixed_array_bound_type_diagnostic(nested_bound, nested_bound_id) == none
-			&& tc.const_int_value(nested_bound, []string{}) == none
+			&& tc.const_length_value(nested_bound_id, tc.cur_module, tc.cur_file) == none
 			&& !fixed_array_bound_is_sizeof(nested_bound) {
 			tc.record_error_at(.assignment_mismatch, 'fixed array size cannot use non-constant value',
 				id, tc.nested_fixed_array_bound_pos(node, nested_bound))
@@ -10537,7 +10682,7 @@ fn (mut tc TypeChecker) check_array_init(id flat.NodeId, node flat.Node) {
 					&& flat.source_type_shape(bound_id).has(.dotted) {
 					tc.record_error_at(.assignment_mismatch, 'fixed size cannot be zero or negative (fixed_size: 0)', id, bound_pos)
 				}
-			} else if fixed_size := tc.const_int_value(bound, []string{}) {
+			} else if fixed_size := tc.const_length_value(bound_id, tc.cur_module, tc.cur_file) {
 				if fixed_size <= 0 {
 					tc.record_error_at(.assignment_mismatch, 'fixed size cannot be zero or negative (fixed_size: ${fixed_size})', id, bound_pos)
 				}
@@ -14645,6 +14790,14 @@ fn (mut tc TypeChecker) check_fn_literal(id flat.NodeId, node flat.Node) {
 			if owner := tc.cur_scope.lookup_owner_id(child.name_id()) {
 				tc.prepare_mut_local_owner_write()
 				tc.fn_context.mut_local_owners[child.value] = owner
+				if source := saved_fn_context.mut_local_owners[child.value] {
+					if source.is_reference_element {
+						tc.fn_context.mut_local_owners[child.value] = ScopeBindingOwner{
+							...owner
+							is_reference_element: true
+						}
+					}
+				}
 				if base := captured_mut_params[child.value] {
 					// A captured mutable parameter retains its caller-owned reference.
 					tc.fn_context.mut_param_base_types[child.value] = base
@@ -15935,12 +16088,14 @@ fn (mut tc TypeChecker) check_for_in_stmt(node flat.Node) {
 		} else if array_elem := for_in_array_element(clean) {
 			tc.check_for_in_mutable_container(node, key_id, val_id, container_id, clean)
 			tc.insert_for_in_bindings(key_id, val_id, builtin_int_type, for_in_ref_binding_type(array_elem, yields_ref), node.op == .amp, source_yields_ref)
+			tc.mark_reference_element(&node, array_elem)
 		} else if clean is Map {
 			tc.check_for_in_mutable_container(node, key_id, val_id, container_id, clean)
 			if !has_val {
 				tc.record_value_error(.cannot_index, 'declare a key and a value variable when ranging a map: `for key, val in map {`\nuse `_` if you do not need the variable', key_id)
 			}
 			tc.insert_for_in_bindings(key_id, val_id, clean.key_type, for_in_ref_binding_type(clean.value_type, yields_ref), node.op == .amp, source_yields_ref)
+			tc.mark_reference_element(&node, clean.value_type)
 		} else if clean is String {
 			tc.check_for_in_mutable_container(node, key_id, val_id, container_id, clean)
 			tc.insert_for_in_bindings(key_id, val_id, builtin_int_type, builtin_u8_type, false, false)
@@ -18041,16 +18196,35 @@ fn (mut tc TypeChecker) check_const_reference_assignment(lhs_id flat.NodeId, rhs
 			tc.record_error_at(.assignment_mismatch, 'cannot have mutable reference to const `${const_node.value}`', rhs_id, tc.address_operator_pos(rhs_id))
 		}
 	}
+	if const_id := tc.addressed_module_constant(rhs_id) {
+		const_type := tc.const_type_for_selector(*tc.a.node(const_id)) or { return }
+		if unalias_type(const_type) is Array {
+			return
+		}
+		const_name := tc.source_text_for_node(const_id)
+		if lhs.kind == .ident && lhs.value != '_' {
+			tc.record_error_at(.assignment_mismatch, 'cannot have mutable reference to const `${const_name}`', rhs_id, tc.address_operator_pos(rhs_id))
+		}
+		tc.check_mutable_reference_to_immutable(lhs_id, rhs_id, const_name, is_decl, decl_is_mut)
+		return
+	}
 	addressed_id := tc.addressed_ident(rhs_id) or { return }
 	addressed := tc.a.node(addressed_id)
+	if !tc.ident_is_mutable_lvalue(addressed.value) {
+		tc.check_mutable_reference_to_immutable(lhs_id, rhs_id, addressed.value, is_decl, decl_is_mut)
+	}
+}
+
+// check_mutable_reference_to_immutable reports `rhs_id`, a reference to the immutable value `name`,
+// when it is assigned to a mutable variable.
+fn (mut tc TypeChecker) check_mutable_reference_to_immutable(lhs_id flat.NodeId, rhs_id flat.NodeId, name string, is_decl bool, decl_is_mut bool) {
 	requests_mutable_reference := if is_decl {
 		decl_is_mut
 	} else {
 		tc.assignment_target_requests_mutable_reference(lhs_id, false)
 	}
-	if requests_mutable_reference && tc.unsafe_depth == 0 && !tc.expr_is_inside_unsafe_block(rhs_id)
-		&& !tc.ident_is_mutable_lvalue(addressed.value) {
-		tc.record_error_at(.assignment_mismatch, '`${addressed.value}` is immutable, cannot have a mutable reference to it', rhs_id, tc.address_operator_pos(rhs_id))
+	if requests_mutable_reference && tc.unsafe_depth == 0 && !tc.expr_is_inside_unsafe_block(rhs_id) {
+		tc.record_error_at(.assignment_mismatch, '`${name}` is immutable, cannot have a mutable reference to it', rhs_id, tc.address_operator_pos(rhs_id))
 	}
 }
 
@@ -18069,7 +18243,24 @@ fn (tc &TypeChecker) addressed_const_ident(id flat.NodeId) ?flat.NodeId {
 	return none
 }
 
+// addressed_module_constant returns the selector `mod.name` of `&mod.name`, when it names a constant
+// of the module `mod`.
+fn (tc &TypeChecker) addressed_module_constant(id flat.NodeId) ?flat.NodeId {
+	target_id := tc.addressed_expr(id)?
+	if tc.a.node(target_id).kind != .selector {
+		return none
+	}
+	const_id := tc.expr_root_module_constant(target_id)?
+	return if const_id == target_id { const_id } else { none }
+}
+
 fn (tc &TypeChecker) addressed_ident(id flat.NodeId) ?flat.NodeId {
+	target_id := tc.addressed_expr(id)?
+	return if tc.a.node(target_id).kind == .ident { target_id } else { none }
+}
+
+// addressed_expr returns the operand of `&operand`, without its parentheses.
+fn (tc &TypeChecker) addressed_expr(id flat.NodeId) ?flat.NodeId {
 	node := tc.checked_node(id)?
 	if node.kind != .prefix || node.op != .amp || node.children_count == 0 {
 		return none
@@ -18079,9 +18270,6 @@ fn (tc &TypeChecker) addressed_ident(id flat.NodeId) ?flat.NodeId {
 	for child.kind == .paren && child.children_count > 0 {
 		child_id = tc.a.child(child, 0)
 		child = tc.a.node(child_id)
-	}
-	if child.kind != .ident {
-		return none
 	}
 	return child_id
 }
@@ -18584,7 +18772,9 @@ fn (tc &TypeChecker) name_bound_as_value(name string) bool {
 	if typ := tc.cur_scope.lookup_id(flat.source_type_id(name)) {
 		return typ !is Void
 	}
-	typ := tc.file_scope.lookup_id(flat.source_type_id(name)) or { return false }
+	typ := tc.file_scope.lookup_id(flat.source_type_id(name)) or {
+		return tc.module_const_fn_type(name) != none
+	}
 	return typ !is Void
 }
 

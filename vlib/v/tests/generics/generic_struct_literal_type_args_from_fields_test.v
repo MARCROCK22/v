@@ -41,3 +41,35 @@ fn test_a_generic_struct_literal_takes_its_type_arguments_from_its_fields_in_an_
 		item: 2
 	}.item == 2
 }
+
+fn (b Box[T]) with(x T) Box[T] {
+	return Box[T]{
+		item: x
+	}
+}
+
+fn chained[A](a A, b A) string {
+	made := Box{
+		item: a
+	}.with(b)
+	return '${made.item} ${typeof(made).name}'
+}
+
+fn chained_with_the_name_of_the_struct_parameter[T](x T) Box[T] {
+	return Box{
+		item: x
+	}.with(x)
+}
+
+fn chained_list[T](x T) int {
+	return Box{
+		item: [x]
+	}.with([x, x]).item.len
+}
+
+fn test_a_method_can_be_called_on_a_generic_struct_literal_in_a_generic_body() {
+	assert chained(1, 2) == '2 Box[int]'
+	assert chained('x', 'y') == 'y Box[string]'
+	assert chained_with_the_name_of_the_struct_parameter(2.5).item == 2.5
+	assert chained_list('a') == 2
+}

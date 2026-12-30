@@ -1390,7 +1390,8 @@ mut:
 	comptime_for_iteration_depth   int
 	cur_return_drops               []types.OwnershipDropEntry
 	pending_return_scope_drops     []types.OwnershipDropEntry
-	expected_expr_type             types.Type = cgen_void_type
+	expected_expr_type             types.Type  = cgen_void_type
+	expected_expr_node             flat.NodeId = flat.empty_node
 	expected_enum                  u32
 	known_expr_type_id             int        = -1
 	known_expr_type                types.Type = cgen_void_type
@@ -15232,12 +15233,15 @@ fn (mut g FlatGen) gen_expr_with_expected_type_inner(id flat.NodeId, expected_ty
 	}
 	semantic_expected := unalias_type(expected)
 	old_expected := g.expected_expr_type
+	old_expected_node := g.expected_expr_node
 	old_expected_enum := g.expected_enum
 	defer {
 		g.expected_expr_type = old_expected
+		g.expected_expr_node = old_expected_node
 		g.expected_enum = old_expected_enum
 	}
 	g.expected_expr_type = expected
+	g.expected_expr_node = id
 	if expected is types.Enum {
 		g.expected_enum = expected.name_id
 	}
@@ -15928,7 +15932,7 @@ fn (mut g FlatGen) sum_cast_actual_type(id flat.NodeId) types.Type {
 					return scope_type
 				}
 			}
-			if const_type := g.const_ident_type(node.value) {
+			if const_type := g.const_ident_type(node) {
 				if const_type !is types.Void && const_type !is types.Unknown {
 					return const_type
 				}
@@ -16788,28 +16792,52 @@ fn (g &FlatGen) is_const_alias_name(name string) bool {
 	return g.const_primary_name(name) != name
 }
 
-// const_ref_name supports const ref name handling for FlatGen.
+// const_ref_name_in_module returns the constant that the bare `name` names in `file`, a file
+// of `module_name`: one of that module, of builtin or, in a V script, of `os`. It is never one
+// of another module.
+fn (g &FlatGen) const_ref_name_in_module(name string, module_name string, file string) string {
+	qname := g.const_storage_name(module_name, name)
+	if qname in g.const_vals {
+		return qname
+	}
+	if name in g.const_vals {
+		mod := g.const_modules[name] or { '' }
+		if mod.len == 0 || mod == module_name || mod == 'builtin' || (module_name in ['', 'main',
+			'builtin'] && mod in ['', 'main', 'builtin']) {
+			return g.const_primary_name(name)
+		}
+	}
+	if key := g.tc.vsh_os_const_key_in_file(name, file) {
+		if key in g.const_vals {
+			return key
+		}
+	}
+	return ''
+}
+
+// const_ref_name_for_ident returns the constant that an identifier names. The module that
+// the identifier was written in decides: a field default, a constant initializer or a generic
+// body can be generated while another module is current.
+fn (g &FlatGen) const_ref_name_for_ident(node &flat.Node) string {
+	name := node.value
+	if name.contains('.') || name.contains('__') {
+		return g.const_ref_name(name)
+	}
+	if !g.is_const_short_name(name) {
+		return ''
+	}
+	file := g.tc.source_file_at(node.pos) or {
+		return g.const_ref_name_in_module(name, g.tc.cur_module, g.tc.cur_file)
+	}
+	return g.const_ref_name_in_module(name, g.tc.module_of_file(file), file)
+}
+
+// const_ref_name returns the constant that `name` names in the current module.
 fn (g &FlatGen) const_ref_name(name string) string {
 	if !name.contains('.') {
-		cur_qname := g.const_storage_name(g.tc.cur_module, name)
-		if cur_qname in g.const_vals {
-			return cur_qname
-		}
-		if name in g.const_vals {
-			mod := g.const_modules[name] or { '' }
-			if mod.len == 0 || mod == g.tc.cur_module || mod == 'builtin' || (g.tc.cur_module in [
-				'',
-				'main',
-				'builtin',
-			] && mod in ['', 'main', 'builtin']) {
-				return g.const_primary_name(name)
-			}
-		}
-		if !name.contains('__') {
-			if unique := g.unique_const_ref_name(name) {
-				return unique
-			}
-			return ''
+		const_name := g.const_ref_name_in_module(name, g.tc.cur_module, g.tc.cur_file)
+		if const_name.len > 0 || !name.contains('__') {
+			return const_name
 		}
 	}
 	if name in g.const_vals {
@@ -16848,6 +16876,24 @@ fn (g &FlatGen) const_ref_name(name string) string {
 		return resolved
 	}
 	return ''
+}
+
+// is_const_short_name reports whether a constant of any module has the short name `name`.
+fn (g &FlatGen) is_const_short_name(name string) bool {
+	if isnil(g.const_short_index) || !g.const_short_index.built {
+		return true
+	}
+	return name in g.const_short_index.entries || name in g.const_vals
+}
+
+// fixed_array_len_const_name returns the constant that a bare name in the text of an array
+// length names. The text does not say in which module it was written.
+fn (g &FlatGen) fixed_array_len_const_name(name string) string {
+	const_name := g.const_ref_name(name)
+	if const_name.len > 0 || name.contains('.') || name.contains('__') {
+		return const_name
+	}
+	return g.unique_const_ref_name(name) or { '' }
 }
 
 fn (g &FlatGen) unique_const_ref_name(short_name string) ?string {
@@ -16929,7 +16975,7 @@ fn (g &FlatGen) const_ref_name_from_node(node &flat.Node) string {
 		return g.const_ref_name_from_node(g.a.node(g.a.child(node, 0)))
 	}
 	if node.kind == .ident {
-		return g.const_ref_name(node.value)
+		return g.const_ref_name_for_ident(node)
 	}
 	if node.kind == .selector && node.children_count > 0 {
 		base := g.a.node(g.a.child(node, 0))
@@ -16943,7 +16989,7 @@ fn (g &FlatGen) const_ref_name_from_node(node &flat.Node) string {
 			mut resolved_base := base.value
 			if module_name := g.import_alias_module_for_file(base.value, g.node_source_file(node)) {
 				resolved_base = module_name
-			} else if module_name := g.selector_base_module_for_member(base.value, node.value) {
+			} else if module_name := g.selector_base_module_for_member(base.value, node.value, node) {
 				resolved_base = module_name
 			}
 			return g.const_ref_name('${resolved_base}.${node.value}')
@@ -16971,35 +17017,11 @@ fn (g &FlatGen) build_unique_const_ref_names() map[string]string {
 	return unique_index
 }
 
-fn (g &FlatGen) const_ref_name_fast_for_collect(name string, unique_index map[string]string) string {
-	if name.contains('.') || name.contains('__') {
-		return g.const_ref_name(name)
-	}
-	cur_qname := g.const_storage_name(g.tc.cur_module, name)
-	if cur_qname in g.const_vals {
-		return cur_qname
-	}
-	if name in g.const_vals {
-		mod := g.const_modules[name] or { '' }
-		if mod.len == 0 || mod == g.tc.cur_module || mod == 'builtin' || (g.tc.cur_module in [
-			'',
-			'main',
-			'builtin',
-		] && mod in ['', 'main', 'builtin']) {
-			return g.const_primary_name(name)
-		}
-	}
-	if unique := unique_index[name] {
-		return unique
-	}
-	return ''
-}
-
-// cgen_name_may_be_const_ref is false when const_ref_name_fast_for_collect
-// cannot resolve `name`, or a selector member `name`, to any const: every const
-// it can return is named `name` in its last component, and such short names are
-// either bare const keys or keys of the unique short-name index (which has every
-// short name of a qualified const, ambiguous ones included).
+// cgen_name_may_be_const_ref is false when const_ref_name cannot resolve `name`, or a
+// selector member `name`, to any const: every const it can return is named `name` in its
+// last component, and such short names are either bare const keys or keys of the unique
+// short-name index (which has every short name of a qualified const, ambiguous ones
+// included).
 @[inline]
 fn cgen_name_may_be_const_ref(name string, unique_index map[string]string, const_vals map[string]flat.NodeId) bool {
 	if name.contains('.') || name.contains('__') {
@@ -17023,7 +17045,7 @@ fn (g &FlatGen) const_ref_name_from_node_cached_for_collect(node flat.Node, uniq
 		if cached := cache[cache_key] {
 			return cached
 		}
-		const_name := g.const_ref_name_fast_for_collect(node.value, unique_index)
+		const_name := g.const_ref_name(node.value)
 		cache[cache_key] = const_name
 		return const_name
 	}
@@ -17042,14 +17064,19 @@ fn (g &FlatGen) const_ref_name_from_node_cached_for_collect(node flat.Node, uniq
 			|| g.current_module_global_type_for_ident(base.value) != none {
 			return ''
 		}
-		cache_key := '${g.tc.cur_file}|${g.tc.cur_module}|selector|${base.value}|${node.value}'
+		file := if selector_base_names_module(base.value, g.tc.cur_module) {
+			g.node_source_file(&node)
+		} else {
+			g.tc.cur_file
+		}
+		cache_key := '${file}|${g.tc.cur_module}|selector|${base.value}|${node.value}'
 		if cached := cache[cache_key] {
 			return cached
 		}
-		resolved_base := g.selector_base_module_for_member(base.value, node.value) or {
+		resolved_base := g.selector_base_module_for_member(base.value, node.value, &node) or {
 			base.value
 		}
-		const_name := g.const_ref_name_fast_for_collect('${resolved_base}.${node.value}', unique_index)
+		const_name := g.const_ref_name('${resolved_base}.${node.value}')
 		cache[cache_key] = const_name
 		return const_name
 	}
@@ -18238,7 +18265,7 @@ fn (mut g FlatGen) fixed_array_len_raw(raw_len string, fallback int) string {
 	if expr := g.fixed_array_len_c_expr(raw_len) {
 		return expr
 	}
-	const_name := g.const_ref_name(raw_len)
+	const_name := g.fixed_array_len_const_name(raw_len)
 	if const_name.len > 0 {
 		expr := g.const_expr_to_string(g.const_vals[const_name], []string{})
 		if trimmed_space(expr).len > 0 {
@@ -18291,7 +18318,7 @@ fn (mut g FlatGen) fixed_array_len_c_expr(raw_len string) ?string {
 					continue
 				}
 			}
-			const_name := g.const_ref_name(ident)
+			const_name := g.fixed_array_len_const_name(ident)
 			if const_name.len > 0 {
 				expr := g.const_expr_to_string(g.const_vals[const_name], []string{})
 				if trimmed_space(expr).len > 0 {
@@ -18984,7 +19011,7 @@ fn (mut g FlatGen) gen_nonliteral_expr(id flat.NodeId, node &flat.Node) {
 			const_name := if current_const_name.len > 0 {
 				current_const_name
 			} else if !is_local && global_name.len == 0 {
-				g.const_ref_name(ident_value)
+				g.const_ref_name_for_ident(node)
 			} else {
 				''
 			}
@@ -19807,6 +19834,23 @@ fn (mut g FlatGen) skip_forwarded_propagation_cleanup() {
 	g.line_start = line_start
 }
 
+// selector_import_module returns the module that `alias` names in the selector `node` through
+// the imports of the file that the selector was written in. A function of another file can emit
+// it: the default of a struct field is emitted where the struct is created.
+fn (g &FlatGen) selector_import_module(node &flat.Node, alias string) ?string {
+	if node.pos.is_valid() {
+		context := g.fixed_storage_ref_file_context(int(node.pos.id))
+		if context.known {
+			return g.import_alias_module_for_file(alias, context.file)
+		}
+	}
+	// C generation no longer walks the checker's file scope. Each generator
+	// does retain the exact source file for its active function, however.
+	return g.import_alias_module_for_file(alias, g.cur_fn_source_file) or {
+		return g.import_alias_module_for_file(alias, g.tc.cur_file)
+	}
+}
+
 fn (mut g FlatGen) gen_access_expr(id flat.NodeId, node &flat.Node) {
 	match node.kind {
 		.selector {
@@ -19828,7 +19872,7 @@ fn (mut g FlatGen) gen_access_expr(id flat.NodeId, node &flat.Node) {
 						return
 					}
 				}
-				if storage := g.current_module_selector_const_name(base.value, node.value) {
+				if storage := g.current_module_selector_const_name(base.value, node.value, node) {
 					g.write(g.const_ident_c_name(storage))
 					return
 				}
@@ -19886,11 +19930,11 @@ fn (mut g FlatGen) gen_access_expr(id flat.NodeId, node &flat.Node) {
 			if base.kind == .ident && base.value != 'C' {
 				is_lexical_local := g.selector_base_is_local_value(base.value)
 				if !is_lexical_local {
-					// C generation no longer walks the checker's file scope. Each generator
-					// does retain the exact source file for its active function, however.
-					source_file := g.cur_fn_source_file
-					imported_selector_module = g.import_alias_module_for_file(base.value, source_file) or {
-						g.import_alias_module_for_file(base.value, g.tc.cur_file) or { '' }
+					imported_selector_module = g.selector_import_module(node, base.value) or { '' }
+					if imported_selector_module.len > 0
+						&& selector_base_names_module(base.value, g.tc.cur_module) {
+						own_or_imported := g.selector_base_module_for_member(base.value, node.value, node)
+						imported_selector_module = own_or_imported or { '' }
 					}
 				}
 			}
@@ -19919,7 +19963,13 @@ fn (mut g FlatGen) gen_access_expr(id flat.NodeId, node &flat.Node) {
 			if enum_selector_qbase == 0 && base.kind == .selector && base.children_count > 0 && base.value.len > 0 && base.value[0] >= `A` && base.value[0] <= `Z` {
 				base_base := g.a.child_node(&base, 0)
 				if base_base.kind == .ident && base_base.value != 'C' && base_base.value.len > 0 && base_base.value[0] >= `a` && base_base.value[0] <= `z` && !g.selector_base_is_value(base_base.value) {
-					enum_selector_qbase = g.enum_selector_base_name(flat.source_type_id('${base_base.value}.${base.value}')) or {
+					mut enum_module := g.selector_import_module(base, base_base.value) or { base_base.value }
+					if selector_base_names_module(base_base.value, g.tc.cur_module) {
+						enum_module = g.selector_base_module_for_member(base_base.value, base.value, &base) or {
+							enum_module
+						}
+					}
+					enum_selector_qbase = g.enum_selector_base_name(flat.source_type_id('${enum_module}.${base.value}')) or {
 						u32(0)
 					}
 				}
@@ -20095,8 +20145,8 @@ fn (mut g FlatGen) gen_access_expr(id flat.NodeId, node &flat.Node) {
 				g.write(g.field_c_name(base_type0, node.value))
 			} else if base.kind == .ident && !g.selector_base_is_local_value(base.value)
 				&& g.global_type_for_ident(base.value) == none
-				&& g.selector_base_is_module(base.value, node.value) {
-				mod := g.selector_base_module_for_member(base.value, node.value) or { '' }
+				&& g.selector_base_is_module(base.value, node.value, node) {
+				mod := g.selector_base_module_for_member(base.value, node.value, node) or { '' }
 				short_mod := if mod.contains('.') {
 					mod.all_after_last('.')
 				} else {
@@ -30364,7 +30414,7 @@ fn (mut g FlatGen) is_const_expr_inner(id flat.NodeId, mut visiting map[int]bool
 			// A param or local is never a compile-time constant, even when a const
 			// with the same name exists in this or another module.
 			!g.ident_is_local_binding(node.value)
-				&& g.const_ref_is_static(node.value, mut visiting)
+				&& g.const_ref_is_static(g.const_ref_name_from_node(node), mut visiting)
 		}
 		.selector {
 			const_name := g.const_ref_name_from_node(node)
@@ -30389,9 +30439,11 @@ fn (mut g FlatGen) is_const_expr_inner(id flat.NodeId, mut visiting map[int]bool
 		}
 		.struct_init {
 			// Sum constructors lower to struct initializers with nested payload
-			// compound literals, which need runtime storage on GCC.
-			if g.struct_init_is_lowered_sum_literal(node)
-				|| cgen_unalias_type(g.tc.parse_type(node.source_value_id())) is types.SumType {
+			// compound literals, which need runtime storage on GCC. A channel is
+			// created by a call.
+			init_type := cgen_unalias_type(g.tc.parse_type(node.source_value_id()))
+			if g.struct_init_is_lowered_sum_literal(node) || init_type is types.SumType
+				|| init_type is types.Channel {
 				return false
 			}
 			if g.struct_needs_default_init(node.source_value_id()) {
@@ -30437,8 +30489,7 @@ fn (mut g FlatGen) cast_target_is_interface(target_type_id u32) bool {
 	return cgen_unalias_type(g.tc.parse_type(target_type_id)) is types.Interface
 }
 
-fn (mut g FlatGen) const_ref_is_static(name string, mut visiting map[int]bool) bool {
-	const_name := g.const_ref_name(name)
+fn (mut g FlatGen) const_ref_is_static(const_name string, mut visiting map[int]bool) bool {
 	if const_name.len == 0 {
 		return false
 	}

@@ -1,0 +1,7 @@
+vlib/v/checker/tests/modules/array_alias_same_name_method_err/main.v:9:10: error: operator `+` cannot concatenate `int` and `string`
+    7 | fn main() {
+    8 |     items := Items([1, 2])
+    9 |     println(items.last() + '!')
+      |             ~~~~~~~~~~~~~~~~~~
+   10 |     println(names.make().last() + '!')
+   11 | }

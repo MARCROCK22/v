@@ -2707,3 +2707,47 @@ fn main() {
 	compile := run_markused_compiler(['-o', bin, '${src}'])
 	assert compile.exit_code == 0, compile.output
 }
+
+// test_operator_used_only_by_an_element_of_a_narrowed_option checks that the operator methods
+// of the elements are generated when nothing else in the program uses them.
+fn test_operator_used_only_by_an_element_of_a_narrowed_option() {
+	src := os.join_path(markused_fixture_dir, 'v_markused_narrowed_option_operator_input.v')
+	bin := os.join_path(markused_fixture_dir, 'v_markused_narrowed_option_operator_input')
+	os.write_file(src, 'struct Weight {
+	grams int
+}
+
+fn (a Weight) + (b Weight) Weight {
+	return Weight{a.grams + b.grams}
+}
+
+struct Load {
+	grams int
+}
+
+fn (a Load) * (b Load) Load {
+	return Load{a.grams * b.grams}
+}
+
+fn main() {
+	mut weights := ?[]Weight([Weight{1}, Weight{2}])
+	if weights != none {
+		weights[1] += Weight{10}
+		println(weights[1].grams)
+	}
+	mut loads := ?[]Load([Load{3}])
+	if loads == none {
+		return
+	}
+	loads[0] *= Load{5}
+	println(loads[0].grams)
+}
+') or {
+		panic(err)
+	}
+	compile := run_markused_compiler(['-o', bin, '${src}'])
+	assert compile.exit_code == 0, compile.output
+	run := os.exec([bin])
+	assert run.exit_code == 0, run.output
+	assert run.output.split_into_lines() == ['12', '15'], run.output
+}

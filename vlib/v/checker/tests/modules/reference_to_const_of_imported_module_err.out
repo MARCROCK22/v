@@ -1,0 +1,49 @@
+vlib/v/checker/tests/modules/reference_to_const_of_imported_module_err/main.v:11:11: error: cannot have mutable reference to const `config.limits`
+    9 | 
+   10 | fn main() {
+   11 |     mut l := &config.limits
+      |              ^
+   12 |     l.size = 3
+   13 |     l = &config.limits
+vlib/v/checker/tests/modules/reference_to_const_of_imported_module_err/main.v:11:11: error: `config.limits` is immutable, cannot have a mutable reference to it
+    9 | 
+   10 | fn main() {
+   11 |     mut l := &config.limits
+      |              ^
+   12 |     l.size = 3
+   13 |     l = &config.limits
+vlib/v/checker/tests/modules/reference_to_const_of_imported_module_err/main.v:13:6: error: cannot have mutable reference to const `config.limits`
+   11 |     mut l := &config.limits
+   12 |     l.size = 3
+   13 |     l = &config.limits
+      |         ^
+   14 |     r := &config.limits
+   15 |     mut refs := []&config.Limits{}
+vlib/v/checker/tests/modules/reference_to_const_of_imported_module_err/main.v:13:6: error: `config.limits` is immutable, cannot have a mutable reference to it
+   11 |     mut l := &config.limits
+   12 |     l.size = 3
+   13 |     l = &config.limits
+      |         ^
+   14 |     r := &config.limits
+   15 |     mut refs := []&config.Limits{}
+vlib/v/checker/tests/modules/reference_to_const_of_imported_module_err/main.v:14:7: error: cannot have mutable reference to const `config.limits`
+   12 |     l.size = 3
+   13 |     l = &config.limits
+   14 |     r := &config.limits
+      |          ^
+   15 |     mut refs := []&config.Limits{}
+   16 |     refs << &config.limits
+vlib/v/checker/tests/modules/reference_to_const_of_imported_module_err/main.v:16:11: error: cannot have mutable reference to const `config.limits`
+   14 |     r := &config.limits
+   15 |     mut refs := []&config.Limits{}
+   16 |     refs << &config.limits
+      |              ~~~~~~~~~~~~~
+   17 |     mut holder := Holder{
+   18 |         limits: &config.limits
+vlib/v/checker/tests/modules/reference_to_const_of_imported_module_err/main.v:18:12: error: `config.limits` is immutable, cannot have a mutable reference to an immutable object
+   16 |     refs << &config.limits
+   17 |     mut holder := Holder{
+   18 |         limits: &config.limits
+      |                  ~~~~~~~~~~~~~
+   19 |     }
+   20 |     println(r.size + refs.len + holder.limits.size)

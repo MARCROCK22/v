@@ -404,6 +404,7 @@ fn (mut t Transformer) try_expand_if_guard_with_tail(node Node, tail GuardReturn
 	if !t.is_optional_type_name(rhs_type) { return none }
 	rhs_type = t.qualify_optional_type(rhs_type)
 	value_type := t.optional_base_type(rhs_type)
+	named_type := t.type_with_element_aliases(rhs_id, value_type, 0)
 
 	tmp_name := t.new_temp(if_guard_temp_prefix)
 	mut rhs_expr, source_clear := t.transform_if_guard_wrapper_source(rhs_id, rhs_type)
@@ -446,6 +447,7 @@ fn (mut t Transformer) try_expand_if_guard_with_tail(node Node, tail GuardReturn
 	}
 	if value_decls.len == 0 && lhs.value != '_' && value_type != flat.source_type_void {
 		value_decls << t.make_guard_value_decls(lhs.value, t.make_named_selector(tmp_name, 'value', value_type), value_type)
+		if named_type != value_type { t.name_container_variable(lhs.value, named_type) }
 		binding_names << lhs.value
 	}
 
@@ -1877,6 +1879,7 @@ fn (mut t Transformer) build_if_value_guard_chain(if_node Node, target_name stri
 	if !t.is_optional_type_name(rhs_type) { return none }
 	rhs_type = t.qualify_optional_type(rhs_type)
 	value_type := t.optional_base_type(rhs_type)
+	named_type := t.type_with_element_aliases(rhs_id, value_type, 0)
 
 	tmp_name := t.new_temp(if_guard_temp_prefix)
 	rhs_expr, source_clear := t.transform_if_guard_wrapper_source(rhs_id, rhs_type)
@@ -1908,6 +1911,7 @@ fn (mut t Transformer) build_if_value_guard_chain(if_node Node, target_name stri
 	}
 	if value_decls.len == 0 && lhs.value != '_' && value_type != flat.source_type_void {
 		value_decls << t.make_guard_value_decls(lhs.value, t.make_named_selector(tmp_name, 'value', value_type), value_type)
+		if named_type != value_type { t.name_container_variable(lhs.value, named_type) }
 	}
 	t.preserve_guard_binding_mutability(if_node, value_decls)
 	then_block0 := t.if_value_branch_block(t.child(if_node, 1), target_name, target_type_id)
@@ -2810,7 +2814,11 @@ fn (t &Transformer) option_none_cmp_info(cond Node) ?IsExprInfo {
 	if !t.is_optional_type_name(expr_type) {
 		opt_node := t.a.node(opt_id)
 		if opt_node.kind == .ident {
-			expr_type = t.raw_var_type(opt_node.value)
+			expr_type = if storage_type := t.pointer_backed_optional_type(opt_id) {
+				raw_base(storage_type)
+			} else {
+				t.raw_var_type(opt_node.value)
+			}
 		}
 	}
 	if !t.is_optional_type_name(expr_type) { return none }

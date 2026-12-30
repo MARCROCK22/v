@@ -5442,12 +5442,31 @@ fn source_type_syntax_matching_bracket(text string, start int) int {
 	return text.len
 }
 
+// source_type_syntax_thread_payload_bracket reports whether the first bracket of a `thread` type
+// belongs to an array, a map or a function in its payload, as in `thread []T`. It holds no type
+// arguments of `thread` then. `thread Box[T]` still counts as an application.
+fn source_type_syntax_thread_payload_bracket(text string, bracket int) bool {
+	if !text.starts_with('thread ') { return false }
+	mut payload := text[..bracket]
+	for {
+		prefix := source_type_syntax_wrapper_len(payload, true)
+		if prefix == 0 { break }
+		payload = payload[prefix..]
+	}
+	return payload in ['', 'map'] || payload.starts_with('fn(') || payload.starts_with('fn (')
+}
+
 // These independent views preserve the permissive legacy query grammars. They
 // must not become stricter merely because the complete spelling is malformed.
 fn source_type_syntax_application(text string, transform bool) (u32, []u32, bool) {
 	bracket := text.index_u8(`[`)
 	if bracket <= 0 { return 0, source_type_syntax_empty_ids(), false }
 	if transform {
+		// The checker keeps the old reading: it rebuilds the signature of a call of
+		// `fn f[T](t thread []T)` from the text only if the text counts as an application.
+		if source_type_syntax_thread_payload_bracket(text, bracket) {
+			return 0, source_type_syntax_empty_ids(), false
+		}
 		if text.starts_with('fn(') || text.starts_with('fn (') {
 			return 0, source_type_syntax_empty_ids(), false
 		}

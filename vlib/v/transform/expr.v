@@ -133,17 +133,9 @@ fn (mut t Transformer) transform_infix_string_ops(_id NodeId, node Node) ?NodeId
 fn (t &Transformer) expr_is_char_const(id NodeId) bool {
 	node := t.checked_node(id) or { return false }
 	if node.kind == .char_literal { return true }
-	mut name := ''
-	if node.kind == .ident {
-		name = node.value
-	} else if is_selector(node) {
-		base := t.first_child_node(node)
-		if base.kind == .ident {
-			name = '${base.value}.${node.value}'
-		}
-	}
-	if name == '' || isnil(t.tc) { return false }
-	key := t.const_type_key_in_context(name, t.cur_module, t.cur_file) or { return false }
+	if node.kind != .ident && !is_selector(node) { return false }
+	if is_selector(node) && t.first_child_node(node).kind != .ident { return false }
+	key := t.const_key_for_expr(id, t.cur_module, t.cur_file) or { return false }
 	expr_id := t.tc.const_exprs[key] or { return false }
 	return t.a.nodes[expr_id].kind == .char_literal
 }
@@ -898,7 +890,7 @@ fn (mut t Transformer) transform_infix_struct_ops_with_order(_id NodeId, node No
 		if checker_struct_type == 0 && checker_lhs_type != lhs_type { return none }
 	}
 	if !generic_ne_uses_structural_eq {
-		if call_info := t.struct_operator_call_info_for_operand(struct_type, node.op, is_alias_operator) {
+		if call_info := t.struct_operator_call_info(struct_type, node.op) {
 			if t.is_disabled_fn_name(call_info.name) {
 				ret_type_id := t.struct_operator_return_type(call_info.name)
 
@@ -1037,12 +1029,10 @@ fn (mut t Transformer) transform_pointer_value_struct_eq(node Node, lhs_id NodeI
 			// A user-defined equality operator takes precedence over the identity
 			// semantics requested by reference parameters or explicit addresses.
 			mut operator_type := lhs_struct
-			mut is_alias_operator := false
 			if alias_type := t.operator_alias_type_for_operand(lhs_id, node.op) {
 				operator_type = alias_type
-				is_alias_operator = true
 			}
-			if call_info := t.struct_operator_call_info_for_operand(operator_type, node.op, is_alias_operator) {
+			if call_info := t.struct_operator_call_info(operator_type, node.op) {
 				if t.is_disabled_fn_name(call_info.name) {
 					return t.make_bool_literal(node.op == .ne)
 				}
@@ -1414,6 +1404,221 @@ fn (t &Transformer) raw_alias_type_for_expr(id NodeId) u32 {
 	return 0
 }
 
+// source_container_type returns the checker's type of a container value that is about to be
+// lowered: `[]Id`, of which the lowered node only keeps `[]int`.
+fn (t &Transformer) source_container_type(id NodeId) u32 {
+	if isnil(t.tc) { return 0 }
+	node := t.checked_node(id) or { return 0 }
+	typ := if node.kind == .ident && t.raw_var_type(node.value) != 0 {
+		// Without a record, as in a generic instance, the checker looks the name up in a scope
+		// that is not the one of this variable.
+		t.tc.type_name(t.tc.expr_type_reference(id) or { return 0 })
+	} else {
+		t.raw_checker_node_type(id)
+	}
+	return if type_has_elements(typ) { typ } else { u32(0) }
+}
+
+fn type_has_elements(typ u32) bool {
+	shape := source_type_shape(if is_pointer_type(typ) { raw_base(typ) } else { typ })
+	return shape.has(.leading_bracket) || shape.has(.map_type) || shape.has(.optional)
+}
+
+// type_with_element_aliases returns the container type `typ` of the value of `id` as the source
+// names it, when an alias in it has its own `str` method: `[]Id` for a value that is lowered as
+// `[]int`. `source_type` is the source_container_type of `id` from before it was lowered.
+fn (mut t Transformer) type_with_element_aliases(id NodeId, typ u32, source_type u32) u32 {
+	if isnil(t.tc) { return typ }
+	if !type_has_elements(typ) { return t.narrowed_type_with_str_alias(id, typ) }
+	mut value_id := id
+	mut node := t.checked_node(id) or { return typ }
+	for node.kind in [.paren, .or_expr] && node.children_count > 0 {
+		value_id = t.first_child(node)
+		node = t.checked_node(value_id) or { return typ }
+	}
+	mut named := u32(0)
+	if node.kind == .call {
+		// In a generic function the checker's type can belong to another instance.
+		named = t.raw_generic_call_return_type(value_id, node)
+	} else if sc := t.find_smartcast_for_expr(value_id) {
+		named = t.smartcast_target_type(sc)
+	}
+	return t.type_naming_str_aliases(named, typ) or {
+		t.type_naming_str_aliases(source_type, typ) or {
+			t.type_naming_str_aliases(t.operand_container_type(value_id), typ) or { typ }
+		}
+	}
+}
+
+// narrowed_type_with_str_alias returns the alias of a value that a check like `v is Id` or
+// `o != none` narrows, when the alias has its own `str` method. `typ` is the type that it names.
+fn (mut t Transformer) narrowed_type_with_str_alias(id NodeId, typ u32) u32 {
+	if t.smartcast_stack.len == 0 { return typ }
+	sc := t.find_smartcast_for_expr(id) or { return typ }
+	named := if sc.sum_type_name == option_unwrap_marker_id {
+		t.operand_container_type(id)
+	} else {
+		t.smartcast_target_type(sc)
+	}
+	return t.type_naming_str_aliases(named, typ) or { typ }
+}
+
+// operand_container_type returns the type of a container value from what it is made of: the
+// variable, the function that is called, the last value of a branch or the receiver of a builtin
+// method. The checker has no type for these nodes in a generic instance.
+fn (mut t Transformer) operand_container_type(id NodeId) u32 {
+	node := t.checked_node(id) or { return 0 }
+	if node.kind in [.ident, .selector] { return t.declared_place_type(id) }
+	if node.children_count == 0 { return 0 }
+	match node.kind {
+		.cast_expr {
+			return t.decl_param_type_in_module(node.source_value_id(), t.cur_module)
+		}
+		.prefix {
+			// A captured `mut n` is read as `*n`.
+			if node.op != .mul { return 0 }
+			return t.operand_container_type(t.first_child(node))
+		}
+		.paren, .or_expr, .expr_stmt {
+			return t.operand_container_type(t.first_child(node))
+		}
+		.block {
+			return t.operand_container_type(t.last_child(node))
+		}
+		.if_expr {
+			return if node.children_count > 1 {
+				t.operand_container_type(t.child(node, 1))
+			} else {
+				u32(0)
+			}
+		}
+		.call {
+			generic := t.raw_generic_call_return_type(id, node)
+			if generic != 0 { return generic }
+			if declared := t.raw_call_decl_return_type(id, node) {
+				return t.decl_param_type_in_module(declared, t.cur_module)
+			}
+			return t.builtin_method_container_type(node)
+		}
+		else {
+			return 0
+		}
+	}
+}
+
+// declared_place_type returns the type of a variable or a field as its declaration names it. A
+// bare `Id` in a declaration of an imported module is not the `Id` of main.
+fn (t &Transformer) declared_place_type(id NodeId) u32 {
+	node := t.checked_node(id) or { return 0 }
+	if node.kind == .ident {
+		return t.decl_param_type_in_module(t.raw_var_type(node.value), t.cur_module)
+	}
+	if node.kind != .selector { return 0 }
+	raw := t.raw_selector_field_type(id) or { return 0 }
+	owner := t.trim_pointer_type(t.original_expr_type(t.first_child(node)))
+	if !is_dotted_type(owner) { return raw }
+	return t.decl_param_type_in_module(raw, t.cur_module)
+}
+
+// builtin_method_container_type returns the type of `a.reverse()` or `m.values()` as the type of
+// the receiver names it.
+fn (mut t Transformer) builtin_method_container_type(call Node) u32 {
+	callee := t.first_child_node(call)
+	if callee.kind != .selector || callee.children_count == 0
+		|| callee.value !in ['clone', 'filter', 'keys', 'repeat', 'reverse', 'sorted', 'values'] {
+		return 0
+	}
+	receiver := t.trim_pointer_type(t.operand_container_type(t.first_child(callee)))
+	if receiver == 0 { return 0 }
+	if method := t.resolve_receiver_method_for_type(receiver, callee.value) {
+		if !is_builtin_collection_resolved_call(method) { return 0 }
+	}
+	if is_map_type(receiver) {
+		return match callee.value {
+			'keys' { array_of(t.map_key_type(receiver)) }
+			'values' { array_of(t.map_value_type(receiver)) }
+			'clone' { receiver }
+			else { u32(0) }
+		}
+	}
+	return if is_array_type(receiver) { receiver } else { u32(0) }
+}
+
+// type_naming_str_aliases returns the part of `candidate` that is `typ` written with an alias
+// that has its own `str` method. `candidate` can still have the option or reference around it.
+fn (mut t Transformer) type_naming_str_aliases(candidate u32, typ u32) ?u32 {
+	if candidate == 0 { return none }
+	mut named := t.trimmed_type_id(candidate)
+	for has_shape(named, .shared_type) && !has_shape(typ, .shared_type) {
+		named = t.trimmed_type_id(raw_base(named))
+	}
+	if is_pointer_type(named) && !is_pointer_type(typ) {
+		named = raw_base(named)
+	}
+	if has_shape(named, .optional) && !has_shape(typ, .optional) {
+		named = t.optional_base_type(named)
+	}
+	if is_pointer_type(typ) && !is_pointer_type(named) {
+		named = pointer_to(named)
+	}
+	if !t.type_uses_alias_str_method(named)
+		|| t.normalize_type_alias_chain(named) != t.normalize_type_alias_chain(typ) {
+		return none
+	}
+	return named
+}
+
+// name_container_variable keeps the type `named` of the source for the variable `name`, which is
+// declared with the lowered type of the container or with a pointer to it.
+fn (mut t Transformer) name_container_variable(name string, named u32) {
+	i := t.var_type_index(name)
+	if i < 0 { return }
+	binding := t.var_types[i]
+	is_ref := is_pointer_type(binding.typ)
+	raw_typ := if is_ref && !is_pointer_type(named) { pointer_to(named) } else { named }
+	if is_ref != is_pointer_type(raw_typ) { return }
+	t.clear_node_type_memo()
+	if t.var_type_undo_active {
+		t.var_type_undo_log << VarTypeUndo{
+			index:   i
+			binding: binding
+		}
+	}
+	t.var_types[i] = VarTypeBinding{
+		...binding
+		raw_typ: raw_typ
+	}
+}
+
+// type_uses_alias_str_method reports whether the text of a value of `typ` uses the `str` method
+// of an alias.
+fn (mut t Transformer) type_uses_alias_str_method(typ u32) bool {
+	mut seen := []u32{}
+	return t.type_uses_alias_str_method_inner(typ, mut seen)
+}
+
+fn (mut t Transformer) type_uses_alias_str_method_inner(typ u32, mut seen []u32) bool {
+	clean := t.trimmed_type_id(typ)
+	if clean == 0 { return false }
+	shape := source_type_shape(clean)
+	if shape.has(.map_type) {
+		return t.type_uses_alias_str_method_inner(t.map_key_type(clean), mut seen)
+			|| t.type_uses_alias_str_method_inner(t.map_value_type(clean), mut seen)
+	}
+	if shape.has(.array_type) || shape.has(.optional) || shape.has(.pointer) {
+		return t.type_uses_alias_str_method_inner(raw_base(clean), mut seen)
+	}
+	if shape.has(.leading_bracket) {
+		return t.type_uses_alias_str_method_inner(fixed_array_elem_type(clean), mut seen)
+	}
+	// Two aliases can name each other: `type Rows = []Cells` and `type Cells = []Rows`.
+	if clean in seen || !t.is_type_alias_name(clean) { return false }
+	if _, _, _ := t.find_alias_custom_str_method(clean) { return true }
+	_, target := t.lookup_str_alias(clean) or { return false }
+	seen << clean
+	return t.type_uses_alias_str_method_inner(target, mut seen)
+}
+
 fn (t &Transformer) is_type_alias_name(type_id u32) bool {
 	if isnil(t.tc) || type_id == 0 { return false }
 	if !isnil(t.type_alias_name_cache) {
@@ -1504,7 +1709,7 @@ fn (t &Transformer) operator_alias_type_for_operand(id NodeId, op Op) ?u32 {
 			clean_id := t.trim_pointer_type(elem)
 			for candidate in [clean_id, t.normalize_type_alias(clean_id)]! {
 				if candidate != 0 && t.is_type_alias_name(candidate) {
-					if _ := t.struct_operator_call_info_any(candidate, op) { return candidate }
+					if _ := t.struct_operator_call_info(candidate, op) { return candidate }
 				}
 			}
 			return none
@@ -1532,7 +1737,7 @@ fn (t &Transformer) operator_alias_type_for_operand(id NodeId, op Op) ?u32 {
 		clean_type := t.trim_pointer_type(candidates[i])
 
 		if clean_type == 0 || !t.is_type_alias_name(clean_type) { continue }
-		if _ := t.struct_operator_call_info_any(clean_type, op) { return clean_type }
+		if _ := t.struct_operator_call_info(clean_type, op) { return clean_type }
 	}
 	return none
 }
@@ -1593,59 +1798,6 @@ fn (t &Transformer) struct_operator_call_info(struct_type_id u32, op Op) ?Struct
 	return none
 }
 
-fn (t &Transformer) struct_operator_call_info_any(struct_type_id u32, op Op) ?StructOperatorCallInfo {
-	if op_name := struct_operator_symbol(op) {
-		if method_name := t.struct_operator_fn_name_any(struct_type_id, op_name) {
-			return StructOperatorCallInfo{
-				name: method_name
-			}
-		}
-	}
-	match op {
-		.gt {
-			if method_name := t.struct_operator_fn_name_any(struct_type_id, '<') {
-				return StructOperatorCallInfo{
-					name:    method_name
-					reverse: true
-				}
-			}
-		}
-		.ge {
-			if method_name := t.struct_operator_fn_name_any(struct_type_id, '<') {
-				return StructOperatorCallInfo{
-					name:   method_name
-					negate: true
-				}
-			}
-		}
-		.le {
-			if method_name := t.struct_operator_fn_name_any(struct_type_id, '<') {
-				return StructOperatorCallInfo{
-					name:    method_name
-					reverse: true
-					negate:  true
-				}
-			}
-		}
-		.ne {
-			if method_name := t.struct_operator_fn_name_any(struct_type_id, '==') {
-				return StructOperatorCallInfo{
-					name:   method_name
-					negate: true
-				}
-			}
-		}
-		else {}
-	}
-
-	return none
-}
-
-fn (t &Transformer) struct_operator_call_info_for_operand(struct_type_id u32, op Op, is_alias_operator bool) ?StructOperatorCallInfo {
-	if is_alias_operator { return t.struct_operator_call_info_any(struct_type_id, op) }
-	return t.struct_operator_call_info(struct_type_id, op)
-}
-
 // struct_operator_symbol supports struct operator symbol handling for transform.
 fn struct_operator_symbol(op Op) ?string {
 	match op {
@@ -1693,26 +1845,25 @@ fn struct_operator_symbol(op Op) ?string {
 
 // struct_operator_fn_name supports struct operator fn name handling for Transformer.
 fn (t &Transformer) struct_operator_fn_name(struct_type_id u32, op_name string) ?string {
-	require_used := op_name in ['==', '!=']
-	return t.struct_operator_fn_name_with_usage(struct_type_id, op_name, require_used)
-}
-
-fn (t &Transformer) struct_operator_fn_name_any(struct_type_id u32, op_name string) ?string {
-	return t.struct_operator_fn_name_with_usage(struct_type_id, op_name, false)
-}
-
-fn (t &Transformer) struct_operator_fn_name_with_usage(struct_type_id u32, op_name string, require_used bool) ?string {
 	if !isnil(t.tc) {
 		if info := t.tc.c_struct_operator_call_info(t.tc.parse_type(struct_type_id), op_name, t.cur_file, t.cur_module) {
-			if t.is_known_operator_fn_name(info.name, require_used) { return info.name }
+			if t.is_known_fn_name(info.name) { return info.name }
 		}
 	}
 	for receiver in t.operator_receiver_candidates(struct_type_id) {
+		// In a generic function of a module, a bare name can be a struct of the program. The
+		// operator of a struct of the module that has the same name is not for it.
+		if receiver != struct_type_id && t.bare_name_is_struct_of_main(struct_type_id) { break }
 		method_name := '${flat.source_type_name(receiver)}.${op_name}'
-		if t.is_known_operator_fn_name(method_name, require_used) { return method_name }
+		if t.is_known_fn_name(method_name) { return method_name }
 		if name := t.generic_struct_operator_fn_name(receiver, op_name) { return name }
 	}
 	return none
+}
+
+fn (t &Transformer) bare_name_is_struct_of_main(name_id u32) bool {
+	info := t.structs[name_id] or { return false }
+	return info.module in ['', 'main'] && !t.is_type_alias_name(name_id)
 }
 
 fn (t &Transformer) operator_receiver_candidates(struct_type_id u32) []u32 {
@@ -1800,11 +1951,6 @@ fn (t &Transformer) generic_struct_params_for_base_id(base u32) ?[]string {
 	}
 	if found.len > 0 { return types.generic_param_texts(found) }
 	return none
-}
-
-fn (t &Transformer) is_known_operator_fn_name(name string, require_used bool) bool {
-	if !t.is_known_fn_name(name) { return false }
-	return !require_used || !t.has_any_used_fns() || t.used_fn_contains_name(name) || t.used_fn_contains_name(c_name(name))
 }
 
 // has_struct_operator_fn reports whether has struct operator fn applies in transform.
@@ -2243,6 +2389,12 @@ fn (mut t Transformer) transform_optional_wrapper_expr(id NodeId) NodeId {
 		if !t.is_optional_type_name(t.raw_expr_type_without_smartcast(base_id)) { break }
 		source_id = base_id
 	}
+	if storage_type := t.pointer_backed_optional_type(source_id) {
+		// Read the option through its storage pointer, below any smartcast to its payload.
+		option_type := raw_base(storage_type)
+		storage := t.make_ident_typed(t.a.nodes[source_id].value, storage_type)
+		return t.mark_optional_wrapper_expr(t.make_deref(storage, option_type), option_type)
+	}
 	raw_source_type := t.raw_expr_type_without_smartcast(source_id)
 	mut raw_type := raw_source_type
 	if !t.is_optional_type_name(raw_type) {
@@ -2283,6 +2435,21 @@ fn (mut t Transformer) transform_optional_wrapper_expr(id NodeId) NodeId {
 		return t.mark_optional_wrapper_expr(source_id, raw_type)
 	}
 	return t.transform_expr(id)
+}
+
+// pointer_backed_optional_type returns the storage type `&?T` of a local that is read as `?T`
+// (a mutable capture, a `for mut` binding or a local moved to the heap).
+fn (t &Transformer) pointer_backed_optional_type(id NodeId) ?u32 {
+	node := t.checked_node(id) or { return none }
+	if node.kind != .ident || !t.pointer_value_rvalues[node.value]
+		|| t.mut_optional_view_param(node.value) != none {
+		return none
+	}
+	storage_type := t.raw_var_type(node.value)
+	if !is_pointer_type(storage_type) || !t.is_optional_type_name(raw_base(storage_type)) {
+		return none
+	}
+	return storage_type
 }
 
 fn (mut t Transformer) transform_optional_wrapper_selector_expr(id NodeId, raw_type_id u32) NodeId {
@@ -3077,7 +3244,7 @@ fn (mut t Transformer) make_membership_eq_expr_with_seen(lhs NodeId, rhs NodeId,
 	}
 	struct_type := t.struct_lookup_name(clean)
 	if struct_type != 0 {
-		if method_name := t.struct_operator_fn_name_any(struct_type, '==') {
+		if method_name := t.struct_operator_fn_name(struct_type, '==') {
 			t.mark_fn_used_name(method_name)
 			return t.make_call_typed(method_name, [lhs, rhs], flat.source_type_bool)
 		}
@@ -3226,7 +3393,7 @@ fn (t &Transformer) struct_eq_reaches_seen_interface(struct_type_id u32, seen []
 		}
 		struct_name := t.struct_lookup_name(clean)
 		if struct_name == 0 { continue }
-		if _ := t.struct_operator_fn_name_any(struct_name, '==') { continue }
+		if _ := t.struct_operator_fn_name(struct_name, '==') { continue }
 		struct_type := t.lock_colliding_main_generic_type_text(struct_name, t.cur_module)
 		info := t.lookup_struct_info(struct_type) or { continue }
 		for field in info.fields {
@@ -3281,7 +3448,7 @@ fn (mut t Transformer) make_sum_semantic_eq_expr(lhs NodeId, rhs NodeId, sum_typ
 	}
 	clean_sum := source_type_name(clean_sum_source_id)
 
-	if operator := t.struct_operator_fn_name_any(clean_sum_source_id, '==') {
+	if operator := t.struct_operator_fn_name(clean_sum_source_id, '==') {
 		t.mark_fn_used_name(operator)
 		return t.make_call_typed(operator, [lhs, rhs], flat.source_type_bool)
 	}
@@ -4728,9 +4895,7 @@ fn (t &Transformer) is_postfix_fixed_array_type(type_id u32) bool {
 	// which distinguishes it from a generic instance (`vec.Vec4[f32]`, whose bracket is a type).
 	if length_syntax.contains_comma() || isnil(t.tc) { return false }
 	len_text := source_type_name(length_id)
-	if t.tc.const_int_value_in_module(len_text, t.cur_module, []string{}) != none {
-		return true
-	}
+	if t.const_length_value(length_id) != none { return true }
 	return t.const_type_key(len_text) != none
 }
 
@@ -4816,11 +4981,16 @@ fn (t &Transformer) resolved_fixed_array_canonical_type(type_id u32) u32 {
 		flat.SourceTypeComposition.fixed_array_suffix
 	}
 	if !source_type_syntax(length_id).decimal() && !isnil(t.tc) {
-		if v := t.tc.const_int_value_in_module(source_type_name(length_id), t.cur_module, []string{}) {
+		if v := t.const_length_value(length_id) {
 			return flat.source_type_fixed_array(v, '', resolved_elem_id, !prefix)
 		}
 	}
 	return flat.source_type_composition_two(kind, length_id, resolved_elem_id)
+}
+
+// const_length_value evaluates a fixed array length written in the file being transformed.
+fn (t &Transformer) const_length_value(length_id u32) ?int {
+	return t.tc.const_length_value(length_id, t.cur_module, t.cur_file)
 }
 
 // is_decimal_text reports whether is decimal text applies in transform.
@@ -4843,7 +5013,7 @@ fn (mut t Transformer) make_fixed_array_len_expr(s_id u32) NodeId {
 	// the raw expression as an ident would c_name-mangle it into an undeclared
 	// identifier such as `segs_+_1`.
 	if !isnil(t.tc) {
-		if v := t.tc.const_int_value_in_module(len_text, t.cur_module, []string{}) {
+		if v := t.const_length_value(length_id) {
 			return t.make_int_literal(v)
 		}
 	}

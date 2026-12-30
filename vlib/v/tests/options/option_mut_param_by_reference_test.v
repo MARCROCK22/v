@@ -533,3 +533,91 @@ fn test_generic_parameters() {
 	gen_forward(mut opt_pt)
 	assert opt_pt or { Point{} } == Point{111}
 }
+
+// A check narrows the option to its value, but a `mut` argument is still the option: the callee
+// can replace it.
+fn set_narrowed_ints(mut a ?[]int) {
+	a = [7, 8]
+}
+
+fn set_narrowed_point(mut a ?Point) {
+	a = Point{
+		x: 9
+	}
+}
+
+fn set_narrowed_ref(mut a ?&Point) {
+	a = &Point{
+		x: 9
+	}
+}
+
+fn clear_narrowed[T](mut a ?T) {
+	a = none
+}
+
+fn pass_on_narrowed_ints(mut a ?[]int) {
+	if a != none {
+		set_narrowed_ints(mut a)
+	}
+}
+
+fn pass_on_narrowed_point(mut a ?Point) {
+	if a == none {
+		return
+	}
+	set_narrowed_point(mut a)
+}
+
+fn test_narrowed_argument_is_replaced() {
+	mut ints := ?[]int([1])
+	if ints != none {
+		set_narrowed_ints(mut ints)
+		assert ints == [7, 8]
+	}
+	assert ints or { []int{} } == [7, 8]
+	mut point := ?Point(Point{1})
+	if point != none {
+		set_narrowed_point(mut point)
+		assert point.x == 9
+	}
+	assert point or { Point{} } == Point{9}
+	first := &Point{1}
+	mut ref := ?&Point(first)
+	if ref != none {
+		set_narrowed_ref(mut ref)
+		assert ref.x == 9
+	}
+	assert first.x == 1
+	if v := ref {
+		assert v.x == 9
+	} else {
+		assert false
+	}
+	if ints != none {
+		clear_narrowed(mut ints)
+	}
+	assert ints == none
+}
+
+fn test_narrowed_field_argument_is_replaced() {
+	mut h := Holder{
+		opt: [1]
+	}
+	if h.opt != none {
+		set_narrowed_ints(mut h.opt)
+	}
+	assert h.opt or { []int{} } == [7, 8]
+}
+
+fn test_narrowed_parameter_is_passed_on() {
+	mut ints := ?[]int([1])
+	pass_on_narrowed_ints(mut ints)
+	assert ints or { []int{} } == [7, 8]
+	mut point := ?Point(Point{1})
+	pass_on_narrowed_point(mut point)
+	assert point or { Point{} } == Point{9}
+	mut empty := ?Point(none)
+	pass_on_narrowed_point(mut empty)
+	assert empty == none
+}

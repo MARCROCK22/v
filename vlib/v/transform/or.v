@@ -3004,6 +3004,7 @@ fn (t &Transformer) is_noreturn_call(id NodeId) bool {
 	if callee.kind == .ident && callee.value in ['panic', 'exit', 'v_panic'] {
 		return t.var_type(callee.value) == 0
 			&& !t.tc.module_declares_fn(t.cur_module, callee.value)
+			&& !t.module_const_is_callee(callee.value, t.cur_module)
 	}
 	name := t.resolve_call_name(node)
 	return name in ['panic', 'exit', 'os.exit', 'C.exit', 'builtin.panic']
