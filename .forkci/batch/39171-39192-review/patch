@@ -1,0 +1,782 @@
+diff --git a/vlib/v/gen/fastc/expr.v b/vlib/v/gen/fastc/expr.v
+index a181970ad9cc6beda7e61b98fda30e11ae57c5ec..a96aaf46ba125b675b157cb02cf24dc0ead99a1b 100644
+--- a/vlib/v/gen/fastc/expr.v
++++ b/vlib/v/gen/fastc/expr.v
+@@ -333,7 +333,7 @@ fn (mut g Parser) try_read_atomic_expression(stops []token.Token, allow_mutation
+ 	g.lit = probe.lit
+ 	if following == .semicolon && (g.semicolon_continues_expression()
+ 		|| (allow_newline_value_continuation && !allow_mutation_statement
+-			&& g.semicolon_continues_value_expression([atom]))) {
++			&& g.semicolon_continues_value_expression([atom], original_scan.pos, 0, -1))) {
+ 		g.s = original_scan
+ 		g.tok = original_tok
+ 		g.lit = original_lit
+@@ -455,7 +455,7 @@ fn (mut g Parser) try_read_atomic_member_expression(stops []token.Token, allow_m
+ 	g.lit = probe.lit
+ 	if following == .semicolon && (g.semicolon_continues_expression()
+ 		|| (allow_newline_value_continuation && !allow_mutation_statement
+-			&& g.semicolon_continues_value_expression([]FastcExpressionToken{}))) {
++			&& g.semicolon_continues_value_expression([]FastcExpressionToken{}, original_scan.pos, 0, -1))) {
+ 		g.s = original_scan
+ 		g.tok = original_tok
+ 		g.lit = original_lit
+@@ -581,7 +581,7 @@ fn (mut g Parser) try_read_simple_call_expression(stops []token.Token, allow_mut
+ 	g.lit = probe.lit
+ 	if following == .semicolon && (g.semicolon_continues_expression()
+ 		|| (allow_newline_value_continuation && !allow_mutation_statement
+-			&& g.semicolon_continues_value_expression(tokens))) {
++			&& g.semicolon_continues_value_expression(tokens, original_scan.pos, 0, -1))) {
+ 		g.s = original_scan
+ 		g.tok = original_tok
+ 		g.lit = original_lit
+@@ -928,7 +928,7 @@ fn (g &Parser) option_container_c_type(tokens []FastcExpressionToken, expression
+ 	return '__typeof__((${expression}))'
+ }
+ 
+-fn (mut g Parser) lower_or_expression(mut result strings.Builder, mut expression_tokens []FastcExpressionToken, input_paren_depth int, bracket_depth int, brace_depth int, struct_depths []int, struct_paren_depths []int, expected_struct_field_type_source_id u32, saved_expected_expression_type_source_id u32) !FastcLoweredOrExpression {
++fn (mut g Parser) lower_or_expression(mut result strings.Builder, mut expression_tokens []FastcExpressionToken, input_paren_depth int, bracket_depth int, brace_depth int, struct_depths []int, struct_paren_depths []int, expected_struct_field_type_source_id u32, saved_expected_expression_type_source_id u32, value_pos int) !FastcLoweredOrExpression {
+ 	mut previous_token := token.Token.name
+ 	mut previous_lit := ''
+ 	mut paren_depth := input_paren_depth
+@@ -1399,6 +1399,13 @@ fn (mut g Parser) lower_or_expression(mut result strings.Builder, mut expression
+ 		g.last_expression_type = complex_value_type
+ 		g.last_expression = expression_tokens
+ 		g.last_multi_return_types = flat.TypeTextList{ ids: or_return_types.clone() }
++		// parse_block_body skipped the `;` after `}` too. Give it back if the next line starts with
++		// an operator that belongs to the next statement (`*p`, `-1`).
++		next_tok := if g.operator_starts_statement(value_pos, paren_depth + bracket_depth + brace_depth) {
++			token.Token.semicolon
++		} else {
++			g.tok
++		}
+ 		if in_struct_field {
+ 			// parse_block_body consumed the field separator; re-insert a `,` as both a
+ 			// token (render_struct_literal_expression works off tokens) and buffer text
+@@ -1412,7 +1419,7 @@ fn (mut g Parser) lower_or_expression(mut result strings.Builder, mut expression
+ 				previous_token = .comma
+ 			}
+ 			if scoped_or_operand && paren_depth == 0 && bracket_depth == 0 && brace_depth == 0
+-				&& g.tok !in [.dot, .lpar, .lsbr, .plus, .minus, .mul, .div, .mod, .amp, .pipe,
++				&& next_tok !in [.dot, .lpar, .lsbr, .plus, .minus, .mul, .div, .mod, .amp, .pipe,
+ 					.xor, .left_shift, .right_shift, .right_shift_unsigned, .eq, .ne, .gt, .lt,
+ 					.ge, .le, .and, .logical_or] {
+ 				// The block reader consumed the separator after `or { ... }`. A scoped
+@@ -1439,12 +1446,8 @@ fn (mut g Parser) lower_or_expression(mut result strings.Builder, mut expression
+ 		// to the or-result: keep reading so it renders `or_expr_body + 1` rather than
+ 		// orphaning `+ 1` as its own value-only statement. (The single-value path
+ 		// already falls through to the shared read loop for this.)
+-		mut before_next := g.s.pos - 1
+-		for before_next >= 0 && g.s.src[before_next] in [` `, `\t`, `\r`, `\n`] { before_next-- }
+-		newline_address := g.tok == .amp && before_next >= 0 && fastc_source_range_has_newline(g.s.src, before_next, g.s.pos)
+-		if !newline_address && g.tok in [.plus, .minus, .mul, .div, .mod, .amp, .pipe, .xor,
+-			.left_shift, .right_shift, .right_shift_unsigned, .eq, .ne, .gt, .lt, .ge, .le, .and,
+-			.logical_or] {
++		if next_tok in [.plus, .minus, .mul, .div, .mod, .amp, .pipe, .xor, .left_shift, .right_shift,
++			.right_shift_unsigned, .eq, .ne, .gt, .lt, .ge, .le, .and, .logical_or] {
+ 			return FastcLoweredOrExpression{ previous_token: previous_token, previous_lit: previous_lit, paren_depth: paren_depth }
+ 		}
+ 		g.expected_expression_type = saved_expected_expression_type_source_id
+@@ -2250,6 +2253,14 @@ fn (mut g Parser) read_compound_expression_atom(expression_tokens []FastcExpress
+ 	}
+ }
+ 
++// FastcArrayElement is the current element of an open `[`: the offset before it, and the number of
++// open brackets around it.
++struct FastcArrayElement {
++	depth int
++mut:
++	offset int
++}
++
+ struct FastcExpressionOperatorState {
+ mut:
+ 	has_sum_arithmetic_operator bool
+@@ -2587,6 +2598,8 @@ fn (mut g Parser) read_expression_with_prefix_mode_impl(prefix string, stops []t
+ 			return g.unsupported('ORM `sql` select is only supported as `x := sql db { select ... }`')
+ 		}
+ 	}
++	value_pos := g.s.pos
++	mut array_elements := []FastcArrayElement{} // one for each open `[`
+ 	mut result := strings.new_builder(64)
+ 	// Most expressions are a handful of tokens; start with room for them so
+ 	// the token buffer is not regrown several times per expression.
+@@ -2660,6 +2673,20 @@ fn (mut g Parser) read_expression_with_prefix_mode_impl(prefix string, stops []t
+ 	// Option). This is restored after the expression is read.
+ 	saved_expected_expression_type := g.expected_expression_type
+ 	for g.tok != .eof {
++		if bracket_depth > 0
++			&& fastc_starts_array_element(g.s.src, g.tok, g.s.pos, g.s.offset, expression_tokens) {
++			// Add the comma that `[1 -2]` leaves out: all later code splits elements at commas.
++			expression_tokens << FastcExpressionToken{
++				tok: .comma
++				lit: ','
++			}
++			result.write_u8(`,`)
++			array_elements[array_elements.len - 1].offset = g.s.pos
++			previous_token = .comma
++			previous_lit = ''
++			previous_module_separator = false
++			source_token_count++
++		}
+ 		if g.selfhost && g.tok == .name && expression_tokens.len > 0
+ 			&& paren_depth == 0 && bracket_depth == 0 && brace_depth == 0 && unsafe_expression_depth == 0
+ 			&& previous_token in [.name, .number, .rpar, .rsbr, .key_true, .key_false]
+@@ -2677,7 +2704,7 @@ fn (mut g Parser) read_expression_with_prefix_mode_impl(prefix string, stops []t
+ 			&& (g.semicolon_continues_expression()
+ 				|| ((allow_newline_value_continuation || paren_depth > 0 || bracket_depth > 0 || brace_depth > 0)
+ 					&& (!allow_mutation_statement || operator_state.mutation_operator.is_assignment())
+-					&& g.semicolon_continues_value_expression(expression_tokens))) {
++					&& g.semicolon_continues_value_expression(expression_tokens, value_pos, paren_depth + bracket_depth + brace_depth, fastc_array_element_offset(array_elements, paren_depth + bracket_depth + brace_depth)))) {
+ 			g.next()
+ 			continue
+ 		}
+@@ -3115,7 +3142,7 @@ fn (mut g Parser) read_expression_with_prefix_mode_impl(prefix string, stops []t
+ 			}
+ 		}
+ 		if g.selfhost && previous_token != .dot && g.tok == .key_or {
+-			lowered := g.lower_or_expression(mut result, mut expression_tokens, paren_depth, bracket_depth, brace_depth, struct_depths, struct_paren_depths, expected_struct_field_type, saved_expected_expression_type)!
++			lowered := g.lower_or_expression(mut result, mut expression_tokens, paren_depth, bracket_depth, brace_depth, struct_depths, struct_paren_depths, expected_struct_field_type, saved_expected_expression_type, value_pos)!
+ 			if lowered.complete {
+ 				if unsafe_expression_depth == 0 {
+ 					if assignment := g.render_assignment_expression(expression_tokens) {
+@@ -3316,9 +3343,21 @@ fn (mut g Parser) read_expression_with_prefix_mode_impl(prefix string, stops []t
+ 			}
+ 			.lsbr {
+ 				bracket_depth++
++				array_elements << FastcArrayElement{
++					offset: g.s.offset
++					depth:  paren_depth + bracket_depth + brace_depth
++				}
+ 			}
+ 			.rsbr {
+ 				bracket_depth--
++				if array_elements.len > 0 {
++					array_elements.delete_last()
++				}
++			}
++			.comma, .semicolon {
++				if fastc_array_element_offset(array_elements, paren_depth + bracket_depth + brace_depth) >= 0 {
++					array_elements[array_elements.len - 1].offset = g.s.offset
++				}
+ 			}
+ 			else {}
+ 		}
+@@ -4198,6 +4237,10 @@ fn (g &Parser) semicolon_continues_expression() bool {
+ 		// Value readers also check these operators as binary continuations below.
+ 		return false
+ 	}
++	if next == `<` && offset + 1 < g.s.src.len && g.s.src[offset + 1] == `-` {
++		// `<-ch` receives from a channel: it is a prefix, never a binary operator.
++		return false
++	}
+ 	if next == `&` {
+ 		// `&&` continues a logical expression; a lone `&` is unary address-of (new statement).
+ 		return offset + 1 < g.s.src.len && g.s.src[offset + 1] == `&`
+@@ -4219,12 +4262,39 @@ fn fastc_leading_question_starts_option_cast(src string, question_offset int) bo
+ 	return next.is_letter() || next in [`_`, `[`, `&`]
+ }
+ 
+-fn (g &Parser) semicolon_continues_value_expression(tokens []FastcExpressionToken) bool {
++// semicolon_continues_value_expression reports whether the line after an inserted `;` goes on
++// with a value through a leading `+`, `-`, `*` or `&`. The value starts at `value_pos`; `depth`
++// counts its open brackets. If the innermost one is a `[`, `element_offset` is the offset before
++// the current array element, else it is negative.
++fn (g &Parser) semicolon_continues_value_expression(tokens []FastcExpressionToken, value_pos int, depth int, element_offset int) bool {
+ 	if g.s.pos < g.s.src.len && g.s.src[g.s.pos] == `;` {
+ 		return false
+ 	}
+ 	mut look := g.s
+ 	next := look.scan()
++	if next !in [.plus, .minus, .mul, .amp] {
++		return false
++	}
++	if depth == 0 {
++		if !fastc_operator_line_continues_value(g.s.src, look.pos, value_pos) {
++			return false
++		}
++	} else if element_offset >= 0 {
++		if fastc_starts_array_element(g.s.src, next, look.pos, look.offset, tokens) {
++			return false
++		}
++		// The line can also start the next element of an array without commas. `(` and `{` hold no
++		// second value.
++		mut element := g.s
++		element.offset = element_offset
++		mut element_tok := element.scan()
++		for element_tok == .semicolon {
++			element_tok = element.scan()
++		}
++		if !fastc_operator_line_continues_value(g.s.src, look.pos, element.pos) {
++			return false
++		}
++	}
+ 	if next == .amp {
+ 		mut operand_start := 0
+ 		for i, item in tokens {
+@@ -4242,8 +4312,175 @@ fn (g &Parser) semicolon_continues_value_expression(tokens []FastcExpressionToke
+ 			}
+ 		}
+ 	}
+-	return next in [.plus, .minus, .mul, .amp]
+-		&& !g.prefix_starts_mutation_statement()
++	return !g.prefix_starts_mutation_statement()
++}
++
++// fastc_array_element_offset returns the offset before the current element if the innermost of the
++// `depth` open brackets is a `[`, else -1.
++fn fastc_array_element_offset(array_elements []FastcArrayElement, depth int) int {
++	if array_elements.len == 0 || array_elements.last().depth != depth {
++		return -1
++	}
++	return array_elements.last().offset
++}
++
++// fastc_starts_array_element reports whether the token `tok` at `pos..end` starts a new element
++// of the array literal that is open at the end of `tokens`, with only a blank before it
++// (`[1 2 -3]`). As in the main parser, `-`, `*` and `&` do that without a blank after them; with
++// one, or with none before them, they are binary (`[1 - 2]`, `[1-2]`).
++fn fastc_starts_array_element(source string, tok token.Token, pos int, end int, tokens []FastcExpressionToken) bool {
++	is_operator := tok in [.minus, .mul, .amp]
++	if !is_operator && tok !in [.name, .number, .string, .char, .bit_not, .dollar, .dot, .lcbr,
++		.key_true, .key_false, .key_nil, .key_none, .key_fn, .key_if, .key_match, .key_unsafe,
++		.key_sizeof, .key_typeof] {
++		return false
++	}
++	// After another operator, a comma or `(` there is no finished element.
++	if fastc_token_is_prefix_operator(tokens, tokens.len) {
++		return false
++	}
++	// A comment separates tokens like a blank.
++	if pos < 1 || source[pos - 1] !in [` `, `\t`, `\r`, `\n`, `/`] {
++		return false
++	}
++	if is_operator && (end >= source.len || source[end] in [` `, `\t`, `\r`, `\n`]
++		|| (source[end] == `/` && end + 1 < source.len && source[end + 1] in [`/`, `*`])) {
++		return false
++	}
++	// In a call, a struct literal or an index (`list[i -1]`) there is no next element.
++	open := fastc_innermost_open_index(tokens)
++	if open < 0 || tokens[open].tok != .lsbr
++		|| !fastc_token_is_prefix_operator(tokens, open) {
++		return false
++	}
++	last := tokens.last()
++	if last.tok == .rpar && tok in [.name, .amp] && fastc_tokens_end_with_fn_parameters(tokens) {
++		return false
++	}
++	if !is_operator {
++		return match tok {
++			// `[Color.red .blue]`; after any other value, `.name` is a member of it.
++			.dot { fastc_tokens_end_with_enum_value(tokens) }
++			// `[{'a': 1} {'b': 2}]`; after a name, `{` opens a struct literal.
++			.lcbr { last.tok == .rcbr }
++			// V refuses `'a' 'b'`.
++			.string { last.tok != .string }
++			// `[]chan int{}`
++			.name { last.tok != .name || last.lit !in ['chan', 'thread'] }
++			else { true }
++		}
++	}
++	// The right operand of a looser operator takes it: `[a == b -1]`, `[1 + 2 *p]`.
++	power := int(tok.left_binding_power())
++	mut depth := 0
++	for i := tokens.len - 1; i > open; i-- {
++		item := tokens[i].tok
++		if item in [.rpar, .rsbr, .rcbr] {
++			depth++
++		} else if item in [.lpar, .lsbr, .lcbr] {
++			depth--
++		} else if depth == 0 {
++			if item in [.comma, .semicolon] {
++				return true
++			}
++			if item.is_infix() && int(item.left_binding_power()) < power
++				&& !fastc_token_is_prefix_operator(tokens, i) {
++				return false
++			}
++		}
++	}
++	return !fastc_open_bracket_holds_array_size(source, end)
++}
++
++// fastc_open_bracket_holds_array_size reports whether a type follows the `]` of the bracket that
++// is open at `offset`. Then the bracket holds the size of an array: `sizeof([n -1]int)`.
++fn fastc_open_bracket_holds_array_size(source string, offset int) bool {
++	mut depth := 1
++	for i in offset .. source.len {
++		match source[i] {
++			`[`, `(` {
++				depth++
++			}
++			`]`, `)` {
++				depth--
++				if depth == 0 {
++					next := if i + 1 < source.len { source[i + 1] } else { u8(0) }
++					if next != `[` {
++						return next.is_letter() || next in [`_`, `&`, `?`]
++					}
++				}
++			}
++			`,`, `;`, `\n`, `{`, `'`, `"`, `\`` {
++				return false
++			}
++			else {}
++		}
++	}
++	return false
++}
++
++// fastc_tokens_end_with_fn_parameters reports whether `tokens`, which end in `)`, end in the
++// parameters of a function literal or type. Its return type comes next: `fn [x] (a int) int`.
++fn fastc_tokens_end_with_fn_parameters(tokens []FastcExpressionToken) bool {
++	mut open := fastc_innermost_open_index(tokens[..tokens.len - 1])
++	if open > 0 && tokens[open - 1].tok == .rsbr {
++		open = fastc_innermost_open_index(tokens[..open - 1])
++	}
++	return open > 0 && tokens[open - 1].tok == .key_fn
++}
++
++// fastc_tokens_end_with_enum_value reports whether `tokens` end in `.red` or `Color.red`.
++fn fastc_tokens_end_with_enum_value(tokens []FastcExpressionToken) bool {
++	dot := tokens.len - 2
++	if dot < 1 || tokens[dot].tok != .dot || tokens[dot + 1].tok != .name {
++		return false
++	}
++	owner := tokens[dot - 1]
++	return !fastc_token_ends_operand(owner.tok)
++		|| (owner.tok == .name && owner.lit.len > 0 && owner.lit[0].is_capital())
++}
++
++// operator_starts_statement reports whether the current `+`, `-`, `*` or `&` starts a line and,
++// with it, the next statement, for a reader that already skipped the `;` between them.
++fn (g &Parser) operator_starts_statement(value_pos int, depth int) bool {
++	if g.tok !in [.plus, .minus, .mul, .amp] {
++		return false
++	}
++	mut before := g.s.pos - 1
++	for before >= 0 && g.s.src[before] in [` `, `\t`, `\r`] {
++		before--
++	}
++	if before < 0 || g.s.src[before] != `\n` {
++		return false
++	}
++	return g.tok == .amp
++		|| (depth == 0 && !fastc_operator_line_continues_value(g.s.src, g.s.pos, value_pos))
++}
++
++// fastc_operator_line_continues_value reports whether the `+`, `-`, `*` or `&` at `operator_pos`,
++// the first token of its line, continues the value that starts at `value_pos`. As the main parser
++// does for `+` and `-`, it asks for a deeper indentation than that of the line of the value. With
++// the same one the operator is the prefix of the next statement (`count = 3`, then `*p` or `-1`).
++fn fastc_operator_line_continues_value(source string, operator_pos int, value_pos int) bool {
++	return fastc_line_indentation(source, operator_pos) > fastc_line_indentation(source, value_pos)
++}
++
++// fastc_line_indentation counts the blanks that the line of `pos` starts with. The line of a
++// constant or global counts as not indented: in its filtered source, blanks replace the text
++// before the keyword (`pub`, attributes).
++fn fastc_line_indentation(source string, pos int) int {
++	mut start := pos
++	for start > 0 && source[start - 1] != `\n` {
++		start--
++	}
++	mut end := start
++	for end < source.len && source[end] in [` `, `\t`] {
++		end++
++	}
++	if fastc_source_word_at(source, end, 'const') || fastc_source_word_at(source, end, '__global') {
++		return 0
++	}
++	return end - start
+ }
+ 
+ // prefix_starts_mutation_statement distinguishes a following pointer store
+diff --git a/vlib/v/gen/fastc/expression_reader_boundaries_test.v b/vlib/v/gen/fastc/expression_reader_boundaries_test.v
+index 9e3a0a8f1a72135b7379425d9aab9847b2ab2c4d..543ea15f29afd0b5bf5fe71048aa89e0538025e6 100644
+--- a/vlib/v/gen/fastc/expression_reader_boundaries_test.v
++++ b/vlib/v/gen/fastc/expression_reader_boundaries_test.v
+@@ -63,3 +63,70 @@ fn test_fastc_unmatched_closing_paren_ends_the_expression() {
+ 	assert !rendered.contains('+'), rendered
+ 	assert g.tok == .rpar
+ }
++
++// After a value, a line that starts with `+`, `-`, `*` or `&` goes on with it only if the line is
++// indented deeper than the line of the value. `<-` is always a prefix.
++fn test_fastc_operator_line_continues_a_value_only_with_a_deeper_indentation() {
++	stops := [token.Token.semicolon]
++	locals := {
++		'value': FastcLocal{
++			typ: flat.source_type_int
++		}
++	}
++	for operator in ['+', '-', '*', '&'] {
++		mut g := fastc_expression_reader_parser('\tvalue\n\t\t${operator} 3;', locals)
++		rendered := g.read_expression_with_prefix_mode_impl('', stops, false, false, true) or {
++			panic(err)
++		}
++		assert rendered.contains(operator), rendered
++		assert rendered.contains('3'), rendered
++	}
++	for next_line in ['+ 3', '- 3', '* 3', '& 3', '<-value'] {
++		mut g := fastc_expression_reader_parser('\tvalue\n\t${next_line};', locals)
++		rendered := g.read_expression_with_prefix_mode_impl('', stops, false, false, true) or {
++			panic(err)
++		}
++		assert rendered.trim_space() == 'value', next_line
++		assert g.tok == .semicolon, next_line
++	}
++}
++
++// fastc_blank_separators returns how many elements of an array literal in `source` start with only
++// a blank before them.
++fn fastc_blank_separators(source string) int {
++	mut scan := scanner.new_scanner(pref.new_preferences(), .normal)
++	scan.init(token.File.unindexed('array_elements.v', source.len), source)
++	mut tokens := []FastcExpressionToken{}
++	mut separators := 0
++	for {
++		tok := scan.scan()
++		if tok in [.semicolon, .eof] {
++			break
++		}
++		if fastc_starts_array_element(source, tok, scan.pos, scan.offset, tokens) {
++			separators++
++			tokens << FastcExpressionToken{
++				tok: .comma
++			}
++		}
++		tokens << FastcExpressionToken{
++			tok: tok
++			lit: scan.lit
++		}
++	}
++	return separators
++}
++
++fn test_fastc_a_blank_starts_an_array_element() {
++	for source in ['[1 -2]', '[a b]', '[&a &b]', '[2*3 -4]', '[f(1) -a]', '[f(1) a]', '[x[0] *p]',
++		'[1 /* two */ 2]', '[Color.red .blue]', '[Foo{} Foo{}]', "[{'a': 1} {'b': 2}]", '[a.b c]',
++		'[f()! -a]', '![1 -2]', '[1 -2][0]'] {
++		assert fastc_blank_separators(source) == 1, source
++	}
++	for source in ['[1 - 2]', '[1-2]', '[1- 2]', '[a + -b]', '[a * *p]', '[a == b -1]', '[1 + 2 *p]',
++		'[f(a -1)]', '[list[i -1]]', '[Foo{a -1}]', "['a' 'b']", '[a .b]', '[[]chan int{}]', '[[2]int{}]',
++		'[a as B]', '[a in b]', '[! a]', '[fn (a int) int { return a }]',
++		'[fn [x] () &int { return x }]', 'sizeof([n -1]int)', 'sizeof([n *2][3]&Foo)'] {
++		assert fastc_blank_separators(source) == 0, source
++	}
++}
+diff --git a/vlib/v/gen/fastc/if.v b/vlib/v/gen/fastc/if.v
+index ebd3a2e8a3b9fefe39510048092d81ce2b121aa5..7528421c06238185517c2ca065d32dc445b7dd59 100644
+--- a/vlib/v/gen/fastc/if.v
++++ b/vlib/v/gen/fastc/if.v
+@@ -151,7 +151,9 @@ fn (g &Parser) block_scan_has_statements(first_tok token.Token, offset int, post
+ 			continue
+ 		} else if depth == 0 && tok == .semicolon {
+ 			next_token := lookahead.scan()
+-			if fastc_token_continues_expression(next_token) || next_token in [.plus, .minus] {
++			if fastc_token_continues_expression(next_token)
++				|| (next_token in [.plus, .minus]
++					&& fastc_operator_line_continues_value(g.s.src, lookahead.pos, offset)) {
+ 				// A `;` auto-inserted mid multi-line expression (`a\n || b`) is a
+ 				// continuation, not a statement boundary; keep scanning past it.
+ 				tok = lookahead.scan()
+diff --git a/vlib/v/gen/fastc/monomorphize.v b/vlib/v/gen/fastc/monomorphize.v
+index b82046d4ec6a3dabd6e380634be39fdff85c3a4b..ba1f1e42c95d6574abcfbc6900ad2644a49a720f 100644
+--- a/vlib/v/gen/fastc/monomorphize.v
++++ b/vlib/v/gen/fastc/monomorphize.v
+@@ -129,6 +129,13 @@ fn (g &Parser) mono_argument_type(mut look scanner.Scanner, is_mut_generic_value
+ 		]) {
+ 			break
+ 		}
++		if brackets > 0
++			&& fastc_starts_array_element(look.src, tok, look.pos, look.offset, tokens) {
++			tokens << FastcExpressionToken{
++				tok: .comma
++				lit: ','
++			}
++		}
+ 		tokens << FastcExpressionToken{
+ 			tok: tok
+ 			lit: look.lit
+diff --git a/vlib/v/gen/fastc/power_and_format_helpers_test.v b/vlib/v/gen/fastc/power_and_format_helpers_test.v
+index f08fe3e25b4e1eafb85d656fb2c2c45e64d04701..8d5abe4eec88e9aa87990cbae3b0b9cc55064726 100644
+--- a/vlib/v/gen/fastc/power_and_format_helpers_test.v
++++ b/vlib/v/gen/fastc/power_and_format_helpers_test.v
+@@ -34,6 +34,17 @@ fn parsed_float_format(spec string) FastcFloatFormat {
+ 	return fastc_float_interpolation_format(spec) or { FastcFloatFormat{ width: -1 } }
+ }
+ 
++fn test_fastc_operators_do_not_join_into_another_c_token() {
++	assert fastc_needs_space(`-`, '-')
++	assert fastc_needs_space(`-`, '-1')
++	assert fastc_needs_space(`+`, '+')
++	assert fastc_needs_space(`/`, '*')
++	assert !fastc_needs_space(`-`, '+')
++	assert !fastc_needs_space(`*`, '*')
++	assert !fastc_needs_space(`/`, '(')
++	assert !fastc_needs_space(`)`, '-')
++}
++
+ fn test_fastc_float_format_helper_registers_both_forms_once() {
+ 	prefs := pref.new_preferences()
+ 	mut g := Parser{
+diff --git a/vlib/v/gen/fastc/program_output_test.v b/vlib/v/gen/fastc/program_output_test.v
+index 0ef7b7e8a6d56648bec65abada55544c5c100179..0ded9b6a295ed0945245bbd49fddaad608cc8dc8 100644
+--- a/vlib/v/gen/fastc/program_output_test.v
++++ b/vlib/v/gen/fastc/program_output_test.v
+@@ -55,7 +55,8 @@ const fastc_output_batch_root = os.join_path(os.vtmp_dir(),
+ // These probes only print values computed from local state.
+ const fastc_combined_output_cases = ['typeof_name', 'inline_map', 'enum_power',
+ 	'generic_struct_operators', 'pointer_embed_defaults', 'mixed_sign_comparison', 'mixed_sign_bitwise',
+-	'struct_field_default_attribute', 'numeric_promotion', 'power_expression', 'escaped_dollar']
++	'struct_field_default_attribute', 'numeric_promotion', 'power_expression', 'escaped_dollar',
++	'operator_line', 'array_separators']
+ 
+ const fastc_output_marker = '__fastc_output_case__:'
+ 
+@@ -101,6 +102,8 @@ fn fastc_output_batch_program() string {
+ 		'numeric_promotion':              $embed_file('testdata/hosted_runtime/numeric_promotion.vv').to_string()
+ 		'power_expression':               $embed_file('testdata/hosted_runtime/power_expression.vv').to_string()
+ 		'escaped_dollar':                 $embed_file('testdata/hosted_runtime/escaped_dollar.vv').to_string()
++		'operator_line':                  $embed_file('testdata/hosted_runtime/operator_line.vv').to_string()
++		'array_separators':               $embed_file('testdata/hosted_runtime/array_separators.vv').to_string()
+ 	}
+ 	mut imports := []string{cap: hosted_cases.len}
+ 	for name, fixture in hosted_cases {
+@@ -791,6 +794,9 @@ fn test_fastc_mixed_numeric_operands_are_promoted_like_the_checker() {
+ 		'i8',
+ 		'-2',
+ 		'98',
++		'101',
++		'98',
++		'5.0',
+ 		'',
+ 	].join('\n')
+ 	assert output == expected, output
+@@ -893,3 +899,27 @@ fn test_fastc_main_module_functions_named_like_libc_functions() {
+ 		assert output == 'init\n42\n8\n101\nnow\nx!\n2\n42\n40\n42\n10\n102\n', output
+ 	}
+ }
++
++// A line that starts with `*`, `-` or `&` and is not indented deeper than the value on the line
++// before is the next statement, map entry or array element, not a binary operation with it.
++fn test_fastc_operator_line_starts_the_next_statement() {
++	$if !macos && !linux {
++		return
++	}
++	output := fastc_shared_program_output('operator_line')
++	assert output.trim_space().split_into_lines() == ['3 7', '0 100', 'failed', '3 7', 'no -1',
++		'failed', '-1', '3 1', 'minus two', '3', '14', 'failed', '4', '[31, -2]',
++		'[7, 8, 7, -8]'], output
++}
++
++// The elements of an array literal can also be separated by a blank. There, `-2` with a blank
++// before the sign and none after it is the next element, and `- 2` is a subtraction.
++fn test_fastc_a_blank_separates_array_elements() {
++	$if !macos && !linux {
++		return
++	}
++	output := fastc_shared_program_output('array_separators')
++	assert output.trim_space().split_into_lines() == ['[1, -2]', '[1, 2, 3, 4]',
++		'[3, 7, 6, -4, -56, -8, 5]', '2', '[10, 20]', '[2, 7, 3]', '[-1]', "['a', 'b']", '2',
++		'3', '[1, 2]', '9'], output
++}
+diff --git a/vlib/v/gen/fastc/str_intp.v b/vlib/v/gen/fastc/str_intp.v
+index 88a74498a59f041ce7af1908e059589a95ce1051..6074b6f9b562e375eb82e9f52282cb0305548a02 100644
+--- a/vlib/v/gen/fastc/str_intp.v
++++ b/vlib/v/gen/fastc/str_intp.v
+@@ -1018,8 +1018,11 @@ fn fastc_needs_space(last u8, next string) bool {
+ 	}
+ 	// C's preprocessing number grammar absorbs a sign after e/p, including
+ 	// a hexadecimal integer such as `0xb5e` followed by a separate `+` token.
++	// An operator and the prefix after it must not become `--`, `++` or the start
++	// of a comment: `a - -b`, `a + +b`, `a / *p`.
+ 	return ((last.is_alnum() || last == `_`) && (next[0].is_alnum() || next[0] == `_`))
+ 		|| (last in [`e`, `E`, `p`, `P`] && next in ['+', '-'])
++		|| (last in [`+`, `-`] && next[0] == last) || (last == `/` && next[0] == `*`)
+ }
+ 
+ fn fastc_c_string(literal string) !string {
+diff --git a/vlib/v/gen/fastc/testdata/hosted_runtime/array_separators.vv b/vlib/v/gen/fastc/testdata/hosted_runtime/array_separators.vv
+new file mode 100644
+index 0000000000000000000000000000000000000000..eaa6f2b330290143210b3d6f50fb70020cdaabbc
+--- /dev/null
++++ b/vlib/v/gen/fastc/testdata/hosted_runtime/array_separators.vv
+@@ -0,0 +1,39 @@
++module main
++
++struct Holder {
++	values []int
++}
++
++fn sum(values []int) int {
++	mut total := 0
++	for value in values {
++		total += value
++	}
++	return total
++}
++
++fn main() {
++	println([1 -2])
++	println([1 2 3 4])
++	println([5-2 7 2*3 -4 -7*8 2*-4 9 - 4])
++	a := 10
++	b := 20
++	pointers := [&a &b]
++	println(pointers.len)
++	println([*pointers[0] *pointers[1]])
++	println([6&3 7 7 & 3])
++	println([1 - 2])
++	first := 'a'
++	second := 'b'
++	println([first second])
++	fixed := [4 5]!
++	println(fixed.len)
++	println(sum([4 -1]))
++	holder := Holder{
++		values: [1 2]
++	}
++	println(holder.values)
++	list := [7, 8, 9]
++	last := 3
++	println(list[last -1])
++}
+diff --git a/vlib/v/gen/fastc/testdata/hosted_runtime/numeric_promotion.vv b/vlib/v/gen/fastc/testdata/hosted_runtime/numeric_promotion.vv
+index fbd74facd1f0fbcbdbfa008a72d44108db559c4a..df4fb5508ff2158f1746bea3a58667bcfa40dae7 100644
+--- a/vlib/v/gen/fastc/testdata/hosted_runtime/numeric_promotion.vv
++++ b/vlib/v/gen/fastc/testdata/hosted_runtime/numeric_promotion.vv
+@@ -36,4 +36,10 @@ fn main() {
+ 	step := 1
+ 	p := unsafe { &u8(s.str) + step }
+ 	println(unsafe { *p })
++	// The operator and the prefix of its right operand stay two tokens in C.
++	println(x - -1)
++	println(x - -n)
++	half := 0.5
++	divisor := &half
++	println(d / *divisor)
+ }
+diff --git a/vlib/v/gen/fastc/testdata/hosted_runtime/operator_line.vv b/vlib/v/gen/fastc/testdata/hosted_runtime/operator_line.vv
+new file mode 100644
+index 0000000000000000000000000000000000000000..55ec8fa618174dc1c1d7f5f5c5397ae1854c8fe9
+--- /dev/null
++++ b/vlib/v/gen/fastc/testdata/hosted_runtime/operator_line.vv
+@@ -0,0 +1,116 @@
++module main
++
++struct Node {
++	n int
++}
++
++fn may(ok bool) !int {
++	if !ok {
++		return error('no')
++	}
++	return 40
++}
++
++fn star_after_if(p &int, flag bool) {
++	mut count := 0
++	value := if flag {
++		count = if *p > 5 { 3 } else { 4 }
++		*p
++	} else {
++		100
++	}
++	println('${count} ${value}')
++}
++
++fn star_after_or(p &int, flag bool) {
++	mut count := 0
++	value := if flag {
++		count = may(false) or {
++			println('failed')
++			3
++		}
++		*p
++	} else {
++		100
++	}
++	println('${count} ${value}')
++}
++
++fn minus_after_value(ok bool) {
++	mut message := ''
++	value := may(ok) or {
++		message = err.msg()
++		-1
++	}
++	println('${message} ${value}')
++}
++
++fn minus_after_call(ok bool) {
++	value := may(ok) or {
++		println('failed')
++		-1
++	}
++	println(value)
++}
++
++fn address_after_value(flag bool) {
++	mut count := 0
++	node := if flag {
++		count = 3
++		&Node{
++			n: 1
++		}
++	} else {
++		&Node{
++			n: 2
++		}
++	}
++	println('${count} ${node.n}')
++}
++
++fn main() {
++	a := 7
++	b := 8
++	star_after_if(&a, true)
++	star_after_if(&a, false)
++	star_after_or(&a, true)
++	minus_after_value(false)
++	minus_after_call(false)
++	address_after_value(true)
++	names := {
++		1:  'one'
++		-2: 'minus two'
++	}
++	println(names[-2])
++	values := [
++		1
++		-2
++		3
++	]
++	println(values.len)
++	// A deeper line goes on with the value.
++	sum := a
++		+ b
++		- 1
++	println(sum)
++	kept := may(false) or {
++		println('failed')
++		3
++	}
++		+ 1
++	println(kept)
++	// In an array, the value is the current element, also after an index or a comma.
++	first := [1]
++	second := [10, 20]
++	sums := [
++		first[0]
++			+ second[1]
++			+ second[0]
++		-2
++	]
++	println(sums)
++	signs := [a, b,
++		a
++		-b]
++	println(signs)
++}

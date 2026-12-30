@@ -1,0 +1,12 @@
+vlib/v/checker/tests/comptime_for_source_without_name_err.out
+vlib/v/checker/tests/comptime_for_source_without_name_err.vv
+vlib/v/compiler_tests/comptime_for_unsupported_source_test.v
+vlib/v/gen/v/gen_test.v
+vlib/v/parser/parser.v
+vlib/v/tests/comptime/comptime_for_generic_type_source_test.v
+vlib/v/tests/comptime/comptime_for_selected_type_method_test.v
+vlib/v/tests/comptime/comptime_for_static_method_attributes_test.v
+vlib/v/tests/comptime/comptime_method_reflection_helper/helper.v
+vlib/v/tests/static_method_attributes/static_method_attributes_test.v
+vlib/v/transform/comptime.v
+vlib/v/types/checker.v

@@ -1,0 +1,484 @@
+diff --git a/vlib/v/tests/consts/constant_after_local_of_its_name_test.v b/vlib/v/tests/consts/constant_after_local_of_its_name_test.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..d02c387da01c5641775d0a15caf5f7dc3e0e11d4
+--- /dev/null
++++ b/vlib/v/tests/consts/constant_after_local_of_its_name_test.v
+@@ -0,0 +1,221 @@
++// A local can have the name of a constant. After the scope of the local, the name means the
++// constant again, but its uses took the type of the local: a field of the constant was read
++// through a pointer, and a string constant was used as a number.
++struct Limits {
++	size  int
++	sides []int
++}
++
++const limits = Limits{
++	size: 1
++}
++
++const label = 'constant'
++
++const sizes = [7, 8, 9]
++
++const ages = {
++	'ann': 30
++}
++
++fn after_block(item &Limits) int {
++	mut total := 0
++	{
++		limits := unsafe { item }
++		total += limits.size * 100
++	}
++	return total + limits.size
++}
++
++fn after_block_generic[T](item &T) int {
++	mut total := 0
++	{
++		limits := unsafe { item }
++		total += limits.size * 100
++	}
++	return total + limits.size
++}
++
++fn after_if(item &Limits) int {
++	mut total := 0
++	if item.size > 1 {
++		limits := unsafe { item }
++		total += limits.size * 100
++	} else {
++		total += limits.size * 10
++	}
++	return total + limits.size
++}
++
++fn after_if_generic[T](item &T) int {
++	mut total := 0
++	if item.size > 1 {
++		limits := unsafe { item }
++		total += limits.size * 100
++	} else {
++		total += limits.size * 10
++	}
++	return total + limits.size
++}
++
++fn after_loop(items []&Limits) int {
++	mut total := 0
++	for i in 0 .. items.len {
++		limits := unsafe { items[i] }
++		total += limits.size * 100
++	}
++	for item in items {
++		limits := unsafe { item }
++		total += limits.size * 100
++	}
++	return total + limits.size
++}
++
++fn after_loop_generic[T](items []&T) int {
++	mut total := 0
++	for i in 0 .. items.len {
++		limits := unsafe { items[i] }
++		total += limits.size * 100
++	}
++	for item in items {
++		limits := unsafe { item }
++		total += limits.size * 100
++	}
++	return total + limits.size
++}
++
++fn after_match(item &Limits, kind int) int {
++	mut total := 0
++	match kind {
++		0 {
++			limits := unsafe { item }
++			total += limits.size * 100
++		}
++		1 {
++			total += limits.size * 10
++		}
++		else {}
++	}
++	return total + limits.size
++}
++
++fn after_match_generic[T](item &T, kind int) int {
++	mut total := 0
++	match kind {
++		0 {
++			limits := unsafe { item }
++			total += limits.size * 100
++		}
++		1 {
++			total += limits.size * 10
++		}
++		else {}
++	}
++	return total + limits.size
++}
++
++fn find(value int) ?&Limits {
++	if value == 0 {
++		return none
++	}
++	return &Limits{
++		size: value
++	}
++}
++
++fn after_guard(value int) int {
++	mut total := 0
++	if limits := find(value) {
++		total += limits.size * 100
++	} else {
++		total += limits.size * 10
++	}
++	return total + limits.size
++}
++
++fn after_guard_generic[T](value T) int {
++	mut total := 0
++	if limits := find(int(value)) {
++		total += limits.size * 100
++	} else {
++		total += limits.size * 10
++	}
++	return total + limits.size
++}
++
++fn after_values() string {
++	mut texts := []string{}
++	{
++		label := 3
++		sizes := 'text'
++		ages := 2.5
++		texts << '${label} ${sizes} ${ages}'
++	}
++	texts << '${label} ${label.len} ${sizes[1]} ${sizes.len} ${ages['ann']}'
++	return texts.join(', ')
++}
++
++fn after_values_generic[T](number T) string {
++	mut texts := []string{}
++	{
++		label := number
++		sizes := 'text'
++		ages := 2.5
++		texts << '${label} ${sizes} ${ages}'
++	}
++	texts << '${label} ${label.len} ${sizes[1]} ${sizes.len} ${ages['ann']}'
++	return texts.join(', ')
++}
++
++fn test_constant_after_a_block() {
++	item := Limits{
++		size: 5
++	}
++	assert after_block(&item) == 501
++	assert after_block_generic(&item) == 501
++}
++
++fn test_constant_after_an_if() {
++	big := Limits{
++		size: 5
++	}
++	small := Limits{}
++	assert after_if(&big) == 501
++	assert after_if(&small) == 11
++	assert after_if_generic(&big) == 501
++	assert after_if_generic(&small) == 11
++}
++
++fn test_constant_after_a_loop() {
++	items := [&Limits{
++		size: 2
++	}, &Limits{
++		size: 3
++	}]
++	assert after_loop(items) == 1001
++	assert after_loop_generic(items) == 1001
++}
++
++fn test_constant_after_a_match() {
++	item := Limits{
++		size: 5
++	}
++	assert after_match(&item, 0) == 501
++	assert after_match(&item, 1) == 11
++	assert after_match(&item, 2) == 1
++	assert after_match_generic(&item, 0) == 501
++	assert after_match_generic(&item, 1) == 11
++	assert after_match_generic(&item, 2) == 1
++}
++
++fn test_constant_after_a_guard() {
++	assert after_guard(5) == 501
++	assert after_guard(0) == 11
++	assert after_guard_generic(5) == 501
++	assert after_guard_generic(0) == 11
++}
++
++fn test_constants_after_locals_of_other_types() {
++	assert after_values() == '3 text 2.5, constant 8 8 3 30'
++	assert after_values_generic(3) == '3 text 2.5, constant 8 8 3 30'
++}
+diff --git a/vlib/v/tests/fns/function_after_local_of_its_name_test.v b/vlib/v/tests/fns/function_after_local_of_its_name_test.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..766ce649b04baf0036eee9bed49bba4aa42fbbb7
+--- /dev/null
++++ b/vlib/v/tests/fns/function_after_local_of_its_name_test.v
+@@ -0,0 +1,48 @@
++// A local can have the name of a function. After the scope of the local, a call of the name uses
++// the signature of the function, not the one of the local.
++fn count() int {
++	return 4
++}
++
++fn join_parts(parts ...string) string {
++	return parts.join('|')
++}
++
++fn count_after_block() int {
++	mut total := 0
++	{
++		count := 'text'
++		total += count.len * 100
++	}
++	return total + count()
++}
++
++fn count_after_block_generic[T](value T) int {
++	mut total := 0
++	{
++		count := [value, value]
++		total += count.len * 100
++	}
++	return total + count()
++}
++
++fn join_after_block() string {
++	mut texts := []string{}
++	{
++		join_parts := fn (a string, b string) string {
++			return a + ':' + b
++		}
++		texts << join_parts('x', 'y')
++	}
++	texts << join_parts('a', 'b', 'c')
++	return texts.join(', ')
++}
++
++fn test_call_after_a_local_of_another_type() {
++	assert count_after_block() == 404
++	assert count_after_block_generic('value') == 204
++}
++
++fn test_variadic_call_after_a_local_function_value() {
++	assert join_after_block() == 'x:y, a|b|c'
++}
+diff --git a/vlib/v/transform/monomorphize.v b/vlib/v/transform/monomorphize.v
+index f745a6e6d8882cf746b99bd4c5fb5e1524fedc34..62636e2032aa72329f9c7ba167f96889c27d573b 100644
+--- a/vlib/v/transform/monomorphize.v
++++ b/vlib/v/transform/monomorphize.v
+@@ -11804,6 +11804,13 @@ fn (mut t Transformer) generic_clone_child_is_return_value(node Node, child_inde
+ 			&& child_index == node.children_count - 1)
+ }
+ 
++// node_children_are_scopes reports whether the locals that a child of a node of this kind binds
++// end with the child, unless the child is a declaration: its children are statements or branches.
++fn node_children_are_scopes(kind NodeKind) bool {
++	return kind in [.block, .fn_decl, .fn_literal, .for_stmt, .for_in_stmt, .match_stmt,
++		.match_branch, .select_branch]
++}
++
+ @[direct_array_access]
+ fn (mut t Transformer) clone_generic_node_from(node Node, args_ids []u32, is_root bool, return_context_id u32) NodeId {
+ 	if node.kind == .string_literal && node.children_count == 1
+@@ -11928,7 +11935,9 @@ fn (mut t Transformer) clone_generic_node_from(node Node, args_ids []u32, is_roo
+ 	for _ in 0 .. node.children_count {
+ 		t.generic_clone_children << flat.empty_node
+ 	}
++	first_binding := t.var_types.len
+ 	for i in 0 .. node.children_count {
++		first_child_binding := t.var_types.len
+ 		mut match_smartcasts := 0
+ 		typeof_smartcasts_len := t.generic_typeof_smartcasts.len
+ 		// Receiver calls are retargeted while the generic tree is cloned. Preserve
+@@ -11960,6 +11969,16 @@ fn (mut t Transformer) clone_generic_node_from(node Node, args_ids []u32, is_roo
+ 		}
+ 		t.generic_typeof_smartcasts.trim(typeof_smartcasts_len)
+ 		t.generic_clone_children[scratch_start + i] = child
++		// The clone types an identifier by the locals bound so far, and those of a statement or a
++		// branch end with it. The type of the last one can still be read as the value of `node`:
++		// its locals end with the statement around `node`.
++		if i < node.children_count - 1 {
++			if node.kind == .if_expr && i == 1 {
++				t.drop_ended_hiding_locals(first_binding, child)
++			} else if node_children_are_scopes(node.kind) {
++				t.drop_ended_hiding_locals(first_child_binding, child)
++			}
++		}
+ 		if node.kind == .if_expr && i == 0 {
+ 			t.unwrap_cloned_if_guard_binding(child)
+ 		}
+diff --git a/vlib/v/transform/transform.v b/vlib/v/transform/transform.v
+index f2536fff8d4d71e8fe44d39617ccbd64452ee718..e4fccf2ee86f76dffdc15a6ad3da43fca30baeaa 100644
+--- a/vlib/v/transform/transform.v
++++ b/vlib/v/transform/transform.v
+@@ -568,6 +568,9 @@ mut:
+ 	// lexical scope from it instead of copying every live binding on scope entry.
+ 	var_type_undo_log    []VarTypeUndo
+ 	var_type_undo_active bool
++	// file_level_branch_locals names the locals that a compile-time branch of the file-level
++	// statements declares; they stay visible after it (see collect_file_level_branch_locals).
++	file_level_branch_locals map[string]bool
+ 	// late_scan_gate is set while the filtered late-name scan walks function bodies.
+ 	late_scan_gate &LateScanGate = unsafe { nil }
+ 	// late_scan_tail_memo remembers the gate's answers for the texts it was asked
+@@ -5402,6 +5405,7 @@ fn (mut t Transformer) transform_top_level_file(file_idx int, file_node Node) {
+ 	t.cur_fn_name = 'main'
+ 	t.set_cur_fn_ret_type(flat.source_type_void)
+ 	t.reset_var_types()
++	t.file_level_branch_locals.clear()
+ 	t.clear_node_type_memo()
+ 	t.smartcast_stack.clear()
+ 	t.pending_stmts.clear()
+@@ -5438,6 +5442,7 @@ fn (mut t Transformer) transform_top_level_file(file_idx int, file_node Node) {
+ 	t.cur_fn_name = old_fn_name
+ 	t.set_cur_fn_ret_type(old_fn_ret_type)
+ 	t.restore_var_types(old_var_types)
++	t.file_level_branch_locals.clear()
+ 	t.clear_node_type_memo()
+ 	t.smartcast_stack = old_smartcast_stack
+ 	t.pending_stmts = old_pending_stmts
+@@ -5448,12 +5453,36 @@ fn (mut t Transformer) append_transformed_top_level_stmts(mut out []NodeId, mut
+ 	// Top-level statements are the body of the program's main function, so they get its
+ 	// entry declarations, as a function body does.
+ 	outer_entry := t.begin_fn_entry()
++	t.collect_file_level_branch_locals(pending)
+ 	lowered := t.transform_stmts(pending)
+ 	out << t.end_fn_entry(outer_entry)
+ 	out << lowered
+ 	pending.clear()
+ }
+ 
++// collect_file_level_branch_locals records the locals of the compile-time branches in the
++// file-level statements `ids`. Such a branch is no scope of its own: it is a part of `main`.
++fn (mut t Transformer) collect_file_level_branch_locals(ids []NodeId) {
++	for id in ids {
++		node := t.checked_node(id) or { continue }
++		if node.kind !in [.block, .comptime_if] || node.opens_top_level_scope() { continue }
++		for i in 0 .. node.children_count {
++			child_id := t.child(node, i)
++			child := t.checked_node(child_id) or { continue }
++			if child.kind != .decl_assign {
++				t.collect_file_level_branch_locals([child_id])
++				continue
++			}
++			for lhs_id in t.multi_assign_lhs_ids(child) {
++				lhs := t.node_value(lhs_id)
++				if lhs.kind == .ident {
++					t.file_level_branch_locals[lhs.value_text()] = true
++				}
++			}
++		}
++	}
++}
++
+ // FnWorkItem identifies one top-level function body to transform, together with
+ // the file/module context active at its declaration and a rough cost estimate
+ // (subtree node count) used to balance work across parallel workers.
+@@ -9893,6 +9922,8 @@ struct HeapedLocalState {
+ 	pointer_value_lvalues map[string]bool
+ 	pointer_value_rvalues map[string]bool
+ 	bindings              []VarTypeBinding
++	// first_scope_binding is the number of bindings before the scope.
++	first_scope_binding int
+ }
+ 
+ // save_heaped_local_state records the state before a lexical scope: a block, a loop, an
+@@ -9904,10 +9935,13 @@ struct HeapedLocalState {
+ fn (t &Transformer) save_heaped_local_state() HeapedLocalState {
+ 	if t.heaped_amp_locals.len == 0 && t.pointer_value_lvalues.len == 0
+ 		&& t.pointer_value_rvalues.len == 0 {
+-		return HeapedLocalState{}
++		return HeapedLocalState{
++			first_scope_binding: t.var_types.len
++		}
+ 	}
+ 	return HeapedLocalState{
+ 		cloned:                true
++		first_scope_binding:   t.var_types.len
+ 		heaped_amp_locals:     clone_heaped_marks(t.heaped_amp_locals)
+ 		pointer_value_lvalues: clone_heaped_marks(t.pointer_value_lvalues)
+ 		pointer_value_rvalues: clone_heaped_marks(t.pointer_value_rvalues)
+@@ -9969,6 +10003,7 @@ fn (t &Transformer) collect_marked_binding_indices(marked map[string]bool, mut i
+ }
+ 
+ fn (mut t Transformer) restore_heaped_local_state(state HeapedLocalState) {
++	t.drop_ended_hiding_locals(state.first_scope_binding, flat.empty_node)
+ 	if !state.cloned {
+ 		t.heaped_amp_locals.clear()
+ 		t.pointer_value_lvalues.clear()
+@@ -9995,6 +10030,58 @@ fn (mut t Transformer) restore_heaped_local_state(state HeapedLocalState) {
+ 	}
+ }
+ 
++// drop_ended_hiding_locals forgets the locals bound since `first`, whose scope has ended, that
++// hide a constant, a global or a function: a later use of the name means that declaration, and
++// a binding left behind would give it the type of the local. No other name can be used after
++// its scope. The locals that `owner` still needs are kept (see node_keeps_local).
++fn (mut t Transformer) drop_ended_hiding_locals(first int, owner NodeId) {
++	for i := t.var_types.len - 1; i >= first; i-- {
++		name := t.var_types[i].name
++		if t.node_keeps_local(owner, name) || !t.can_name_declaration(name) { continue }
++		if t.file_level_branch_locals.len > 0 && t.file_level_branch_locals[name] { continue }
++		t.unset_var_type(name)
++	}
++}
++
++// node_keeps_local reports whether the local `name`, bound inside `id`, is read after `id`: a
++// declaration or a parameter binds it for what follows, and the value of a block is read by the
++// name of its last expression.
++fn (t &Transformer) node_keeps_local(id NodeId, name string) bool {
++	if !t.valid_node_id(id) { return false }
++	node := t.a.node(id)
++	match node.kind {
++		.ident, .param {
++			return node.value_text() == name
++		}
++		.decl_assign {
++			for i in 0 .. t.multi_assign_lhs_count(*node) {
++				if t.node_keeps_local(t.multi_assign_lhs_id(*node, i), name) { return true }
++			}
++			return false
++		}
++		.block, .match_branch, .expr_stmt, .paren {
++			return node.children_count > 0 && t.node_keeps_local(t.last_child(node), name)
++		}
++		else {
++			return false
++		}
++	}
++}
++
++// can_name_declaration reports whether `name`, written without a module, can name a constant, a
++// global or a function. Temporaries start with `__` and never do.
++fn (t &Transformer) can_name_declaration(name string) bool {
++	if isnil(t.tc) || name.starts_with('__') { return false }
++	if name in t.tc.fn_ret_types || name in t.globals.ids || name in t.global_qualified_names {
++		return true
++	}
++	if qualifies_names(t.cur_module)
++		&& t.qualified_name_view(t.cur_module, name) in t.tc.fn_ret_types {
++		return true
++	}
++	return t.const_type_key_in_context(name, t.cur_module, t.cur_file) != none
++}
++
+ fn heaped_marks_equal(a map[string]bool, b map[string]bool) bool {
+ 	if a.len != b.len { return false }
+ 	for name, value in a {

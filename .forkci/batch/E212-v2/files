@@ -1,0 +1,7 @@
+vlib/v/gen/fastc/expr.v
+vlib/v/gen/fastc/expression_reader_boundaries_test.v
+vlib/v/gen/fastc/if.v
+vlib/v/gen/fastc/monomorphize.v
+vlib/v/gen/fastc/program_output_test.v
+vlib/v/gen/fastc/testdata/hosted_runtime/array_separators.vv
+vlib/v/gen/fastc/testdata/hosted_runtime/operator_line.vv
