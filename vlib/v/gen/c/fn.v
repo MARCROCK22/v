@@ -2628,6 +2628,19 @@ fn (g &FlatGen) import_alias_module_for_file(alias string, file string) ?string 
 	return none
 }
 
+// import_of_own_name returns the module that the current file imports under `name`, a
+// name of its own module `current`. As in the checker, the import alias comes first.
+fn (g &FlatGen) import_of_own_name(name string, current string) ?string {
+	if g.tc.cur_file.len == 0 {
+		return none
+	}
+	mod := g.tc.file_imports[g.tc.cur_file + '\n' + name] or { return none }
+	if mod == current {
+		return none
+	}
+	return mod
+}
+
 fn (g &FlatGen) selector_base_module(name string) ?string {
 	if name.len == 0 {
 		return none
@@ -2636,6 +2649,9 @@ fn (g &FlatGen) selector_base_module(name string) ?string {
 		current := if g.tc.cur_module.len > 0 { g.tc.cur_module } else { 'main' }
 		short := current.all_after_last('.')
 		if name == current || name == short || name == g.const_storage_name(current, short) {
+			if mod := g.import_of_own_name(name, current) {
+				return mod
+			}
 			if g.current_module_const_ref_name(short) != none {
 				return none
 			}
@@ -2677,6 +2693,9 @@ fn (g &FlatGen) selector_base_module_for_member(name string, member string) ?str
 		short := current.all_after_last('.')
 		if name == current || name == short || name == g.const_storage_name(current, short)
 			|| name == '${current}.${short}' {
+			if mod := g.import_of_own_name(name, current) {
+				return mod
+			}
 			if g.current_module_const_ref_name(short) != none {
 				storage := g.const_storage_name(current, member)
 				if storage in g.const_vals || storage in g.tc.const_types {
