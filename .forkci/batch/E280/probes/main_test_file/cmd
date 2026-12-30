@@ -1,0 +1,2 @@
+unset CI GITHUB_JOB GITHUB_ACTIONS; export V3CACHE=$VTMP/v3
+"$V" $F x_test.v > log 2>&1 && echo passed || { echo failed; grep -m4 -aE 'error|panic|unknown|assert' log >&2; }

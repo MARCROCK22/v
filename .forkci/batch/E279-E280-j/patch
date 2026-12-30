@@ -1,0 +1,334 @@
+diff --git a/vlib/v/driver/driver.v b/vlib/v/driver/driver.v
+index 08b23bd83267562fed1271b40b8ac74c5965499f..e79472496c23abc7f23e0a41225b3546b20d0c49 100644
+--- a/vlib/v/driver/driver.v
++++ b/vlib/v/driver/driver.v
+@@ -18097,6 +18097,14 @@ pub fn run(args []string) {
+ 		if !building_v && !uses_generics && ast_contains_sql_expr(a) {
+ 			uses_generics = true
+ 		}
++		// A build that compiles a module declares every function of the cached modules in
++		// its C file, so a generic type that one of them names is needed even if the
++		// program does not reach the function.
++		if !building_v && !uses_generics && cache_state.manager.enabled
++			&& cache_state.parsed_from_source.len > 0
++			&& markused.cached_signatures_use_generics(&pre_tc) {
++			uses_generics = true
++		}
+ 		// Markused distinguishes reachable generic calls/types from generic templates
+ 		// that merely came along with an imported module (notably sync and rand).
+ 		skip_transform_generics = (building_v && backend != 'amd64') || !uses_generics
+diff --git a/vlib/v/flat/source_type_syntax.c.v b/vlib/v/flat/source_type_syntax.c.v
+index 5e95537716a986307ffe410dcd12ad5cbfffa96b..40d77e236765259e4e60d7fc670f81725be6ccf4 100644
+--- a/vlib/v/flat/source_type_syntax.c.v
++++ b/vlib/v/flat/source_type_syntax.c.v
+@@ -3912,6 +3912,10 @@ fn source_type_syntax_application_heads(raw string, allow_at bool) []u32 {
+ 			|| (allow_at && raw[start - 1] == `@`)) {
+ 			start--
+ 		}
++		// The dots of a variadic type (`...Box[int]`) are not a part of the name.
++		for start < i && raw[start] == `.` {
++			start++
++		}
+ 		if start < i { heads << source_type_id(raw[start..i]) }
+ 	}
+ 	return heads
+diff --git a/vlib/v/flat/source_type_syntax_test.v b/vlib/v/flat/source_type_syntax_test.v
+index 6dce9cedefbaf0331c99a34c0171d06d3b2eab78..ea840ac1905733146c7f414823715f34ccf42d26 100644
+--- a/vlib/v/flat/source_type_syntax_test.v
++++ b/vlib/v/flat/source_type_syntax_test.v
+@@ -574,6 +574,19 @@ fn test_source_type_syntax_markused_and_incremental_name_views() {
+ 		source_type_id('broken')]
+ 	assert syntax.markused_application_heads() == [source_type_id('9pkg.Name'),
+ 		source_type_id('@thing@Item'), source_type_id('broken')]
++	for text, heads in {
++		'...Box[int]':               ['Box']
++		'...pkg.Box[int]':           ['pkg.Box']
++		'...Box[pkg.Item[int]]':     ['Box', 'pkg.Item']
++		'...[]Box[int]':             ['Box']
++		'...&Box[int]':              ['Box']
++		'fn (int, ...Box[int]) int': ['Box']
++		'...[]int':                  []string{}
++	} {
++		variadic := source_type_syntax(source_type_id(text))
++		assert variadic.generic_application_heads().map(source_type_name(it)) == heads, text
++		assert variadic.markused_application_heads().map(source_type_name(it)) == heads, text
++	}
+ 	assert syntax.contains_capital()
+ 	assert syntax.markused_generic_components() == [source_type_id('pkg.Name'), source_type_id('T'),
+ 		source_type_id('thing@Item'), source_type_id('U'), source_type_id('V')]
+diff --git a/vlib/v/markused/decl_cache_and_const_roots_test.v b/vlib/v/markused/decl_cache_and_const_roots_test.v
+index 82e25736b21702da4376f5114581c0bae67a760f..98b6733951af3309381530edcd94e4d863fca1fe 100644
+--- a/vlib/v/markused/decl_cache_and_const_roots_test.v
++++ b/vlib/v/markused/decl_cache_and_const_roots_test.v
+@@ -211,6 +211,39 @@ fn main() {
+ 	assert !plain_uses_generics
+ }
+ 
++// The C code can declare the methods of an interface without an implementation, so the
++// generic types of their signatures are needed although no function body names them.
++fn test_generic_usage_detection_follows_interface_methods() {
++	for i, method in ['get() Box[int]', 'get() ?Box[int]', 'set(b Box[int])',
++		'set(n int, items []&Box[int])'] {
++		a, tc := checked_entry_source('interface_methods_${i}', 'module main
++struct Box[T] {
++	value T
++}
++interface Source {
++	${method}
++}
++fn helper() int { return 1 }
++fn main() { println(helper()) }
++')
++		_, uses_generics := mark_used_with_generic_usage(a, tc)
++		assert uses_generics, method
++	}
++	plain, plain_tc := checked_entry_source('interface_methods_plain', 'module main
++struct Box[T] {
++	value T
++}
++interface Source {
++	name string
++	get(n int) ?string
++}
++fn helper() int { return 1 }
++fn main() { println(helper()) }
++')
++	_, plain_uses_generics := mark_used_with_generic_usage(plain, plain_tc)
++	assert !plain_uses_generics
++}
++
+ fn test_index_overload_compound_assignment_keeps_operator_methods() {
+ 	a, tc := checked_entry_source('index_overload', 'module main
+ struct Bag {
+@@ -236,6 +269,45 @@ fn main() {
+ 	assert used['Bag.[]=']
+ }
+ 
++fn test_cached_signatures_use_generics_of_unreached_functions() {
++	declarations := 'module boxes
++pub struct Box[T] {
++pub:
++	value T
++}
++pub struct Shelf {}
++pub fn first[T](b Box[T]) Box[T] { return b }
++pub fn (b Box[T]) same() Box[T] { return b }
++'
++	program := 'module main
++import boxes
++fn main() { println(boxes.used()) }
++'
++	for i, signature in ['pub fn alone() Box[int]', 'pub fn pair() (Box[int], int)',
++		'pub fn result_pair() !(int, Box[int])', 'pub fn count(items []&Box[int]) int',
++		'pub fn (s Shelf) each(f fn (Box[int])) int'] {
++		a, tc := checked_entry_files('cached_signatures_${i}', {
++			'boxes.vh': declarations + 'pub fn used() int\n' + signature + '\n'
++			'main.v':   program
++		})
++		_, uses_generics := mark_used_with_generic_usage(a, tc)
++		assert !uses_generics, signature
++		assert cached_signatures_use_generics(tc), signature
++	}
++	_, plain_tc := checked_entry_files('cached_signatures_plain', {
++		'boxes.vh': declarations + 'pub fn used() int\n'
++		'main.v':   program
++	})
++	// Neither the generic functions above nor their C names count.
++	assert !cached_signatures_use_generics(plain_tc)
++	// Only the used functions of a module that is read from its source are declared.
++	_, source_tc := checked_entry_files('cached_signatures_source', {
++		'boxes.v': declarations + 'pub fn used() int { return 1 }\npub fn alone() Box[int] { return Box[int]{3} }\n'
++		'main.v':  program
++	})
++	assert !cached_signatures_use_generics(source_tc)
++}
++
+ fn test_module_initializers_follow_reachable_modules_and_skip_cleanup_methods() {
+ 	a, tc := checked_entry_files('init_roots', {
+ 		'main.v': 'module main
+diff --git a/vlib/v/markused/markused.v b/vlib/v/markused/markused.v
+index 02ce19ac082781f74fba6256b43a1047165c4e09..44cc51746b8485192d6385bbdb1a3f262e84f027 100644
+--- a/vlib/v/markused/markused.v
++++ b/vlib/v/markused/markused.v
+@@ -5568,7 +5568,9 @@ fn (c &CallCollector) emitted_type_declarations_use_generics() bool {
+ 			.import_decl {
+ 				imports[node.typ_text()] = node.value
+ 			}
+-			.const_decl, .global_decl {
++			.const_decl, .global_decl, .interface_decl {
++				// The C code can declare a method of an interface that no type implements:
++				// then only the interface itself names the types of the method.
+ 				for i in 0 .. node.children_count {
+ 					if c.node_tree_uses_generics(c.a.child(&node, i), cur_module, imports) {
+ 						return true
+@@ -5648,6 +5650,37 @@ fn (c &CallCollector) named_type_uses_concrete_generics(name_id u32) bool {
+ 	return base_name_id in c.tc.struct_generic_params || base_name_id in c.tc.sum_generic_params
+ }
+ 
++// cached_signatures_use_generics reports whether a function that was read from a cached
++// module header names a concrete generic type (`fn f() Box[int]`). Reachability does not
++// tell: a header has the declarations of all functions of its module.
++pub fn cached_signatures_use_generics(tc &types.TypeChecker) bool {
++	if tc.struct_generic_params.len == 0 && tc.sum_generic_params.len == 0 {
++		return false
++	}
++	c := CallCollector{ tc: tc }
++	for name, ret in tc.fn_ret_types {
++		if c.parsed_type_uses_concrete_generics(ret, 0) && is_cached_concrete_fn(tc, name) {
++			return true
++		}
++	}
++	for name, params in tc.fn_param_types {
++		for param in params {
++			if c.parsed_type_uses_concrete_generics(param, 0) && is_cached_concrete_fn(tc, name) {
++				return true
++			}
++		}
++	}
++	return false
++}
++
++// Generic functions and the methods of generic types have no C declaration of their own.
++// The signature tables also have the C name of each function (`boxes__first`), which
++// `fn_generic_params` does not know, so only the V name counts.
++fn is_cached_concrete_fn(tc &types.TypeChecker, name string) bool {
++	return name in tc.v_fn_semantic_names && name !in tc.fn_generic_params && !name.contains('[')
++		&& (tc.fn_type_files[name] or { '' }).ends_with('.vh')
++}
++
+ fn (c &CallCollector) struct_decl_info_with_imports(name_id u32, cur_module string, imports map[string]string) ?StructDeclInfo {
+ 	if info := c.struct_decl_info(name_id, cur_module) { return info }
+ 	if !flat.source_type_shape(name_id).has(.dotted) { return none }
+diff --git a/vlib/v/tests/module_cache_reuse_test.v b/vlib/v/tests/module_cache_reuse_test.v
+index d8949ae19da5a613c63d56cc4589b90c4ed4be4e..a1cd3c4e767912f664aa385cd429f555c1ca7df5 100644
+--- a/vlib/v/tests/module_cache_reuse_test.v
++++ b/vlib/v/tests/module_cache_reuse_test.v
+@@ -627,6 +627,62 @@ fn assert_cached_lifecycle_output(output string, payload string) {
+ 		'user defaults function', payload, 'body', 'module cleanup'], output
+ }
+ 
++// A build that compiles a new module declares every function of the cached modules beside
++// it. The generic types of these declarations are needed even if the program reaches none
++// of the functions, and `main` has no other generic type here.
++fn test_new_module_beside_cached_functions_with_concrete_generic_types() {
++	$if !linux && !macos {
++		return
++	}
++	for compiler in ['cc', 'tcc'] {
++		root := new_project('module_cache_generic_signatures_${compiler}')
++		mut saved := pin_module_cache(os.join_path(root, 'cache'))
++		saved << save_env('VMODULES')
++		os.setenv('VMODULES', os.join_path(root, 'modules'), true)
++		defer {
++			for env in saved { env.restore() }
++			os.rmdir_all(root) or {}
++		}
++		for name in ['boxes', 'answers'] {
++			os.mkdir_all(os.join_path(root, 'modules', name))!
++		}
++		// Every function has a type of its own, so each declaration must be complete.
++		write_stable_cache_fixture(os.join_path(root, 'modules', 'boxes', 'boxes.v'), 'module boxes
++
++pub struct Box[T] {
++pub:
++	value T
++}
++
++pub struct Shelf {}
++
++pub fn used() int { return 1 }
++pub fn alone() Box[int] { return Box[int]{3} }
++pub fn pair() (Box[u8], int) { return Box[u8]{3}, 4 }
++pub fn result_pair() !(int, Box[i64]) { return 4, Box[i64]{3} }
++pub fn param(b Box[string]) int { return b.value.len }
++pub fn (s Shelf) method(b Box[f64]) bool { return b.value > 1.0 }
++')!
++		write_stable_cache_fixture(os.join_path(root, 'modules', 'answers', 'answers.v'),
++			'module answers\n\npub fn answer() int { return 42 }\n')!
++		flags := ['-cc', compiler, ...module_cache_asan_runtime_flags()]
++		main_file := os.join_path(root, 'main.v')
++		os.write_file(main_file, 'import boxes\n\nfn main() { println(boxes.used()) }\n')!
++		build(root, flags, main_file, 'cold')
++		assert run_built(root, 'cold') == '1'
++		os.write_file(main_file, 'import answers\nimport boxes\n\nfn main() { println(boxes.used() + answers.answer()) }\n')!
++		added := build(root, flags, main_file, 'added')
++		assert added.contains('Caching module answers...'), added
++		assert !added.contains('module=boxes'), added
++		assert !added.contains('V3 module cache fallback'), added
++		assert run_built(root, 'added') == '43'
++		os.write_file(main_file, 'import answers\nimport boxes\n\nfn main() { println(boxes.used() * 2 + answers.answer()) }\n')!
++		warm := build(root, flags, main_file, 'warm')
++		assert_reused_modules(warm)
++		assert run_built(root, 'warm') == '44'
++	}
++}
++
+ fn test_cached_lifecycle_and_payload_layouts_survive_warm_rebuilds() {
+ 	$if windows {
+ 		return
+diff --git a/vlib/v/transform/monomorphize.v b/vlib/v/transform/monomorphize.v
+index f745a6e6d8882cf746b99bd4c5fb5e1524fedc34..bd48a9a16e203bf3d46484d94458ccdda01d6bf0 100644
+--- a/vlib/v/transform/monomorphize.v
++++ b/vlib/v/transform/monomorphize.v
+@@ -4059,6 +4059,12 @@ fn (mut t Transformer) collect_generic_struct_spec_from_type(typ_id u32, module_
+ 		}
+ 		return
+ 	}
++	if syntax.tuple_like() && syntax.tuple_contains_comma() {
++		for part in syntax.tuple_components() {
++			t.collect_generic_struct_spec_from_type(part, module_name, file_name, decls, mut specs)
++		}
++		return
++	}
+ 	if !shape.has(.bracketed) {
+ 		// A flattened concrete generic name always includes the separator before
+ 		// its type suffix. Ordinary scalar and qualified names cannot be specs.
+@@ -4197,6 +4203,12 @@ fn (mut t Transformer) collect_generic_sum_spec_from_type(typ_id u32, module_nam
+ 		}
+ 		return
+ 	}
++	if syntax.tuple_like() && syntax.tuple_contains_comma() {
++		for part in syntax.tuple_components() {
++			t.collect_generic_sum_spec_from_type(part, module_name, file_name, decls, mut specs)
++		}
++		return
++	}
+ 	if !shape.has(.bracketed) || !syntax.generic_app_valid() { return }
+ 	for arg in syntax.generic_app_args() {
+ 		t.collect_generic_sum_spec_from_type(arg, module_name, file_name, decls, mut specs)
+diff --git a/vlib/v/transform/monomorphize_test.v b/vlib/v/transform/monomorphize_test.v
+index d24930adb7bf7baed07cd76af12760128b55365d..1f9d3d6122305158b8a477d12d11b51ebde178a3 100644
+--- a/vlib/v/transform/monomorphize_test.v
++++ b/vlib/v/transform/monomorphize_test.v
+@@ -405,6 +405,31 @@ fn test_flattened_generic_struct_types_materialize_from_recorded_args() {
+ 	assert specs[flat.source_type_id('arc.Arc[ResourceSum]')] == flat.source_type_id('arc.Arc')
+ }
+ 
++fn test_generic_types_in_multi_returns_materialize() {
++	mut a := flat.FlatAst.new()
++	mut tc := types.TypeChecker.new(&a)
++	mut t := new_transformer(mut a, &tc, map[string]bool{})
++	box := flat.source_type_id('Box')
++	either := flat.source_type_id('Either')
++	structs := {
++		box: GenericStructDecl{ key: 'Box' }
++	}
++	sums := {
++		either: GenericSumDecl{ key: 'Either' }
++	}
++	mut struct_specs := map[u32]u32{}
++	mut sum_specs := map[u32]GenericSpecContext{}
++	for typ in ['(Box[int], u8)', '!(u8, Box[string])', '?(Box[f64], Box[bool])',
++		'(Either[int], &Either[u8])', '(int, u8)'] {
++		t.collect_generic_struct_spec_from_type(flat.source_type_id(typ), 'main', 'main.v', structs, mut struct_specs)
++		t.collect_generic_sum_spec_from_type(flat.source_type_id(typ), 'main', 'main.v', sums, mut sum_specs)
++	}
++	mut found := struct_specs.keys().map(flat.source_type_name(it))
++	found << sum_specs.keys().map(flat.source_type_name(it))
++	found.sort()
++	assert found == ['Box[bool]', 'Box[f64]', 'Box[int]', 'Box[string]', 'Either[int]', 'Either[u8]']
++}
++
+ fn test_flattened_generic_struct_arg_canonicalizes_to_source_application() {
+ 	mut a := flat.FlatAst.new()
+ 	mut tc := types.TypeChecker.new(&a)

@@ -1,0 +1,14 @@
+module lib
+
+pub struct Box[T] {
+pub mut:
+	value T
+}
+
+pub fn used() int {
+	return 1
+}
+
+pub fn unused(b ...[]Box[int]) int {
+	return b[0][0].value
+}

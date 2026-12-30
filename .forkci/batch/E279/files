@@ -1,0 +1,2 @@
+vlib/v/markused/decl_cache_and_const_roots_test.v
+vlib/v/markused/markused.v

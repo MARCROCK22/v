@@ -1,0 +1,4 @@
+unset CI GITHUB_JOB GITHUB_ACTIONS; export VMODULES=$PWD/modules V3CACHE=$VTMP/v3 V3_CACHE_TRACE=1; cd app; o='not built'; g=
+"$V" $F -o prog . > log 2>&1 && o=$(./prog 2>&1)
+grep -aqE 'could not (build a module object|compile or link)' log && g=' (TinyCC refused the C code, built again without the cache)'
+echo "$o$g"; [ "$o" != 'not built' ] || grep -m4 -aE 'error|panic|unknown' log >&2

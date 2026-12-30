@@ -1,0 +1,9 @@
+vlib/v/compiler_tests/generic_body_check_test.v
+vlib/v/tests/generics/generic_smartcast_test.v
+vlib/v/transform/monomorphize.v
+vlib/v/transform/transform.v
+vlib/v/transform/type_propagation.v
+vlib/v/types/checker.v
+vlib/v/types/checker_comptime.v
+vlib/v/types/checker_generic_bodies.v
+vlib/v/types/checker_tail_stmt.v

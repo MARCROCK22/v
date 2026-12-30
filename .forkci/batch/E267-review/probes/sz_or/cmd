@@ -1,0 +1,1 @@
+"$V" $F -o p.c . >/dev/null 2>&1; echo "rc=$?"; if grep -q "same(" p.c; then echo kept; else echo absent; fi

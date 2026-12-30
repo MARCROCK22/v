@@ -1,0 +1,39 @@
+diff --git a/vlib/v/flat/source_type_syntax.c.v b/vlib/v/flat/source_type_syntax.c.v
+index 5e95537716a986307ffe410dcd12ad5cbfffa96b..40d77e236765259e4e60d7fc670f81725be6ccf4 100644
+--- a/vlib/v/flat/source_type_syntax.c.v
++++ b/vlib/v/flat/source_type_syntax.c.v
+@@ -3912,6 +3912,10 @@ fn source_type_syntax_application_heads(raw string, allow_at bool) []u32 {
+ 			|| (allow_at && raw[start - 1] == `@`)) {
+ 			start--
+ 		}
++		// The dots of a variadic type (`...Box[int]`) are not a part of the name.
++		for start < i && raw[start] == `.` {
++			start++
++		}
+ 		if start < i { heads << source_type_id(raw[start..i]) }
+ 	}
+ 	return heads
+diff --git a/vlib/v/flat/source_type_syntax_test.v b/vlib/v/flat/source_type_syntax_test.v
+index 6dce9cedefbaf0331c99a34c0171d06d3b2eab78..ea840ac1905733146c7f414823715f34ccf42d26 100644
+--- a/vlib/v/flat/source_type_syntax_test.v
++++ b/vlib/v/flat/source_type_syntax_test.v
+@@ -574,6 +574,19 @@ fn test_source_type_syntax_markused_and_incremental_name_views() {
+ 		source_type_id('broken')]
+ 	assert syntax.markused_application_heads() == [source_type_id('9pkg.Name'),
+ 		source_type_id('@thing@Item'), source_type_id('broken')]
++	for text, heads in {
++		'...Box[int]':               ['Box']
++		'...pkg.Box[int]':           ['pkg.Box']
++		'...Box[pkg.Item[int]]':     ['Box', 'pkg.Item']
++		'...[]Box[int]':             ['Box']
++		'...&Box[int]':              ['Box']
++		'fn (int, ...Box[int]) int': ['Box']
++		'...[]int':                  []string{}
++	} {
++		variadic := source_type_syntax(source_type_id(text))
++		assert variadic.generic_application_heads().map(source_type_name(it)) == heads, text
++		assert variadic.markused_application_heads().map(source_type_name(it)) == heads, text
++	}
+ 	assert syntax.contains_capital()
+ 	assert syntax.markused_generic_components() == [source_type_id('pkg.Name'), source_type_id('T'),
+ 		source_type_id('thing@Item'), source_type_id('U'), source_type_id('V')]

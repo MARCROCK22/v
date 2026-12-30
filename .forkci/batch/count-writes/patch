@@ -1,0 +1,237 @@
+diff --git a/vlib/v/types/checker_comptime.v b/vlib/v/types/checker_comptime.v
+index f8c084071bb3a230ee16ffdb986935de48bfb5ff..2149c4f3496763ee96daf5d7535d07fda6cd41c6 100644
+--- a/vlib/v/types/checker_comptime.v
++++ b/vlib/v/types/checker_comptime.v
+@@ -2214,6 +2214,9 @@ fn (mut tc TypeChecker) check_nonliteral_node(id flat.NodeId) {
+ 		}
+ 	}
+ 	node := tc.a.nodes[idx]
++	if node.kind in [.index, .selector] {
++		tc.print_narrowed_element_read(id, &node)
++	}
+ 	if node.kind == .paren && node.value in ['__v_comptime', '__v_comptime_value', '__v_comptime_type'] {
+ 		// Check every source expression normally, including its call arguments and
+ 		// generic instances, but do not make compile-time calls runtime dependencies.
+diff --git a/vlib/v/types/checker_tail_stmt.v b/vlib/v/types/checker_tail_stmt.v
+index 6dd8416c15be7ae6814c208821d0bb46750b5f99..a02574c72458c2c9d8b92cfec59d9306fbb231da 100644
+--- a/vlib/v/types/checker_tail_stmt.v
++++ b/vlib/v/types/checker_tail_stmt.v
+@@ -18323,6 +18323,218 @@ fn (tc &TypeChecker) subtree_assigns_key(root flat.NodeId, key string) bool {
+ 	return tc.subtree_ends_narrowing(root, key, none, true)
+ }
+ 
++// print_narrowed_element_read prints each read of an element that a check narrowed (`l[i]`,
++// `m[key].field`), with the last write between the check and the read to the list (`list`), to
++// the index (`index`), to another element (`element`) or by a call (`call`), or `-`.
++fn (tc &TypeChecker) print_narrowed_element_read(id flat.NodeId, node &flat.Node) {
++	if tc.smartcast_type(id) == none {
++		return
++	}
++	key := tc.expr_key(id)
++	if !key.contains('[') {
++		return
++	}
++	mut kind := '-'
++	mut write_line := 0
++	if write := tc.element_write_before(id, key) {
++		kind = write.kind
++		if position := tc.a.source_position(tc.a.node(write.id).pos) {
++			write_line = position.line
++		}
++	}
++	position := tc.a.source_position(node.pos) or { return }
++	mut parent_text := ''
++	parent_id := tc.direct_parent_id(id)
++	if parent := tc.checked_node(parent_id) {
++		mut child_index := 0
++		for i in 0 .. parent.children_count {
++			if tc.a.child(parent, i) == id {
++				child_index = i
++			}
++		}
++		parent_text = '${parent.kind} ${parent.op} ${child_index}'
++	}
++	eprint('ELEMENT-READ\t${kind}\t${position.filename}:${position.line}\t${key}\twrite at ${write_line}\t${parent_text}\n')
++}
++
++struct ElementWrite {
++	kind string
++	id   flat.NodeId
++}
++
++// element_write_before finds the last write between the check that narrows `key` and `id`.
++fn (tc &TypeChecker) element_write_before(id flat.NodeId, key string) ?ElementWrite {
++	mut current := id
++	for _ in 0 .. 1024 {
++		parent_id := tc.direct_parent_id(current)
++		parent := tc.checked_node(parent_id)?
++		if parent.kind in [.block, .fn_decl, .fn_literal, .match_branch, .for_stmt, .for_in_stmt,
++			.lock_expr, .defer_stmt, .select_branch] {
++			mut index := 0
++			for index < parent.children_count && tc.a.child(parent, index) != current {
++				index++
++			}
++			first := if parent.kind == .for_stmt { 3 } else { 0 }
++			for i := index - 1; i >= first; i-- {
++				sibling_id := tc.a.child(parent, i)
++				sibling := tc.a.node(sibling_id)
++				if sibling.kind == .assert_stmt && sibling.children_count > 0
++					&& tc.condition_tests_key(tc.a.child(sibling, 0), key) {
++					return none
++				}
++				if sibling.kind == .if_expr && sibling.children_count > 1
++					&& tc.condition_tests_key(tc.a.child(sibling, 0), key)
++					&& (tc.stmt_definitely_returns(tc.a.child(sibling, 1))
++						|| (sibling.children_count > 2
++							&& tc.stmt_definitely_returns(tc.a.child(sibling, 2)))) {
++					return none
++				}
++				if write := tc.element_write_in(sibling_id, key) {
++					if write.kind == 'itself' {
++						return none
++					}
++					return write
++				}
++			}
++		}
++		if parent.kind == .if_expr && parent.children_count > 0 && tc.a.child(parent, 0) != current
++			&& tc.condition_tests_key(tc.a.child(parent, 0), key) {
++			return none
++		}
++		if parent.kind == .match_stmt && parent.children_count > 0
++			&& tc.a.child(parent, 0) != current
++			&& tc.expr_key_matches(tc.a.child(parent, 0), key) {
++			return none
++		}
++		if parent.kind == .infix && parent.op in [.logical_and, .logical_or]
++			&& parent.children_count > 1 && tc.a.child(parent, 1) == current
++			&& tc.condition_tests_key(tc.a.child(parent, 0), key) {
++			return none
++		}
++		if parent.kind == .for_stmt && parent.children_count > 3 && tc.a.child(parent, 0) != current
++			&& tc.condition_tests_key(tc.a.child(parent, 1), key) {
++			return none
++		}
++		if parent.kind in [.for_stmt, .for_in_stmt] {
++			// The check is before the loop: a later statement of the body comes first too.
++			if write := tc.element_write_in(parent_id, key) {
++				return ElementWrite{
++					kind: 'loop-' + write.kind
++					id:   write.id
++				}
++			}
++		}
++		if parent.kind in [.fn_decl, .fn_literal, .lambda_expr] {
++			return none
++		}
++		current = parent_id
++	}
++	return none
++}
++
++fn (tc &TypeChecker) condition_tests_key(id flat.NodeId, key string) bool {
++	node := tc.checked_node(id) or { return false }
++	if node.kind in [.paren, .prefix] && node.children_count > 0 {
++		return tc.condition_tests_key(tc.a.child(node, 0), key)
++	}
++	if node.kind == .is_expr {
++		return node.children_count > 0 && tc.expr_key_matches(tc.a.child(node, 0), key)
++	}
++	if node.kind != .infix || node.children_count < 2 {
++		return false
++	}
++	if node.op in [.logical_and, .logical_or] {
++		return tc.condition_tests_key(tc.a.child(node, 0), key)
++			|| tc.condition_tests_key(tc.a.child(node, 1), key)
++	}
++	return node.op in [.eq, .ne] && (tc.expr_key_matches(tc.a.child(node, 0), key)
++		|| tc.expr_key_matches(tc.a.child(node, 1), key))
++}
++
++// element_write_in returns the last write in `root` that can change which value `key` reads.
++fn (tc &TypeChecker) element_write_in(root flat.NodeId, key string) ?ElementWrite {
++	node := tc.checked_node(root)?
++	if node.kind in [.fn_literal, .lambda_expr] {
++		return none
++	}
++	if node.kind in [.assign, .selector_assign, .index_assign] {
++		for i := 0; i + 1 < node.children_count; i += 2 {
++			kind := tc.element_write_kind(tc.a.child(node, i), key)
++			if kind.len > 0 {
++				return ElementWrite{
++					kind: kind
++					id:   root
++				}
++			}
++		}
++	}
++	if node.kind == .postfix && node.op in [.inc, .dec] && node.children_count > 0 {
++		kind := tc.element_write_kind(tc.a.child(node, 0), key)
++		if kind.len > 0 {
++			return ElementWrite{
++				kind: kind
++				id:   root
++			}
++		}
++	}
++	if node.kind == .call {
++		for i in 0 .. node.children_count {
++			child_id := tc.a.child(node, i)
++			mut target := ''
++			if i > 0 {
++				target = tc.expr_mut_arg_key(child_id) or { continue }
++			} else {
++				callee := tc.nonempty_node_of_kind(child_id, .selector) or { continue }
++				receiver_id := tc.a.child(callee, 0)
++				declared := tc.declared_receiver_expr_type(receiver_id) or { continue }
++				if !tc.type_has_mut_receiver_method(declared, callee.value)
++					&& callee.value !in ['clear', 'delete', 'delete_last', 'delete_many', 'drop', 'insert', 'pop', 'pop_left', 'prepend', 'reverse_in_place', 'sort', 'trim'] {
++					continue
++				}
++				target = tc.expr_key(receiver_id)
++			}
++			if target.len > 0 && (key.starts_with(target + '[') || key.contains('[' + target + ']')) {
++				return ElementWrite{
++					kind: 'call'
++					id:   root
++				}
++			}
++		}
++	}
++	for i := node.children_count - 1; i >= 0; i-- {
++		child_id := tc.a.child(node, i)
++		if tc.valid_node_id(child_id) && tc.a.node(child_id).children_count > 0 {
++			if write := tc.element_write_in(child_id, key) {
++				return write
++			}
++		}
++	}
++	return none
++}
++
++fn (tc &TypeChecker) element_write_kind(target_id flat.NodeId, key string) string {
++	target := tc.expr_key(target_id)
++	if target == key {
++		return 'itself'
++	}
++	if target.len > 0 && key.starts_with(target + '[') {
++		return 'list'
++	}
++	if target.len > 0 && (key.contains('[' + target + ']') || key.contains('[' + target + '.')) {
++		return 'index'
++	}
++	node := tc.checked_node(target_id) or { return '' }
++	if node.kind == .index && node.children_count > 1 {
++		list := tc.expr_key(tc.a.child(node, 0))
++		literals := [flat.NodeKind.int_literal, .string_literal, .char_literal, .enum_val]
++		if list.len > 0 && key.starts_with(list + '[')
++			&& tc.a.child_node(node, 1).kind !in literals {
++			return 'element'
++		}
++	}
++	return ''
++}
++
+ // write_keeps_narrowing reports whether the assignment `node`, pair `i`, which
+ // writes the narrowed value itself (`exact`), keeps it narrowed to `narrowed`.
+ fn (tc &TypeChecker) write_keeps_narrowing(node &flat.Node, i int, exact bool, narrowed ?Type) bool {

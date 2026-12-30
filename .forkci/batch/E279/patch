@@ -1,0 +1,59 @@
+diff --git a/vlib/v/markused/decl_cache_and_const_roots_test.v b/vlib/v/markused/decl_cache_and_const_roots_test.v
+index 82e25736b21702da4376f5114581c0bae67a760f..c19d6742e14a87eb89a906559da6b030c9def77c 100644
+--- a/vlib/v/markused/decl_cache_and_const_roots_test.v
++++ b/vlib/v/markused/decl_cache_and_const_roots_test.v
+@@ -211,6 +211,39 @@ fn main() {
+ 	assert !plain_uses_generics
+ }
+ 
++// The C code can declare the methods of an interface without an implementation, so the
++// generic types of their signatures are needed although no function body names them.
++fn test_generic_usage_detection_follows_interface_methods() {
++	for i, method in ['get() Box[int]', 'get() ?Box[int]', 'set(b Box[int])',
++		'set(n int, items []&Box[int])'] {
++		a, tc := checked_entry_source('interface_methods_${i}', 'module main
++struct Box[T] {
++	value T
++}
++interface Source {
++	${method}
++}
++fn helper() int { return 1 }
++fn main() { println(helper()) }
++')
++		_, uses_generics := mark_used_with_generic_usage(a, tc)
++		assert uses_generics, method
++	}
++	plain, plain_tc := checked_entry_source('interface_methods_plain', 'module main
++struct Box[T] {
++	value T
++}
++interface Source {
++	name string
++	get(n int) ?string
++}
++fn helper() int { return 1 }
++fn main() { println(helper()) }
++')
++	_, plain_uses_generics := mark_used_with_generic_usage(plain, plain_tc)
++	assert !plain_uses_generics
++}
++
+ fn test_index_overload_compound_assignment_keeps_operator_methods() {
+ 	a, tc := checked_entry_source('index_overload', 'module main
+ struct Bag {
+diff --git a/vlib/v/markused/markused.v b/vlib/v/markused/markused.v
+index 02ce19ac082781f74fba6256b43a1047165c4e09..b6d9a52ec1018e8e8c0f4c6d451982fcb8de4d6f 100644
+--- a/vlib/v/markused/markused.v
++++ b/vlib/v/markused/markused.v
+@@ -5568,7 +5568,9 @@ fn (c &CallCollector) emitted_type_declarations_use_generics() bool {
+ 			.import_decl {
+ 				imports[node.typ_text()] = node.value
+ 			}
+-			.const_decl, .global_decl {
++			.const_decl, .global_decl, .interface_decl {
++				// The C code can declare a method of an interface that no type implements:
++				// then only the interface itself names the types of the method.
+ 				for i in 0 .. node.children_count {
+ 					if c.node_tree_uses_generics(c.a.child(&node, i), cur_module, imports) {
+ 						return true
