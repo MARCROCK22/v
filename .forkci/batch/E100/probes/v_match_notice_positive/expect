@@ -1,0 +1,3 @@
+found
+rc=0
+messages: 1 notice: match is always true;1 notice: unused constant: `size`;
