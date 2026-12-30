@@ -1,0 +1,7 @@
+BASE_SHA=8b5595c7eeecc1e94fedbda81ae32bc64e9a4a28
+BASE_RUN_CFG=52624607664
+OSES='ubuntu-24.04'
+FLAGS='default|-nocache'
+NEW_PROD=0
+NEAR='vlib/v/modulecache vlib/v/pref vlib/v/diagserver vlib/v/driver/*import*_test.v vlib/v/driver/*module*_test.v vlib/v/driver/*cache*_test.v vlib/v/driver/shared_*_test.v vlib/v/compiler_tests/*import*_test.v vlib/v/compiler_tests/*module*_test.v vlib/v/compiler_tests/*cache*_test.v vlib/v/compiler_tests/*same_*_test.v vlib/v/compiler_tests/*alias*_test.v vlib/v/compiler_tests/vls_line_info_test.v vlib/v/compiler_tests/check_generic_instances_test.v vlib/v/tests/submodules vlib/v/tests/project_with_modules_having_submodules vlib/v/tests/aliases vlib/gg vlib/net/html vlib/json2 vlib/crypto/rand'
+

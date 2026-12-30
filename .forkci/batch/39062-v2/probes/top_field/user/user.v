@@ -1,0 +1,14 @@
+module user
+
+import draw.zone
+
+struct Row {
+	cells [zone.limit]u8
+	long  [zone.limit + 1]u8
+}
+
+pub fn text() string {
+	row := Row{}
+	s := "${row.cells.len} ${row.long.len} ${sizeof(Row)}"
+	return s
+}

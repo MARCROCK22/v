@@ -1,0 +1,2 @@
+main.v:7:2: warning: unused variable: `unused`
+main.v:9:10: error: undefined ident: `missing`
