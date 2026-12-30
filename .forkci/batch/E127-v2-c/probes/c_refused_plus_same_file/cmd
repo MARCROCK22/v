@@ -1,0 +1,1 @@
+if "$V" $F run main.v > log 2>&1; then echo accepted; cat log; elif grep -qE 'error: ' log; then echo refused; tail -n 3 log >&2; else echo 'another error'; tail -n 3 log >&2; fi

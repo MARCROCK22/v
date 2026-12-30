@@ -1,0 +1,2 @@
+vlib/v/tests/structs/struct_literal_field_type_test.v
+vlib/v/transform/type_propagation.v
