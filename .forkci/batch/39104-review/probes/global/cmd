@@ -1,0 +1,1 @@
+for i in 1 2 3 4 5 6; do "$V" -nocache -enable-globals $F run . 2>&1 | tr "\n" " "; echo; done | sort -u

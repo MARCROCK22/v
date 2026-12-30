@@ -1,0 +1,12 @@
+fn list() []int {
+	return [1, 2]
+}
+
+fn same[T](x T) T {
+	return x
+}
+
+fn main() {
+	println(same(1))
+	println(list().clone().last() + 1)
+}
