@@ -1,0 +1,1 @@
+"$V" $F run . && sed -i 's/pub const size = 5/pub const size = 6/' shape/shape.v && "$V" $F run . && sed -i 's/pub const size = 6/pub const size = 5/' shape/shape.v && "$V" $F run .

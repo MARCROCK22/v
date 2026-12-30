@@ -1,0 +1,132 @@
+diff --git a/vlib/v/tests/generics/generic_function_lambda_body_test.v b/vlib/v/tests/generics/generic_function_lambda_body_test.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..fc51593727f282d5778d16edd2df2bd1ac63faa2
+--- /dev/null
++++ b/vlib/v/tests/generics/generic_function_lambda_body_test.v
+@@ -0,0 +1,77 @@
++struct Scale {
++	by int
++}
++
++fn (s Scale) of[U](value U) int {
++	return s.by * int(value)
++}
++
++fn (s Scale) name[U](_ U) string {
++	return U.name
++}
++
++fn whole[U](value U) int {
++	return int(value)
++}
++
++fn scaled[T](s Scale, values []T) []int {
++	return values.map(|x| s.of(x))
++}
++
++fn wholes[T](values []T) []int {
++	return values.map(|x| whole(x))
++}
++
++fn names[T](s Scale, values []T) []string {
++	return values.map(|x| s.name(x))
++}
++
++fn heavy[T](s Scale, values []T) []T {
++	return values.filter(|x| s.of(x) > 2)
++}
++
++fn has[T](s Scale, values []T, wanted int) bool {
++	return values.any(|x| s.of(x) == wanted)
++}
++
++fn last_first[T](s Scale, values []T) []T {
++	return values.sorted(|x, y| s.of(y) < s.of(x))
++}
++
++fn smaller_than_another[T](s Scale, values []T) []T {
++	return values.filter(|x| values.any(|y| s.of(x) < s.of(y)))
++}
++
++struct Items[T] {
++	scale  Scale
++	values []T
++}
++
++fn (i Items[T]) scaled() []int {
++	return i.values.map(|x| i.scale.of(x))
++}
++
++fn test_a_lambda_in_a_generic_function_calls_a_generic_method() {
++	s := Scale{2}
++	assert scaled(s, [1, 3]) == [2, 6]
++	assert scaled(s, [1.0, 3.0]) == [2, 6]
++	assert names(s, [1]) == ['int']
++	assert names(s, ['a']) == ['string']
++	assert heavy(s, [1, 3]) == [3]
++	assert has(s, [1.0, 3.0], 6)
++	assert last_first(s, [1, 3, 2]) == [3, 2, 1]
++}
++
++fn test_a_lambda_in_a_generic_function_calls_a_generic_function() {
++	assert wholes([1, 3]) == [1, 3]
++	assert wholes([1.5, 3.5]) == [1, 3]
++}
++
++fn test_a_nested_lambda_in_a_generic_function_uses_both_parameters() {
++	assert smaller_than_another(Scale{1}, [1, 3, 2]) == [1, 2]
++}
++
++fn test_a_lambda_in_a_method_of_a_generic_struct_calls_a_generic_method() {
++	assert Items[int]{Scale{2}, [1, 3]}.scaled() == [2, 6]
++	assert Items[f64]{Scale{2}, [1.0]}.scaled() == [2]
++}
+diff --git a/vlib/v/types/checker.v b/vlib/v/types/checker.v
+index c2f90368a2aa491c8c6a672b4494d0acbeabe767..f31c2528b7e354cbb4fe57437f4b598102b3adf0 100644
+--- a/vlib/v/types/checker.v
++++ b/vlib/v/types/checker.v
+@@ -11032,6 +11032,12 @@ fn (mut tc TypeChecker) annotate_node(id flat.NodeId) {
+ 				tc.annotate_fn_literal(node)
+ 				continue
+ 			}
++			.lambda_expr {
++				if tc.fn_context.generic_params.len > 0 && node.children_count > 0 {
++					tc.annotate_lambda_expr(current_id, node)
++					continue
++				}
++			}
+ 			.selector {
+ 				if base_id := tc.first_child_id(&node) {
+ 					base_type := tc.resolve_type(base_id)
+@@ -11170,6 +11176,31 @@ fn (mut tc TypeChecker) annotate_fn_literal(node flat.Node) {
+ 	tc.fn_context = saved_fn_context
+ }
+ 
++// annotate_lambda_expr annotates the body of a lambda in a generic function with the
++// parameters of the lambda bound, as a call in it can take its type arguments from them.
++// An array method passes them its element. What another function passes can depend on type
++// parameters of that function, so there they stay unknown until the instance is made.
++fn (mut tc TypeChecker) annotate_lambda_expr(id flat.NodeId, node flat.Node) {
++	tc.remember_expr_type(id, tc.resolve_type(id))
++	mut param_type := unknown_type('lambda parameter')
++	if parent := tc.node_of_kind(tc.direct_parent_id(id), .call) {
++		if tc.unresolved_array_dsl_call_name(*parent).len > 0 {
++			if arr := tc.call_receiver_array_type(*parent) {
++				param_type = *arr.elem_type
++			}
++		}
++	}
++	tc.push_scope()
++	for i in 0 .. node.children_count - 1 {
++		param := tc.a.child_node(&node, i)
++		if param.kind == .ident && param.value.len > 0 {
++			tc.cur_scope.insert_id(param.name_id(), param.value, param_type)
++		}
++	}
++	tc.annotate_node(tc.a.child(&node, node.children_count - 1))
++	tc.pop_scope()
++}
++
+ fn (mut tc TypeChecker) annotate_expected_expr(id flat.NodeId, expected Type) {
+ 	if int(id) >= 0 && int(id) < tc.a.nodes.len {
+ 		if tc.a.nodes[int(id)].kind in [.if_expr, .match_stmt, .array_literal] && expected !is Void

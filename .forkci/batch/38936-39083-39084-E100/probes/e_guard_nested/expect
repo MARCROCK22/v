@@ -1,0 +1,2 @@
+rc=1
+main.v:6:6: error: cannot evaluate `$if` condition `cfg.level == 4`

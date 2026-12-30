@@ -1,0 +1,2555 @@
+diff --git a/vlib/v/checker/tests/modules/undecided_imported_const_guard.out b/vlib/v/checker/tests/modules/undecided_imported_const_guard.out
+new file mode 100644
+index 0000000000000000000000000000000000000000..5bce599494c16a91b61937f5a566551220b6b9f7
+--- /dev/null
++++ b/vlib/v/checker/tests/modules/undecided_imported_const_guard.out
+@@ -0,0 +1,14 @@
++vlib/v/checker/tests/modules/undecided_imported_const_guard/main.v:7:5: error: cannot evaluate `$if` condition `limits.level == 4` at compile time
++    5 | // V does not compute the cast of `level` for a condition. Without an error, `init` would
++    6 | // be declared and called, although the condition is false.
++    7 | $if limits.level == 4 {
++      |     ~~~~~~~~~~~~~~~~~
++    8 |     fn init() {
++    9 |         println('init')
++vlib/v/checker/tests/modules/undecided_imported_const_guard/main.v:15:5: error: cannot evaluate `$if` condition `(limits.Number is string) && (limits.size == 5)` at compile time
++   13 | // The constant is known, but types are not, when declarations are collected. Without an
++   14 | // error, `cleanup` would be declared, although the condition is false.
++   15 | $if limits.Number is string && limits.size == 5 {
++      |     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
++   16 |     fn cleanup() {
++   17 |         println('cleanup')
+diff --git a/vlib/v/checker/tests/modules/undecided_imported_const_guard/limits/limits.v b/vlib/v/checker/tests/modules/undecided_imported_const_guard/limits/limits.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..7a614c39f0a51919b4248d44a7f67466332e3e8c
+--- /dev/null
++++ b/vlib/v/checker/tests/modules/undecided_imported_const_guard/limits/limits.v
+@@ -0,0 +1,6 @@
++module limits
++
++pub type Number = int
++
++pub const size = 5
++pub const level = u8(5)
+diff --git a/vlib/v/checker/tests/modules/undecided_imported_const_guard/main.v b/vlib/v/checker/tests/modules/undecided_imported_const_guard/main.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..5d66cf0372bff1e998b0f81a0618d7ffdb3c073d
+--- /dev/null
++++ b/vlib/v/checker/tests/modules/undecided_imported_const_guard/main.v
+@@ -0,0 +1,30 @@
++module main
++
++import limits
++
++// V does not compute the cast of `level` for a condition. Without an error, `init` would
++// be declared and called, although the condition is false.
++$if limits.level == 4 {
++	fn init() {
++		println('init')
++	}
++}
++
++// The constant is known, but types are not, when declarations are collected. Without an
++// error, `cleanup` would be declared, although the condition is false.
++$if limits.Number is string && limits.size == 5 {
++	fn cleanup() {
++		println('cleanup')
++	}
++}
++
++// `false` decides this one.
++$if limits.Number is int && limits.size == 6 {
++	fn cleanup() {
++		println('wrong cleanup')
++	}
++}
++
++fn main() {
++	println('main')
++}
+diff --git a/vlib/v/driver/driver.v b/vlib/v/driver/driver.v
+index 08b23bd83267562fed1271b40b8ac74c5965499f..cc2af87a79d0cfe6110688099f91d071345a555c 100644
+--- a/vlib/v/driver/driver.v
++++ b/vlib/v/driver/driver.v
+@@ -16427,6 +16427,10 @@ pub fn run(args []string) {
+ 		}
+ 		write_v_dump_list(dump_defines, '-dump-defines', defines)
+ 	}
++	if !only_check_syntax {
++		p.resolve_comptime_string_declarations()
++		p.resolve_comptime_import_conditions()
++	}
+ 	if p.diagnostics.len > 0 {
+ 		parser_has_errors := p.diagnostics.any(it.severity.len == 0 || it.severity == 'error:')
+ 			|| (effective_warns_are_errors && p.diagnostics.any(it.severity == 'warning:'))
+@@ -16587,7 +16591,6 @@ pub fn run(args []string) {
+ 			current_parallel_transform = false
+ 		}
+ 	}
+-	p.resolve_comptime_string_declarations()
+ 	p.release_source_storage()
+ 	diagnostic_root := if is_selfhost {
+ 		diagnostic_root_for_input(input_file, user_files)
+diff --git a/vlib/v/flat/flat.v b/vlib/v/flat/flat.v
+index 1003f68c54acf04506d742e92c8dd72a10fb1159..a545be5f3595d95d8f6b1384144e096785c7feef 100644
+--- a/vlib/v/flat/flat.v
++++ b/vlib/v/flat/flat.v
+@@ -1120,7 +1120,8 @@ pub mut:
+ 	comptime_skipped_decl_names map[string]bool
+ 	// Every name that qualifies another (`name.`) in such a skipped body, keyed by
+ 	// comptime_skipped_decl_key. An import used only on another target, as in
+-	// `$if prealloc { platform.enter_persistent() }`, is not unused.
++	// `$if prealloc { platform.enter_persistent() }`, is not unused. Neither is one
++	// that only a `$if` condition reads, as in `$if config.size == 5`.
+ 	comptime_skipped_qualifiers map[string]bool
+ 	// Goto label operands use the same key format, but are not local-name uses.
+ 	comptime_skipped_goto_labels map[string]bool
+diff --git a/vlib/v/fmt/tests/conditional_compilation_keep.vv b/vlib/v/fmt/tests/conditional_compilation_keep.vv
+index 3d7e1d236c1d12a705f66bfb7ff1a013c494da83..258da60809985b04de4680447257569ff806866e 100644
+--- a/vlib/v/fmt/tests/conditional_compilation_keep.vv
++++ b/vlib/v/fmt/tests/conditional_compilation_keep.vv
+@@ -16,4 +16,8 @@ fn main() {
+ 	$if network ? {
+ 		println('This will be run, only when the program is compiled with `-d network`')
+ 	}
++	//
++	$if limit == -1 || limit - 1 > size * 2 || ~limit == 0 {
++		println('The operators of a condition are kept')
++	}
+ }
+diff --git a/vlib/v/parser/declaration_caches_and_expressions_test.v b/vlib/v/parser/declaration_caches_and_expressions_test.v
+index 1e031099837c0ed095f151261425f02942a95ccc..8a4d501253aa4c5567f6186ec95bc756791b1992 100644
+--- a/vlib/v/parser/declaration_caches_and_expressions_test.v
++++ b/vlib/v/parser/declaration_caches_and_expressions_test.v
+@@ -529,6 +529,277 @@ fn test_parallel_guard_names_survive_prepass_scopes_and_thread_fallback() {
+ 	}
+ }
+ 
++struct ImportedCondition {
++	source   string // the condition in the file
++	parsed   string // what the parser keeps while the imported module is unknown
++	resolved string // what is left once that module is parsed
++}
++
++fn test_conditions_on_imported_constants_wait_for_their_module() {
++	conditions := [
++		ImportedCondition{'dep.size == 5', 'dep.size == 5', 'true'},
++		ImportedCondition{'5 != dep.size', '5 != dep.size', 'false'},
++		ImportedCondition{'dep.size < 5', 'dep.size < 5', 'false'},
++		ImportedCondition{'dep.size >= 5', 'dep.size >= 5', 'true'},
++		ImportedCondition{'dep.sum == 12', 'dep.sum == 12', 'true'},
++		ImportedCondition{'dep.size == -5', 'dep.size == -5', 'false'},
++		ImportedCondition{'dep.low < 0 && dep.low == - 3', '(dep.low < 0) && (dep.low == -3)', 'true'},
++		ImportedCondition{'dep.size+1 == 6', 'dep.size + 1 == 6', 'true'},
++		ImportedCondition{'dep.sum - 3 - 2 == 4 * 2 - 1', 'dep.sum - 3 - 2 == 4 * 2 - 1', 'true'},
++		ImportedCondition{'dep.size % 0 == 0', 'dep.size % 0 == 0', '5 % 0 == 0'},
++		ImportedCondition{'dep.mask == 18446744073709551615', 'dep.mask == 18446744073709551615', 'true'},
++		ImportedCondition{'dep.mask == 0xfffffffffffffffe', 'dep.mask == 0xfffffffffffffffe', 'false'},
++		ImportedCondition{'dep.low < dep.mask', 'dep.low < dep.mask', 'true'},
++		ImportedCondition{'dep.on', 'dep.on', 'true'},
++		ImportedCondition{'!dep.on', '!(dep.on)', 'false'},
++		ImportedCondition{'!(dep.size > 5)', '!(dep.size > 5)', 'true'},
++		ImportedCondition{"dep.name == 'this is it'", "dep.name == 'this is it'", 'true'},
++		ImportedCondition{'dep.name.len == 10', 'dep.name.len == 10', 'true'},
++		ImportedCondition{'dep.ratio == 1.50', 'dep.ratio == 1.50', 'true'},
++		ImportedCondition{'dep.ratio > 2', 'dep.ratio > 2', 'false'},
++		ImportedCondition{'dep.letter != `a`', 'dep.letter != `a`', 'false'},
++		ImportedCondition{'dep.size == 5 && true', 'dep.size == 5', 'true'},
++		ImportedCondition{'dep.size == 5 && dep.Num is int', '(dep.size == 5) && (dep.Num is int)', 'dep.Num is int'},
++		ImportedCondition{'dep.Num is string || dep.size == 6', '(dep.Num is string) || (dep.size == 6)', 'dep.Num is string'},
++		ImportedCondition{'dep.Num is int && dep.size == 6', '(dep.Num is int) && (dep.size == 6)', 'false'},
++		ImportedCondition{'dep.Num is int', 'dep.Num is int', 'dep.Num is int'},
++		ImportedCondition{'dep.Num !is int', 'dep.Num !is int', 'dep.Num !is int'},
++		ImportedCondition{'dep.missing == 5', 'dep.missing == 5', 'dep.missing == 5'},
++		// Its value is another `$if` on a constant of the module.
++		ImportedCondition{'depends == 2', 'depends == 2', 'true'},
++		ImportedCondition{'joined == dep.name', 'joined == dep.name', 'false'},
++	]
++	mut body := strings.new_builder(3000)
++	for i, condition in conditions {
++		body.write_string("\t\$if ${condition.source} { println('then ${i}') } \$else { println('else ${i}') }\n")
++	}
++	// A constant of the module is known here already, and `dep` of a parameter is no module.
++	body.write_string('\t\$if dep == 44 {}\n}\nfn local(dep Local) {\n\t\$if dep.size == 5 {}\n')
++	// The branch that is selected is a `$if` that waits longer.
++	body.write_string("\t\$if other.size == 6 && dep.size == 5 { println('wrong') } \$else \$if joined == 'this' { helper() } \$else { println('chained') }\n")
++	root := os.join_path(os.vtmp_dir(), 'comptime_imported_conditions_${os.getpid()}')
++	os.mkdir_all(root)!
++	defer { os.rmdir_all(root) or {} }
++	contents := [
++		'module main\nconst dep = 44\nstruct Local { size int }\n',
++		"module main\nimport dep\nimport dep as other\nconst depends = \$if dep.on { 2 } \$else { 3 }\nconst joined = 'this' + \$if dep.on { ' is' } \$else { ' is it' }\nfn use() {\n${body.str()}}\n",
++		'module main\nimport dep\n\$if dep.size == 5 { const chosen = 1 } \$else { const chosen = 2 }\n\$if chosen == 1 { fn selected() {} } \$else { fn rejected() {} }\n\$if dep.Num is int && dep.size == 6 { const and_false = 1 } \$else { const and_false = 2 }\n',
++		"module dep\npub type Num = int\npub const size = 5\npub const sum = 5 + 7\npub const low = -3\npub const mask = 0xffffffffffffffff\npub const on = true\npub const name = 'this is it'\npub const ratio = 1.5\npub const letter = `a`\n",
++	]
++	mut paths := []string{}
++	for i, content in contents {
++		path := os.join_path(root, '${i}.v')
++		write_comptime_guard_source(path, content)!
++		paths << path
++	}
++	for parallel in [false, true] {
++		mut p := Parser.new(pref.new_preferences())
++		if parallel { p.a.worker_pool = workers.new(3) }
++		_, used_parallel := p.parse_files_dispatch(paths, parallel)
++		assert used_parallel == parallel
++		assert p.diagnostics.len == 0, p.diagnostics.str()
++		mut parsed := ['dep.on', 'dep.on']
++		parsed << conditions.map(it.parsed)
++		parsed << 'dep.size == 5' // of the parameter
++		parsed << ["joined == 'this'", '(other.size == 6) && (dep.size == 5)']
++		parsed << ['dep.size == 5', 'chosen == 1', '(dep.Num is int) && (dep.size == 6)'] // of the declarations
++		assert p.a.nodes.filter(it.kind == .comptime_if).map(it.value) == parsed
++		assert p.a.comptime_skipped_qualifiers[flat.comptime_skipped_decl_key(paths[1], 'dep')]
++		assert p.a.comptime_skipped_decl_names[flat.comptime_skipped_decl_key(paths[1], 'helper')]
++		assert p.resolve_comptime_string_declarations().len == 0
++		p.resolve_comptime_import_conditions()
++		mut undecided := conditions.map(it.resolved).filter(it !in ['true', 'false'])
++		undecided << 'dep.size == 5'
++		assert p.a.nodes.filter(it.kind == .comptime_if).map(it.value) == undecided
++		// A decided condition leaves one branch, like one that was decided while parsing.
++		texts := p.a.nodes.filter(it.kind == .string_literal).map(it.value)
++		for i, condition in conditions {
++			assert ('then ${i}' in texts) == (condition.resolved != 'false'), condition.source
++			assert ('else ${i}' in texts) == (condition.resolved != 'true'), condition.source
++		}
++		assert 'chained' in texts && 'wrong' !in texts
++		assert p.comptime_const_values[comptime_const_value_key('main', 'chosen')] == '1'
++		assert p.comptime_const_values[comptime_const_value_key('main', 'and_false')] == '2'
++		assert p.comptime_const_values[comptime_const_value_key('main', 'depends')] == '2'
++		assert p.a.nodes.filter(it.kind == .fn_decl).map(it.value) == ['use', 'local', 'selected']
++		p.release_source_storage()
++		assert p.batch_source_buffers.len == 0
++	}
++}
++
++// An open `$if` at top level would declare what is in both of its branches.
++fn test_open_declaration_conditions_on_imported_constants_are_errors() {
++	root := os.join_path(os.vtmp_dir(), 'comptime_open_declarations_${os.getpid()}')
++	os.mkdir_all(root)!
++	defer { os.rmdir_all(root) or {} }
++	contents := [
++		"module main\nimport dep\nconst late = \$if dep.on { 5 } \$else { 6 }\n\$if dep.Num is string && dep.size == 5 { fn by_type() {} }\n\$if dep.level == 4 { fn by_cast() {} } \$else { fn not_by_cast() {} }\n\$if late * 2 == dep.level { fn by_late() {} }\n",
++		"module main\nimport dep\n\$if dep.size == 4 { fn four() {} } \$else \$if dep.missing == 5 { fn by_missing() {} }\n\$match dep.level { 4 { fn matched() {} } }\n",
++		"module main\nimport dep\n\$if dep.Num is string && dep.size == 4 { fn decided() {} }\n\$if dep.Num is int { fn only_type() {} }\n\$if !(dep.size is string) && dep.level is u8 { fn type_of_constant() {} }\n\$if threads && dep.size == 5 { fn with_threads() {} }\n\$if !threads || dep.size == 5 { fn without_threads() {} }\n",
++		'module dep\npub type Num = int\npub const size = 5\npub const level = u8(5)\npub const on = true\n',
++	]
++	open_conditions := [
++		'(dep.Num is string) && (dep.size == 5)',
++		'dep.level == 4',
++		'late * 2 == dep.level',
++		'dep.missing == 5',
++		'dep.level == 4',
++	]
++	errors := open_conditions.map('cannot evaluate `\$if` condition `${it}` at compile time')
++	mut paths := []string{}
++	for i, content in contents {
++		path := os.join_path(root, '${i}.v')
++		write_comptime_guard_source(path, content)!
++		paths << path
++	}
++	for parallel in [false, true] {
++		mut p := Parser.new(pref.new_preferences())
++		if parallel { p.a.worker_pool = workers.new(3) }
++		_, used_parallel := p.parse_files_dispatch(paths, parallel)
++		assert used_parallel == parallel
++		assert p.diagnostics.len == 0, p.diagnostics.str()
++		p.resolve_comptime_string_declarations()
++		p.resolve_comptime_import_conditions()
++		assert p.diagnostics.map(it.message) == errors
++		assert p.diagnostics.map(it.file) == [paths[0], paths[0], paths[0], paths[1], paths[1]]
++		assert p.a.nodes.filter(it.kind == .comptime_if).map(it.value)#[-3..] == [
++			'dep.Num is int',
++			'(!(dep.size is string)) && (dep.level is u8)',
++			'threads',
++		]
++		assert p.a.nodes.any(it.kind == .fn_decl && it.value == 'without_threads')
++		assert !p.a.nodes.any(it.kind == .fn_decl && it.value in ['four', 'decided'])
++		p.release_source_storage()
++	}
++}
++
++fn test_conditions_compare_the_values_of_numbers() {
++	conditions := {
++		'mask == 16':                  true
++		'16 == mask':                  true
++		'mask == 0b1_0000':            true
++		'mask != 16':                  false
++		'mask != 17':                  true
++		'mask == 10':                  false
++		'limit == 1000000':            true
++		'size == 0b101':               true
++		'size == 0o5':                 true
++		'(size) == 5':                 true
++		'(size) == (0x5)':             true
++		'size == -0x5':                false
++		'sum == 0x5':                  true
++		'low == -5':                   true
++		'low == -0b101':               true
++		'ratio == 1.50':               true
++		'ratio != 1.50':               false
++		'mask + 1 == 0x11':            true
++		'mask == 16 && size == 0x5':   true
++		'mask == 17 || size == 0x6':   false
++		'big == 18446744073709551615': true
++		'big == 18446744073709551614': false
++		"text == '16'":                false
++		"text == '0x10'":              true
++	}
++	mut body := strings.new_builder(3000)
++	for i, condition in conditions.keys() {
++		body.write_string("\t\$if ${condition} { println('then ${i}') }\n")
++	}
++	body.write_string("\tlocal := 0x20\n\t\$if local == 32 { println('then local') }\n")
++	body.write_string("\t\$match mask { 0x11, 0b1_0000 { println('then match') } \$else { println('else match') } }\n")
++	root := os.join_path(os.vtmp_dir(), 'comptime_number_conditions_${os.getpid()}')
++	os.mkdir_all(root)!
++	defer { os.rmdir_all(root) or {} }
++	contents := [
++		"module main\nconst mask = 0x10\nconst limit = 1_000_000\nconst size = 5\nconst sum = 2 + 3\nconst low = -0x5\nconst ratio = 1.5\nconst big = 0xffffffffffffffff\nconst text = '0x10'\n",
++		'module main\n\$if mask == 16 { const chosen = 1 } \$else { const chosen = 2 }\n\$match limit { 1000000 { const matched = 0x1 } \$else { const matched = 2 } }\n',
++		'module main\n\$if chosen == 0x1 && matched == 1 { fn selected() {} } \$else { fn rejected() {} }\n',
++		'module main\nfn use() {\n${body.str()}}\n',
++	]
++	mut paths := []string{}
++	for i, content in contents {
++		path := os.join_path(root, '${i}.v')
++		write_comptime_guard_source(path, content)!
++		paths << path
++	}
++	for parallel in [false, true] {
++		mut p := Parser.new(pref.new_preferences())
++		if parallel { p.a.worker_pool = workers.new(3) }
++		_, used_parallel := p.parse_files_dispatch(paths, parallel)
++		assert used_parallel == parallel
++		assert p.diagnostics.all(it.severity == 'notice:'), p.diagnostics.str()
++		p.resolve_comptime_string_declarations()
++		p.resolve_comptime_import_conditions()
++		assert p.a.nodes.all(it.kind != .comptime_if)
++		texts := p.a.nodes.filter(it.kind == .string_literal).map(it.value)
++		for i, condition in conditions.keys() {
++			assert ('then ${i}' in texts) == conditions[condition], condition
++		}
++		assert 'then local' in texts
++		assert 'then match' in texts && 'else match' !in texts
++		assert p.comptime_const_values[comptime_const_value_key('main', 'chosen')] == '1'
++		assert p.a.nodes.filter(it.kind == .fn_decl).map(it.value) == ['selected', 'use']
++		p.release_source_storage()
++		assert p.batch_source_buffers.len == 0
++	}
++}
++
++fn test_match_patterns_wait_for_imported_constants() {
++	root := os.join_path(os.vtmp_dir(), 'comptime_imported_patterns_${os.getpid()}')
++	os.mkdir_all(root)!
++	defer { os.rmdir_all(root) or {} }
++	contents := [
++		'module main\nimport dep\nconst own = 5\nconst depends = \$if dep.on { 5 } \$else { 6 }\n',
++		'module main\nimport dep\n\$match own { dep.size { const chosen = 1 } \$else { const chosen = 2 } }\n\$match own { depends { const by_own = 1 } \$else { const by_own = 2 } }\n\$match own { dep.low { const third = 1 } own { const third = 2 } dep.size { const third = 3 } }\n',
++		"module main\nimport dep\n\$if chosen == 1 && by_own == 1 && third == 2 { fn selected() {} } \$else { fn rejected() {} }\nfn use() {\n\t\$match own { dep.low, 4 { helper() } dep.size { println('size') } \$else { println('else') } }\n\t\$match dep.size { dep.low { println('low') } own { println('own') } \$else { println('else') } }\n}\n",
++		'module dep\npub const size = 5\npub const low = -3\npub const on = true\n',
++	]
++	mut paths := []string{}
++	for i, content in contents {
++		path := os.join_path(root, '${i}.v')
++		write_comptime_guard_source(path, content)!
++		paths << path
++	}
++	for parallel in [false, true] {
++		mut p := Parser.new(pref.new_preferences())
++		if parallel { p.a.worker_pool = workers.new(3) }
++		_, used_parallel := p.parse_files_dispatch(paths, parallel)
++		assert used_parallel == parallel
++		// Only `own { const third = 2 }` is known while parsing.
++		assert p.diagnostics.map(it.message) == ['match is always true', 'match is always false']
++		// Not even the parallel parser may use a value of an arm that is not decided.
++		assert comptime_const_value_key('main', 'chosen') !in p.comptime_const_values
++		assert comptime_const_value_key('main', 'by_own') !in p.comptime_const_values
++		assert p.a.comptime_skipped_qualifiers[flat.comptime_skipped_decl_key(paths[2], 'dep')]
++		assert p.a.comptime_skipped_decl_names[flat.comptime_skipped_decl_key(paths[2], 'helper')]
++		assert p.resolve_comptime_string_declarations().len == 0
++		p.resolve_comptime_import_conditions()
++		assert p.a.nodes.all(it.kind != .comptime_if)
++		assert p.a.nodes.filter(it.kind == .string_literal).map(it.value) == ['size', 'own']
++		assert p.a.nodes.filter(it.kind == .fn_decl).map(it.value) == ['selected', 'use']
++		p.release_source_storage()
++		assert p.batch_source_buffers.len == 0
++	}
++}
++
++fn test_constants_of_modules_with_the_same_last_name_are_kept_apart() {
++	mut p := Parser.new(pref.new_preferences())
++	p.parse_text('main.v', 'module main\nimport config\nimport a.config as inner\n\$if config.size == 5 { const outer = 1 } \$else { const outer = 2 }\n\$if inner.size == 7 { const nested = 1 } \$else { const nested = 2 }\n\$if config.only_nested == 1 { const missing = 1 } \$else { const missing = 2 }\n')
++	p.parse_text('config.v', 'module config\npub const size = 5\n')
++	first := p.a.nodes.len
++	p.parse_text('nested.v', 'module config\npub const size = 7\npub const only_nested = 1\n')
++	// The driver gives the second module its full name.
++	for i in first .. p.a.nodes.len {
++		if p.a.nodes[i].kind == .module_decl {
++			p.a.nodes[i].value = 'a.config'
++		}
++	}
++	assert p.diagnostics.len == 0, p.diagnostics.str()
++	p.resolve_comptime_string_declarations()
++	assert p.comptime_const_values[comptime_const_value_key('main', 'outer')] == '1'
++	assert p.comptime_const_values[comptime_const_value_key('main', 'nested')] == '1'
++	assert comptime_const_value_key('main', 'missing') !in p.comptime_const_values
++}
++
+ fn test_comptime_metadata_headers_do_not_leave_orphan_selectors() {
+ 	mut p := Parser.new(pref.new_preferences())
+ 	p.parse_text('comptime_metadata_headers.v',
+diff --git a/vlib/v/parser/parser.v b/vlib/v/parser/parser.v
+index 5e80618ce75b3006bfdf8b1af1a8a1458fe18f35..3512dff8baea64736bf9220e0f9b9e2d49fe6265 100644
+--- a/vlib/v/parser/parser.v
++++ b/vlib/v/parser/parser.v
+@@ -148,7 +148,9 @@ mut:
+ 	comptime_const_values        map[string]string
+ 	comptime_string_consts       map[string]bool
+ 	comptime_string_imports      map[string]string
++	comptime_import_conditions   []ComptimeImportCondition
+ 	comptime_local_values        map[string]string
++	is_comptime_cond_probe       bool
+ 	imported_module_names        map[string]bool   // import aliases in the current file; not captured by inlined template closures
+ 	imported_module_aliases      map[string]string // import alias -> full module path, for alias-aware intrinsics
+ 	named_variant_import_types   map[u64]bool
+@@ -359,6 +361,16 @@ struct DisabledFnRecord {
+ 	module string
+ }
+ 
++// ComptimeImportCondition is a `$if` node that waits for the value of a constant. The import
++// resolver splices nodes in between files, so the node is found from the first one of its file.
++struct ComptimeImportCondition {
++	file   int      // the index of the first node of its file in FlatAst.file_node_ids
++	locals []string // names in the condition that are no constants or modules there
++mut:
++	offset         int  // of the `$if` node from the first node of its file
++	is_declaration bool // it is at top level: resolve_comptime_string_declarations decides it
++}
++
+ // LocalBindingUndo keeps a source/AST-owned name for the current lexical scope.
+ struct LocalBindingUndo {
+ 	name string
+@@ -5559,6 +5571,7 @@ fn (mut p Parser) parse_comptime_if() flat.NodeId {
+ 		if p.comptime_cond_needs_loop_var(cond) || comptime_cond_has_type_test(cond)
+ 			|| comptime_cond_has_type_metadata(cond) || comptime_cond_has_builtin_threads(cond)
+ 			|| p.comptime_cond_references_unresolved_local(cond) {
++			p.record_waiting_branch_names(cond)
+ 			then_block := p.block_stmt()
+ 			else_block := p.parse_comptime_else()
+ 			return p.comptime_if_node_at(cond, then_block, else_block, dollar_start)
+@@ -5934,7 +5947,9 @@ fn (mut p Parser) parse_top_level_comptime_if() flat.NodeId {
+ 		return flat.empty_node
+ 	}
+ 	p.next() // skip 'if'
++	cond_start := p.span_start()
+ 	mut cond := p.parse_comptime_cond()
++	cond_pos := p.span_to(cond_start)
+ 	if p.prefs.preserve_comptime_conditionals {
+ 		then_block := p.top_level_block_stmt()
+ 		else_block := p.parse_top_level_comptime_else()
+@@ -5956,7 +5971,7 @@ fn (mut p Parser) parse_top_level_comptime_if() flat.NodeId {
+ 		// would emit both declarations unguarded, and the first one would win.
+ 		if p.comptime_subtree_is_directives_only(then_block)
+ 			&& p.comptime_subtree_is_directives_only(else_block) {
+-			return p.comptime_if_node_at(cross_cond, then_block, else_block, dollar_start)
++			return p.comptime_declaration_if_node(cross_cond, then_block, else_block, cond_pos)
+ 		}
+ 		taken := p.eval_comptime_cond(cond)
+ 		p.discard_comptime_branch(if taken { else_block } else { then_block })
+@@ -5969,12 +5984,13 @@ fn (mut p Parser) parse_top_level_comptime_if() flat.NodeId {
+ 		if comptime_cond_has_type_test(cond) || comptime_cond_has_type_metadata(cond)
+ 			|| comptime_cond_has_builtin_threads(cond)
+ 			|| p.comptime_cond_references_unresolved_local(cond) {
++			p.record_waiting_branch_names(cond)
+ 			saved_values := p.comptime_const_values.clone()
+ 			then_block := p.top_level_block_stmt()
+ 			p.defer_comptime_branch_constants(saved_values)
+ 			else_block := p.parse_top_level_comptime_else()
+ 			p.defer_comptime_branch_constants(saved_values)
+-			return p.comptime_if_node(cond, then_block, else_block)
++			return p.comptime_declaration_if_node(cond, then_block, else_block, cond_pos)
+ 		}
+ 	}
+ 	taken := p.eval_comptime_cond(cond)
+@@ -5995,6 +6011,39 @@ fn (mut p Parser) defer_comptime_branch_constants(previous map[string]string) {
+ 	p.comptime_const_values = previous.clone()
+ }
+ 
++// record_waiting_branch_names records the names in the branches of a `$if` that waits for a
++// constant, or in the arms of such a `$match`, as skip_comptime_block does: later one branch stays,
++// and what the others use is not unused. It reads ahead, before the branches are parsed.
++fn (mut p Parser) record_waiting_branch_names(cond string) {
++	if p.prefs.is_fmt || !p.comptime_cond_waits_for_const(cond) { return }
++	saved_s := p.s
++	saved_tok := p.tok
++	saved_lit := p.lit
++	saved_tok_pos := p.tok_pos
++	saved_tok_end := p.tok_end
++	saved_prev_tok_end := p.prev_tok_end
++	saved_peek_tok := p.peek_tok
++	saved_peek_lit := p.peek_lit
++	saved_peek_pos := p.peek_pos
++	saved_peek_end := p.peek_end
++	saved_has_peek := p.has_peek
++	// The parse of the branches records their `#line` directives.
++	p.s.line_directives = false
++	p.skip_comptime_block()
++	p.skip_comptime_else()
++	p.s = saved_s
++	p.tok = saved_tok
++	p.lit = saved_lit
++	p.tok_pos = saved_tok_pos
++	p.tok_end = saved_tok_end
++	p.prev_tok_end = saved_prev_tok_end
++	p.peek_tok = saved_peek_tok
++	p.peek_lit = saved_peek_lit
++	p.peek_pos = saved_peek_pos
++	p.peek_end = saved_peek_end
++	p.has_peek = saved_has_peek
++}
++
+ // parse_comptime_match desugars `$match subj { pat1 { ... } pat2, pat3 { ... } $else { ... } }`
+ // into the equivalent `$if subj is pat1 { ... } $else $if ... $else { ... }` chain, reusing
+ // the comptime-if machinery (deferral, monomorph-time folding).
+@@ -6007,26 +6056,30 @@ fn (mut p Parser) parse_comptime_match(is_top_level bool, is_expr bool) flat.Nod
+ 	subject_is_pseudo := p.tok == .name && p.lit.starts_with('@')
+ 	subject_start := p.tok_pos
+ 	subject, subject_is_literal := p.parse_comptime_match_subject()
++	p.record_comptime_cond_imports(subject)
+ 	subject_end := p.prev_tok_end
++	subject_pos := p.span_to(subject_start)
+ 	for p.tok == .semicolon {
+ 		p.next()
+ 	}
++	p.record_waiting_branch_names(subject)
+ 	p.check(.lcbr)
+ 	if subject_is_literal && !explicit_mut {
+ 		return p.parse_known_comptime_match_value(subject, is_top_level, is_expr,
+-			!subject_is_pseudo)
++			!subject_is_pseudo, '')
+ 	}
+ 	subject_is_unresolved_local := p.is_local_binding(subject)
+ 		&& subject !in p.comptime_local_values
+ 	if !explicit_mut && !subject_is_unresolved_local && !p.is_local_binding(subject) {
+ 		if value := p.comptime_value(subject) {
+-			return p.parse_known_comptime_match_value(value, is_top_level, is_expr, true)
++			return p.parse_known_comptime_match_value(value, is_top_level, is_expr, true, '')
+ 		}
+ 	}
+ 	if !explicit_mut && subject.starts_with('@') {
+ 		return p.parse_known_comptime_match_value(p.resolve_comptime_at_values(subject), is_top_level,
+-			is_expr, false)
++			is_expr, false, '')
+ 	}
++	constants_are_values := !subject_is_unresolved_local && p.comptime_match_subject_is_value(subject)
+ 	mut branch_patterns := [][]string{}
+ 	mut blocks := []flat.NodeId{}
+ 	mut match_metadata := [
+@@ -6069,7 +6122,7 @@ fn (mut p Parser) parse_comptime_match(is_top_level bool, is_expr bool) flat.Nod
+ 		match_metadata << first_pattern
+ 		match_metadata << pattern_start.str()
+ 		match_metadata << p.prev_tok_end.str()
+-		match_metadata << comptime_match_pattern_kind(first_pattern)
++		match_metadata << p.comptime_match_pattern_kind(first_pattern, constants_are_values)
+ 		for p.tok == .comma {
+ 			p.next()
+ 			next_pattern_start := p.tok_pos
+@@ -6078,7 +6131,7 @@ fn (mut p Parser) parse_comptime_match(is_top_level bool, is_expr bool) flat.Nod
+ 			match_metadata << pattern
+ 			match_metadata << next_pattern_start.str()
+ 			match_metadata << p.prev_tok_end.str()
+-			match_metadata << comptime_match_pattern_kind(pattern)
++			match_metadata << p.comptime_match_pattern_kind(pattern, constants_are_values)
+ 		}
+ 		branch_patterns << pats
+ 		blocks << if is_top_level {
+@@ -6092,7 +6145,7 @@ fn (mut p Parser) parse_comptime_match(is_top_level bool, is_expr bool) flat.Nod
+ 	}
+ 	p.check(.rcbr)
+ 	match_kind := if branch_patterns.len > 0 && branch_patterns[0].len > 0 {
+-		comptime_match_pattern_kind(branch_patterns[0][0])
++		p.comptime_match_pattern_kind(branch_patterns[0][0], constants_are_values)
+ 	} else {
+ 		'value'
+ 	}
+@@ -6105,11 +6158,20 @@ fn (mut p Parser) parse_comptime_match(is_top_level bool, is_expr bool) flat.Nod
+ 	}
+ 	for pats in branch_patterns {
+ 		op := if match_kind == 'type' { ' is ' } else { ' == ' }
+-		conds << pats.map('${condition_subject}${op}${it}').join(' || ')
++		cond := pats.map('${condition_subject}${op}${it}').join(' || ')
++		conds << if match_kind == 'type' || p.comptime_cond_waits_for_const(cond) {
++			cond
++		} else {
++			comptime_cond_decimal_integers(p.resolve_comptime_const_values(cond))
++		}
+ 	}
+ 	mut result := else_block
+ 	for i := conds.len - 1; i >= 0; i-- {
+-		result = p.comptime_if_node(conds[i], blocks[i], result)
++		result = if is_top_level {
++			p.comptime_declaration_if_node(conds[i], blocks[i], result, subject_pos)
++		} else {
++			p.comptime_if_node(conds[i], blocks[i], result)
++		}
+ 	}
+ 	if int(result) < 0 {
+ 		return flat.empty_node
+@@ -6118,9 +6180,30 @@ fn (mut p Parser) parse_comptime_match(is_top_level bool, is_expr bool) flat.Nod
+ 	return result
+ }
+ 
+-fn comptime_match_pattern_kind(pattern string) string {
++// comptime_match_subject_is_value reports whether the subject of a `$match` is a constant that is not
++// known yet, or a value like `field.indirections` or `T.name`. Other subjects can be types: the
++// arms of `$match $int { size { ... } }` ask for the type of `size`.
++fn (p &Parser) comptime_match_subject_is_value(subject string) bool {
++	if p.comptime_cond_waits_for_const(subject) { return true }
++	base := subject.all_before_last('.')
++	if base.len == subject.len || subject.ends_with('.typ') || subject.ends_with('_typ')
++		|| subject.ends_with('_type') {
++		return false
++	}
++	return base in p.comptime_for_vars || (base.len == 1 && base[0].is_capital())
++}
++
++// comptime_match_pattern_kind tells whether a pattern of `$match` is a value or a type. With
++// `with_constants` the name of a constant is a value too.
++fn (p &Parser) comptime_match_pattern_kind(pattern string, with_constants bool) string {
+ 	clean := pattern.trim_space()
+-	if clean.len == 0 || clean[0].is_digit() || clean[0] in [`'`, `"`, `\``]
++	if with_constants && p.comptime_value(clean) != none { return 'value' }
++	if with_constants && p.comptime_cond_waits_for_const(clean) { return 'value' }
++	return comptime_match_text_kind(clean)
++}
++
++fn comptime_match_text_kind(clean string) string {
++	if clean.len == 0 || clean[0].is_digit() || clean[0] in [`'`, `"`, `\``, `-`]
+ 		|| clean in ['true', 'false'] || clean.starts_with('@') {
+ 		return 'value'
+ 	}
+@@ -6161,7 +6244,19 @@ fn (mut p Parser) parse_comptime_match_subject() (string, bool) {
+ 	return name, false
+ }
+ 
+-fn (mut p Parser) parse_known_comptime_match_value(value string, is_top_level bool, is_expr bool, report_condition_notices bool) flat.NodeId {
++// parse_comptime_match_arm parses the block of an arm. An arm that depends on the condition
++// `waiting` may be left out later, so its names are recorded first.
++fn (mut p Parser) parse_comptime_match_arm(is_top_level bool, is_expr bool, waiting string) flat.NodeId {
++	if waiting != '' { p.record_waiting_branch_names(waiting) }
++	if is_top_level { return p.top_level_block_stmt() }
++	return if is_expr { p.parse_comptime_expr_block() } else { p.block_stmt() }
++}
++
++// parse_known_comptime_match_value parses the arms of a `$match` whose subject has the known value
++// `value`, and returns the block of the arm that matches. A pattern can wait for a constant of an
++// imported module: its arm and what the rest gives without it become the branches of an `$if`.
++// `waiting` is the condition of such an earlier arm, or empty.
++fn (mut p Parser) parse_known_comptime_match_value(value string, is_top_level bool, is_expr bool, report_condition_notices bool, waiting string) flat.NodeId {
+ 	mut result := flat.empty_node
+ 	mut matched := false
+ 	for p.tok != .rcbr && p.tok != .eof {
+@@ -6177,33 +6272,34 @@ fn (mut p Parser) parse_known_comptime_match_value(value string, is_top_level bo
+ 			if matched {
+ 				p.skip_comptime_block()
+ 			} else {
+-				result = if is_top_level {
+-					p.top_level_block_stmt()
+-				} else if is_expr {
+-					p.parse_comptime_expr_block()
+-				} else {
+-					p.block_stmt()
+-				}
++				result = p.parse_comptime_match_arm(is_top_level, is_expr, waiting)
+ 				matched = true
+ 			}
+ 			continue
+ 		}
+ 		mut pattern_matches := false
++		mut undecided := []string{}
++		mut undecided_pos := token.Pos{}
+ 		for {
+ 			pattern_start := p.tok_pos
+ 			pattern := p.parse_comptime_match_pattern()
+ 			pattern_end := p.prev_tok_end
++			waits := p.comptime_cond_waits_for_const(pattern)
++			if waits {
++				if undecided.len == 0 { undecided_pos = p.span_to(pattern_start) }
++				undecided << '${value} == ${pattern}'
++			}
+ 			mut pattern_value := pattern
+ 			if known_value := p.comptime_value(pattern) {
+ 				pattern_value = known_value
+ 			} else if pattern.starts_with('@') {
+ 				pattern_value = p.resolve_comptime_at_values(pattern)
+ 			}
+-			matches := comptime_cond_value(pattern_value) == comptime_cond_value(value)
++			matches := !waits && comptime_cond_values_equal(pattern_value, value)
+ 			if matches {
+ 				pattern_matches = true
+ 			}
+-			if report_condition_notices && !p.prefs.is_fmt {
++			if report_condition_notices && !waits && !p.prefs.is_fmt {
+ 				p.record_notice_span(if matches {
+ 					'match is always true'
+ 				} else {
+@@ -6216,14 +6312,26 @@ fn (mut p Parser) parse_known_comptime_match_value(value string, is_top_level bo
+ 			}
+ 			p.next()
+ 		}
+-		if !matched && pattern_matches {
+-			result = if is_top_level {
+-				p.top_level_block_stmt()
+-			} else if is_expr {
+-				p.parse_comptime_expr_block()
++		if !matched && !pattern_matches && undecided.len > 0 {
++			cond := undecided.join(' || ')
++			previous_values := if is_top_level {
++				p.comptime_const_values.clone()
+ 			} else {
+-				p.block_stmt()
++				map[string]string{}
++			}
++			then_block := p.parse_comptime_match_arm(is_top_level, is_expr, cond)
++			if is_top_level { p.defer_comptime_branch_constants(previous_values) }
++			else_block := p.parse_known_comptime_match_value(value, is_top_level, is_expr, report_condition_notices, cond)
++			if is_top_level { p.defer_comptime_branch_constants(previous_values) }
++			if is_top_level {
++				return p.comptime_declaration_if_node(cond, then_block, else_block, undecided_pos)
+ 			}
++			id := p.comptime_if_node(cond, then_block, else_block)
++			p.a.nodes[int(id)].pos = undecided_pos
++			return id
++		}
++		if !matched && pattern_matches {
++			result = p.parse_comptime_match_arm(is_top_level, is_expr, waiting)
+ 			matched = true
+ 		} else {
+ 			p.skip_comptime_block()
+@@ -6272,7 +6380,9 @@ fn (mut p Parser) parse_comptime_match_pattern() string {
+ 	}
+ 	end := p.tok_pos
+ 	if start >= 0 && end > start && end <= p.s.src.len {
+-		return p.s.src[start..end].trim_space()
++		pattern := p.s.src[start..end].trim_space()
++		p.record_comptime_cond_imports(pattern)
++		return pattern
+ 	}
+ 	return ''
+ }
+@@ -6296,10 +6406,32 @@ fn (mut p Parser) comptime_if_node_at(cond string, then_block flat.NodeId, else_
+ 		children_start: start
+ 		children_count: flat.child_count(ids.len)
+ 	}
+-	if source_start >= 0 {
+-		return p.a.add_node(node.with_pos(p.span_to(source_start)))
++	id := if source_start >= 0 {
++		p.a.add_node(node.with_pos(p.span_to(source_start)))
++	} else {
++		p.add_node(node)
++	}
++	if p.comptime_cond_waits_for_const(cond) && p.a.file_node_ids.len > 0 {
++		names := comptime_cond_names(cond)
++		p.comptime_import_conditions << ComptimeImportCondition{
++			file:   p.a.file_node_ids.len - 1
++			locals: names.filter(!it.is_member && p.is_local_binding(it.text)).map(it.text)
++			offset: int(id) - int(p.a.file_node_ids.last())
++		}
++	}
++	return id
++}
++
++// comptime_declaration_if_node adds a `$if` at top level. If it waits for a constant, its position
++// is the one of its condition, for the error of reject_open_comptime_declarations.
++fn (mut p Parser) comptime_declaration_if_node(cond string, then_block flat.NodeId, else_block flat.NodeId, cond_pos token.Pos) flat.NodeId {
++	first := p.comptime_import_conditions.len
++	id := p.comptime_if_node(cond, then_block, else_block)
++	for i in first .. p.comptime_import_conditions.len {
++		p.comptime_import_conditions[i].is_declaration = true
++		p.a.nodes[int(id)].pos = cond_pos
+ 	}
+-	return p.add_node(node)
++	return id
+ }
+ 
+ fn (mut p Parser) top_level_block_stmt() flat.NodeId {
+@@ -6337,6 +6469,7 @@ fn (mut p Parser) parse_comptime_cond() string {
+ 	mut cond := strings.new_builder(64)
+ 	mut prev_tok_str := ''
+ 	mut prev_and_starts_type := false
++	mut prev_is_sign := false
+ 	for p.tok != .lcbr && p.tok != .eof {
+ 		raw_tok_str := p.comptime_cond_token_text()
+ 		tok_str := if raw_tok_str.starts_with('@') && !p.prefs.is_fmt {
+@@ -6364,15 +6497,29 @@ fn (mut p Parser) parse_comptime_cond() string {
+ 			needs_space = comptime_cond_fmt_needs_space(prev_tok_str, tok_str, needs_space,
+ 				and_starts_type, prev_and_starts_type)
+ 		}
+-		if cond.len > 0 && needs_space {
++		if cond.len > 0 && needs_space && !prev_is_sign {
+ 			cond.write_string(' ')
+ 		}
+ 		cond.write_string(tok_str)
++		prev_is_sign = comptime_cond_is_sign(prev_tok_str, tok_str)
+ 		prev_tok_str = tok_str
+ 		prev_and_starts_type = and_starts_type
+ 		p.next()
+ 	}
+-	return cond.str()
++	result := cond.str()
++	p.record_comptime_cond_imports(result)
++	return result
++}
++
++// record_comptime_cond_imports keeps the imports that a condition reads from being reported as
++// unused: the tree has no trace of a condition that was decided.
++fn (mut p Parser) record_comptime_cond_imports(cond string) {
++	if p.prefs.is_fmt { return }
++	for constant in comptime_cond_qualified_consts(cond) {
++		if !p.comptime_name_is_import(constant.qualifier) { continue }
++		key := flat.comptime_skipped_decl_key(p.cur_file, constant.qualifier)
++		p.a.comptime_skipped_qualifiers[key] = true
++	}
+ }
+ 
+ fn (mut p Parser) resolve_comptime_at_values(cond string) string {
+@@ -6679,6 +6826,9 @@ fn (p &Parser) comptime_cond_token_text() string {
+ 	if tok == .key_false {
+ 		return 'false'
+ 	}
++	if tok in [.plus, .minus, .mul, .div, .mod, .power, .pipe, .xor, .bit_not] {
++		return tok.str()
++	}
+ 	if p.lit.len > 0 {
+ 		return p.lit
+ 	}
+@@ -6705,7 +6855,7 @@ fn comptime_cond_needs_space(prev string, cur string) bool {
+ 	if prev == 'is' || prev == '!is' {
+ 		return true
+ 	}
+-	if prev == '?' || prev == '!' || prev == '&' {
++	if prev == '?' || prev == '!' || prev == '&' || prev == '~' {
+ 		return false
+ 	}
+ 	if cur == '?' || cur == ']' || cur == '[' || cur == '.' || cur == '..' || cur == ',' {
+@@ -6753,6 +6903,13 @@ fn comptime_cond_piece_is_name(piece string) bool {
+ 	return true
+ }
+ 
++// comptime_cond_is_sign reports whether the piece `cur` of a `$if` condition is the sign of a number,
++// which has no space after it. After the end of a value, `-` subtracts.
++fn comptime_cond_is_sign(prev string, cur string) bool {
++	return cur == '-' && !comptime_char_is_name_cont(prev, prev.len - 1)
++		&& (prev.len == 0 || prev[prev.len - 1] !in [`)`, `]`, `'`, `"`, `\``])
++}
++
+ // comptime_and_starts_type reports whether the `&&` at the current token starts
+ // a type, as in `[]&&int`, rather than joining two conditions: the type follows
+ // it without a space, where `a && b` has one.
+@@ -6816,7 +6973,7 @@ fn (p &Parser) comptime_cond_needs_loop_var(cond string) bool {
+ }
+ 
+ fn (p &Parser) comptime_cond_references_unresolved_local(cond string) bool {
+-	if comptime_cond_has_string_operation(cond) {
++	if comptime_cond_has_string_operation(cond) || p.comptime_cond_reads_imported_const(cond) {
+ 		return true
+ 	}
+ 	mut i := 0
+@@ -6918,7 +7075,43 @@ fn (p &Parser) simplify_deferred_comptime_cond(cond string) string {
+ 		}
+ 		return '!(${inner})'
+ 	}
+-	return c
++	return if p.comptime_cond_waits_for_const(c) { c } else { comptime_cond_decimal_integers(c) }
++}
++
++// comptime_cond_decimal_integers writes the integers of a condition that stays open in decimal. The
++// checker and the transformer put values like `field.indirections` into its text and compare that.
++fn comptime_cond_decimal_integers(cond string) string {
++	// The lengths of `[0x10]int` belong to the spelling of the type.
++	if cond.contains(' is ') || cond.contains(' !is ') { return cond }
++	mut out := strings.new_builder(cond.len)
++	mut copied := 0
++	mut i := 0
++	for i < cond.len {
++		start := i
++		c := cond[i]
++		i++
++		if c in [`'`, `"`, `\``] {
++			for i < cond.len && cond[i] != c {
++				i += if cond[i] == `\\` { 2 } else { 1 }
++			}
++			i++
++			continue
++		}
++		if !c.is_letter() && !c.is_digit() && c != `_` { continue }
++		for i < cond.len && (cond[i].is_alnum() || cond[i] == `_` || cond[i] == `.`) {
++			i++
++		}
++		if !c.is_digit() { continue }
++		literal := cond[start..i]
++		if value := comptime_int_literal_magnitude(literal) {
++			out.write_string(cond[copied..start])
++			out.write_string(value.str())
++			copied = i
++		}
++	}
++	if copied == 0 { return cond }
++	out.write_string(cond[copied..])
++	return out.str()
+ }
+ 
+ // comptime_cond_references_var reports whether `cond` reads `var_name` as a whole identifier
+@@ -6965,9 +7158,11 @@ fn (mut p Parser) skip_comptime_else() {
+ 		}
+ 		p.next() // skip $
+ 		p.next() // skip if
++		cond_start := p.tok_pos
+ 		for p.tok != .lcbr && p.tok != .eof {
+ 			p.next()
+ 		}
++		p.record_comptime_cond_imports(p.s.src[cond_start..p.tok_pos])
+ 		p.skip_comptime_block()
+ 	}
+ }
+@@ -7193,11 +7388,11 @@ fn (p &Parser) eval_comptime_cond_with_target_override(cond string, disable_targ
+ 	}
+ 	left_ne, right_ne, has_ne := comptime_cond_split_top_level(c, '!=')
+ 	if has_ne {
+-		return comptime_cond_value(left_ne) != comptime_cond_value(right_ne)
++		return !comptime_cond_values_equal(left_ne, right_ne)
+ 	}
+ 	left_eq, right_eq, has_eq := comptime_cond_split_top_level(c, '==')
+ 	if has_eq {
+-		return comptime_cond_value(left_eq) == comptime_cond_value(right_eq)
++		return comptime_cond_values_equal(left_eq, right_eq)
+ 	}
+ 	if c.starts_with('!') {
+ 		return !p.eval_comptime_cond_with_target_override(c[1..], disable_target_arch)
+@@ -7798,10 +7993,12 @@ fn (p &Parser) resolve_comptime_cached_values_mode(cond string, preserve_flags b
+ 			}
+ 			is_protected_name := prev > 0 && (cond[prev - 1] == `.` || cond[prev - 1] == `$`)
+ 			is_comptime_flag := preserve_flags && p.comptime_cond_name_is_flag(cond, name, i)
+-			if !is_protected_name && !is_comptime_flag && name !in p.comptime_for_vars
++			is_module := i + 1 < cond.len && cond[i] == `.` && cond[i + 1] != `.`
++				&& p.comptime_name_is_import(name)
++			if !is_protected_name && !is_comptime_flag && !is_module && name !in p.comptime_for_vars
+ 				&& !(preserve_locals && p.is_local_binding(name)) {
+ 				if value := p.comptime_value(name) {
+-					out.write_string(value)
++					out.write_string(comptime_cond_signed_value(value, prev > 0 && cond[prev - 1] == `-`))
+ 					continue
+ 				}
+ 				// `$if c_std == 'c11'` reads the effective C standard, which
+@@ -7822,6 +8019,12 @@ fn (p &Parser) resolve_comptime_cached_values_mode(cond string, preserve_flags b
+ 	return out.str()
+ }
+ 
++// comptime_cond_signed_value returns the value of a constant for the text of a condition. After a
++// minus a negative one is in parentheses, because `--` is another operator.
++fn comptime_cond_signed_value(value string, after_minus bool) string {
++	return if after_minus && value.starts_with('-') { '(${value})' } else { value }
++}
++
+ fn (p &Parser) comptime_cond_name_is_flag(cond string, name string, end int) bool {
+ 	mut next := end
+ 	for next < cond.len && cond[next].is_space() {
+@@ -7918,10 +8121,10 @@ fn (p &Parser) comptime_node_value_depth(id flat.NodeId, depth int) ?string {
+ 			p.comptime_string_slice_value(node, depth)
+ 		}
+ 		.in_expr {
+-			p.comptime_string_in_value(node, depth)
++			p.comptime_in_value(node, depth)
+ 		}
+ 		.prefix {
+-			p.comptime_bool_not_value(node, depth)
++			p.comptime_prefix_value(node, depth)
+ 		}
+ 		else {
+ 			none
+@@ -7934,7 +8137,7 @@ fn (p &Parser) comptime_selector_value(node flat.Node, depth int) ?string {
+ 		return none
+ 	}
+ 	base := p.a.child_node(&node, 0)
+-	if node.value == 'len' {
++	if node.value == 'len' && !(base.kind == .ident && p.comptime_name_is_import(base.value)) {
+ 		value := p.comptime_node_value_depth(p.a.child(&node, 0), depth + 1)?
+ 		if comptime_value_is_string(value) { return comptime_cond_value(value).len.str() }
+ 	}
+@@ -7960,27 +8163,46 @@ fn (p &Parser) comptime_call_value(node flat.Node, depth int) ?string {
+ 	return p.comptime_join_path_value(node, depth)
+ }
+ 
+-fn (p &Parser) comptime_bool_not_value(node flat.Node, depth int) ?string {
+-	if node.op != .not || node.children_count != 1 { return none }
++// comptime_prefix_value evaluates `!` before a known bool and `-` before a number. For constants,
++// parallel_comptime_const_value must know the same negative numbers.
++fn (p &Parser) comptime_prefix_value(node flat.Node, depth int) ?string {
++	if node.op !in [.not, .minus] || node.children_count != 1 { return none }
++	if node.op == .minus {
++		number := p.a.child_node(&node, 0)
++		if number.kind in [.int_literal, .float_literal] { return '-${number.value}' }
++		// The value of a constant is not computed, see comptime_int_arithmetic_value.
++		if !p.is_comptime_cond_probe { return none }
++		value := p.comptime_node_value_depth(p.a.child(&node, 0), depth + 1)?
++		if !comptime_value_starts_number(value) { return none }
++		return if value.starts_with('-') { value[1..] } else { '-${value}' }
++	}
+ 	value := p.comptime_node_value_depth(p.a.child(&node, 0), depth + 1)?
+ 	if value !in ['true', 'false'] { return none }
+ 	return (value == 'false').str()
+ }
+ 
+-fn (p &Parser) comptime_string_in_value(node flat.Node, depth int) ?string {
++fn (p &Parser) comptime_in_value(node flat.Node, depth int) ?string {
+ 	if node.children_count != 2 { return none }
+ 	needle := p.comptime_node_value_depth(p.a.child(&node, 0), depth + 1)?
+-	if !comptime_value_is_string(needle) { return none }
++	// The value of a constant is not computed from numbers, see comptime_int_arithmetic_value.
++	is_number := p.is_comptime_cond_probe && comptime_value_starts_number(needle)
++	if !is_number && !comptime_value_is_string(needle) { return none }
+ 	right := p.a.child_node(&node, 1)
+ 	if right.kind == .array_literal {
+ 		mut found := false
+ 		for child in p.a.children_of(right) {
+ 			value := p.comptime_node_value_depth(child, depth + 1)?
++			if is_number {
++				order := comptime_compare_numbers(value, needle) or { return none }
++				found = found || order == 0
++				continue
++			}
+ 			if !comptime_value_is_string(value) { return none }
+ 			found = found || comptime_cond_value(value) == comptime_cond_value(needle)
+ 		}
+ 		return found.str()
+ 	}
++	if is_number { return none }
+ 	value := p.comptime_node_value_depth(p.a.child(&node, 1), depth + 1)?
+ 	if !comptime_value_is_string(value) { return none }
+ 	return comptime_cond_value(value).contains(comptime_cond_value(needle)).str()
+@@ -7990,13 +8212,23 @@ fn comptime_value_is_string(value string) bool {
+ 	return value.len >= 2 && value[0] in [`'`, `"`] && value[value.len - 1] == value[0]
+ }
+ 
++fn comptime_value_is_float(value string) bool {
++	digits := value.trim_string_left('-')
++	return digits.len > 0 && digits[0].is_digit() && is_float_number_literal(digits)
++}
++
+ // comptime_infix_value evaluates operations with proven literal operands.
+ fn (p &Parser) comptime_infix_value(node flat.Node, depth int) ?string {
+ 	if node.children_count != 2 { return none }
+ 	left := p.comptime_node_value_depth(p.a.child(&node, 0), depth + 1)?
+ 	right := p.comptime_node_value_depth(p.a.child(&node, 1), depth + 1)?
+ 	if node.op == .plus {
+-		return comptime_cond_quoted_string(comptime_cond_value(left) + comptime_cond_value(right))
++		if comptime_value_is_string(left) && comptime_value_is_string(right) {
++			return comptime_cond_quoted_string(comptime_cond_value(left) + comptime_cond_value(right))
++		}
++		a := comptime_int_literal_value(left) or { return none }
++		b := comptime_int_literal_value(right) or { return none }
++		return (a + b).str()
+ 	}
+ 	if node.op in [.logical_and, .logical_or] {
+ 		if left !in ['true', 'false'] || right !in ['true', 'false'] { return none }
+@@ -8026,15 +8258,84 @@ fn (p &Parser) comptime_infix_value(node flat.Node, depth int) ?string {
+ 			else { none }
+ 		}
+ 	}
+-	a := comptime_int_literal_value(left) or { return none }
+-	b := comptime_int_literal_value(right) or { return none }
++	if left.starts_with('`') && right.starts_with('`') {
++		equal := comptime_cond_value(left) == comptime_cond_value(right)
++		return match node.op {
++			.eq { equal.str() }
++			.ne { (!equal).str() }
++			else { none }
++		}
++	}
++	if p.is_comptime_cond_probe && node.op in [.minus, .mul, .div, .mod, .pipe, .xor] {
++		a := comptime_int_literal_value(left) or { return none }
++		b := comptime_int_literal_value(right) or { return none }
++		return comptime_int_arithmetic_value(node.op, a, b)
++	}
++	order := comptime_compare_numbers(left, right) or { return none }
+ 	return match node.op {
+-		.eq { (a == b).str() }
+-		.ne { (a != b).str() }
+-		.lt { (a < b).str() }
+-		.le { (a <= b).str() }
+-		.gt { (a > b).str() }
+-		.ge { (a >= b).str() }
++		.eq { (order == 0).str() }
++		.ne { (order != 0).str() }
++		.lt { (order < 0).str() }
++		.le { (order <= 0).str() }
++		.gt { (order > 0).str() }
++		.ge { (order >= 0).str() }
++		else { none }
++	}
++}
++
++// comptime_compare_numbers returns a number below, equal to or above 0 for two number literals,
++// which can have a sign. It returns none if one of them is something else.
++fn comptime_compare_numbers(left string, right string) ?int {
++	if !comptime_value_starts_number(left) || !comptime_value_starts_number(right) { return none }
++	if comptime_value_is_float(left) || comptime_value_is_float(right) {
++		a := comptime_float_literal_value(left) or { return none }
++		b := comptime_float_literal_value(right) or { return none }
++		return if a < b {
++			-1
++		} else if a > b {
++			1
++		} else {
++			0
++		}
++	}
++	// The sign and the magnitude hold every integer of V, also a `u64`.
++	a := comptime_int_literal_magnitude(left) or { return none }
++	b := comptime_int_literal_magnitude(right) or { return none }
++	a_is_negative := left[0] == `-` && a > 0
++	b_is_negative := right[0] == `-` && b > 0
++	if a_is_negative != b_is_negative { return if a_is_negative { -1 } else { 1 } }
++	if a == b { return 0 }
++	return if (a < b) != a_is_negative { -1 } else { 1 }
++}
++
++fn comptime_value_starts_number(value string) bool {
++	start := if value.starts_with('-') { 1 } else { 0 }
++	return start < value.len && value[start].is_digit()
++}
++
++fn comptime_float_literal_value(text string) ?f64 {
++	if value := comptime_int_literal_value(text) { return f64(value) }
++	return strconv.atof64(text) or { return none }
++}
++
++fn comptime_int_literal_magnitude(text string) ?u64 {
++	unsigned := text.trim_string_left('-')
++	base := util.v_literal_parse_base(unsigned)
++	digits := if base == 10 { unsigned.replace('_', '') } else { unsigned }
++	return strconv.common_parse_uint(digits, base, 64, true, true) or { return none }
++}
++
++// comptime_int_arithmetic_value computes a part of a condition. The value of a constant is not
++// computed like this, because parallel_comptime_const_value must know the same values.
++fn comptime_int_arithmetic_value(op flat.Op, a i64, b i64) ?string {
++	if op in [.div, .mod] && b == 0 { return none }
++	return match op {
++		.minus { (a - b).str() }
++		.mul { (a * b).str() }
++		.div { (a / b).str() }
++		.mod { (a % b).str() }
++		.pipe { (a | b).str() }
++		.xor { (a ^ b).str() }
+ 		else { none }
+ 	}
+ }
+@@ -8044,7 +8345,7 @@ fn (p &Parser) comptime_infix_value(node flat.Node, depth int) ?string {
+ fn comptime_int_literal_value(text string) ?i64 {
+ 	base := util.v_literal_parse_base(text)
+ 	digits := if base == 10 && text.contains('_') { text.replace('_', '') } else { text }
+-	return strconv.parse_int(digits, base, 64) or { return none }
++	return strconv.common_parse_int(digits, base, 64, true, true) or { return none }
+ }
+ 
+ fn (p &Parser) comptime_string_call_value(node flat.Node, depth int) ?string {
+@@ -8083,26 +8384,70 @@ fn (p &Parser) comptime_string_slice_value(node flat.Node, depth int) ?string {
+ 	return comptime_cond_quoted_string(value[int(start)..high])
+ }
+ 
+-// Fold known string and integer ordering conditions before collecting declarations in their selected branch.
++// Fold known string, ordering and arithmetic conditions before collecting declarations in their selected branch.
+ // Unknown operands stay deferred; the probe neither executes calls nor mutates the source AST.
+ fn (p &Parser) fold_comptime_scalar_condition(cond string) ?string {
+-	if !comptime_cond_has_string_operation(cond) && !cond.contains('<') && !cond.contains('>') {
++	if value := comptime_equal_numbers_condition(cond) { return value }
++	if !comptime_cond_has_string_operation(cond) && !cond.contains('<') && !cond.contains('>')
++		&& !comptime_cond_has_arithmetic(cond) {
+ 		return none
+ 	}
+ 	return p.comptime_scalar_condition_literal(cond)
+ }
+ 
++// comptime_equal_numbers_condition decides `==` and `!=` between two numbers that are equal but
++// not written alike, as in `0x10 == 16`. The text of the condition decides all others.
++fn comptime_equal_numbers_condition(cond string) ?string {
++	if cond.len == 0 || !(cond[0].is_digit() || cond[0] in [`-`, `(`]) { return none }
++	for op in ['==', '!='] {
++		left, right, has_op := comptime_cond_split_top_level(cond, op)
++		if !has_op { continue }
++		a := comptime_cond_strip_outer_parens(left.trim_space())
++		b := comptime_cond_strip_outer_parens(right.trim_space())
++		order := comptime_compare_numbers(a, b) or { return none }
++		return if order == 0 && a != b { (op == '==').str() } else { none }
++	}
++	return none
++}
++
++// comptime_cond_has_arithmetic reports whether a condition computes, as in `size + 1 == 6`. Its
++// text has these operators between spaces, unlike the sign of a number, which can only be before
++// a parenthesis.
++fn comptime_cond_has_arithmetic(cond string) bool {
++	if cond.starts_with('-(') { return true }
++	for i := 1; i + 1 < cond.len; i++ {
++		if cond[i] == `-` && cond[i + 1] == `(` { return true }
++		if cond[i] in [`+`, `-`, `*`, `/`, `%`, `|`, `^`] && cond[i - 1] == ` ` && cond[i + 1] == ` ` {
++			return true
++		}
++	}
++	return false
++}
++
+ fn (p &Parser) comptime_scalar_condition_literal(cond string) ?string {
+ 	mut probe := Parser.new(p.prefs)
+ 	probe.cur_module = p.cur_module
+ 	probe.comptime_const_values = p.comptime_const_values.clone()
+ 	probe.comptime_local_values = p.comptime_local_values.clone()
+ 	probe.local_binding_counts = p.local_binding_counts.clone()
+-	probe.comptime_string_imports = p.comptime_string_imports.clone()
++	probe.comptime_string_imports = if p.imported_module_aliases.len > 0 {
++		// While a file is parsed, a constant of `a.config` can only be found under the name
++		// `config`, which another module may have too. It waits for the resolver.
++		p.imported_module_aliases.clone()
++	} else {
++		p.comptime_string_imports.clone()
++	}
++	return probe.comptime_literal_condition(cond)
++}
++
++// comptime_literal_condition evaluates a condition with the constants of this parser, which is a
++// new one that has no other source.
++fn (mut probe Parser) comptime_literal_condition(cond string) ?string {
+ 	mut file_set := token.FileSet.new()
+ 	mut file := file_set.add_file('<comptime string condition>', cond.len)
+ 	file.index_line_starts(cond)
+ 	probe.a.source_buffers << cond
++	probe.is_comptime_cond_probe = true
+ 	probe.s.init(file, cond)
+ 	probe.next()
+ 	id := probe.expr(.lowest)
+@@ -8299,6 +8644,15 @@ fn comptime_cond_value(value string) string {
+ 	return clean
+ }
+ 
++// comptime_cond_values_equal compares two operands of a condition: numbers by their value, so
++// that `0x10` is `16`, and everything else by its text.
++fn comptime_cond_values_equal(left string, right string) bool {
++	a := comptime_cond_strip_outer_parens(left.trim_space())
++	b := comptime_cond_strip_outer_parens(right.trim_space())
++	if order := comptime_compare_numbers(a, b) { return order == 0 }
++	return comptime_cond_value(a) == comptime_cond_value(b)
++}
++
+ // eval_comptime_define_cond evaluates the boolean form of `$d('name', default)`. A builtin
+ // comptime flag (notably `test`) is intentionally not a `-d` define, so an absent user define
+ // still uses the supplied default.
+@@ -9784,6 +10138,7 @@ fn (mut p Parser) parse_comptime_if_expr_after_if(dollar_start int) flat.NodeId
+ 			|| comptime_cond_has_builtin_threads(cond)
+ 			|| p.comptime_cond_needs_loop_var(cond)
+ 			|| p.comptime_cond_references_unresolved_local(cond) {
++			p.record_waiting_branch_names(cond)
+ 			then_expr := p.parse_comptime_expr_block()
+ 			else_expr := p.parse_comptime_else_expr()
+ 			return p.comptime_if_node_at(cond, then_expr, else_expr, dollar_start)
+@@ -18270,7 +18625,7 @@ fn (mut p Parser) scan_translated_sizeof_comptime_match(source string, tokens []
+ 					pattern_value := p.comptime_value(pattern) or {
+ 						p.resolve_comptime_at_values_at(pattern, tokens[pattern_start].pos)
+ 					}
+-					matches = matches || comptime_cond_value(pattern_value) == comptime_cond_value(value)
++					matches = matches || comptime_cond_values_equal(pattern_value, value)
+ 					pattern_start = j + 1
+ 				}
+ 				if kind in [.lpar, .lsbr] { depth++ }
+@@ -20830,6 +21185,7 @@ pub fn (mut p Parser) resolve_comptime_string_declarations() map[int]bool {
+ 			}
+ 		}
+ 	}
++	p.forget_comptime_short_module_names(file_ids)
+ 	// Files are parsed before their imports. Revisit consumers when a dependency
+ 	// publishes a constant from a newly selected declaration branch.
+ 	for {
+@@ -20837,14 +21193,7 @@ pub fn (mut p Parser) resolve_comptime_string_declarations() map[int]bool {
+ 		for file_id in file_ids {
+ 			node := p.a.nodes[file_id]
+ 			if node.kind != .file || node.children_count == 0 { continue }
+-			p.cur_file = node.value
+-			p.cur_module = 'main'
+-			p.comptime_string_imports = map[string]string{}
+-			for child in p.a.children_of(&node) {
+-				decl := p.a.nodes[int(child)]
+-				if decl.kind == .module_decl { p.cur_module = decl.value }
+-				p.collect_comptime_string_import_aliases(child)
+-			}
++			p.enter_comptime_string_file(node)
+ 			for child in p.a.children_of(&node) {
+ 				values_changed, guards_changed := p.resolve_comptime_string_declaration(child)
+ 				changed = changed || values_changed || guards_changed
+@@ -20863,6 +21212,381 @@ pub fn (mut p Parser) resolve_comptime_string_declarations() map[int]bool {
+ 	return deferred_imports
+ }
+ 
++// enter_comptime_string_file sets the module and the imports that the conditions of a parsed
++// file see, in place of those of the last file that was parsed.
++fn (mut p Parser) enter_comptime_string_file(node flat.Node) {
++	p.cur_file = node.value
++	p.cur_module = 'main'
++	p.imported_module_names.clear()
++	p.imported_module_aliases.clear()
++	p.comptime_string_imports = map[string]string{}
++	for child in p.a.children_of(&node) {
++		decl := p.a.nodes[int(child)]
++		if decl.kind == .module_decl { p.cur_module = decl.value }
++		p.collect_comptime_string_import_aliases(child)
++	}
++}
++
++// forget_comptime_short_module_names removes the constants that a file of `a.config` stored for
++// `config`, its name while it was parsed: a module `config` can exist too. They are stored again
++// with the full name before a guard can read them.
++fn (mut p Parser) forget_comptime_short_module_names(file_ids []i32) {
++	for file_id in file_ids {
++		node := p.a.nodes[file_id]
++		if node.kind != .file { continue }
++		mut short_name := ''
++		for child in p.a.children_of(&node) {
++			decl := p.a.nodes[int(child)]
++			if decl.kind == .module_decl {
++				short_name = if decl.value.contains('.') {
++					decl.value.all_after_last('.')
++				} else {
++					''
++				}
++			} else if short_name.len > 0 {
++				p.forget_comptime_constants(child, short_name)
++			}
++		}
++	}
++}
++
++fn (mut p Parser) forget_comptime_constants(id flat.NodeId, module_name string) {
++	if int(id) < 0 { return }
++	node := p.a.nodes[int(id)]
++	if node.kind !in [.block, .const_decl] { return }
++	for child in p.a.children_of(&node) {
++		if node.kind == .block {
++			p.forget_comptime_constants(child, module_name)
++		} else {
++			key := comptime_const_value_key(module_name, p.a.nodes[int(child)].value)
++			p.comptime_const_values.delete(key)
++		}
++	}
++}
++
++// resolve_comptime_import_conditions decides the `$if` conditions in functions and in values that
++// were parsed before the constants that they read. Call it once every module is parsed and
++// resolve_comptime_string_declarations has found the constants. A `$if` at top level that is still
++// open then is an error.
++pub fn (mut p Parser) resolve_comptime_import_conditions() {
++	mut waiting := p.comptime_import_conditions.clone()
++	mut guarded_files := []int{}
++	for condition in waiting {
++		if condition.is_declaration && condition.file !in guarded_files {
++			guarded_files << condition.file
++		}
++	}
++	p.comptime_import_conditions = []ComptimeImportCondition{}
++	if waiting.len == 0 || p.prefs.is_fmt || p.prefs.preserve_comptime_conditionals { return }
++	saved_module := p.cur_module
++	saved_file := p.cur_file
++	saved_locals := p.comptime_local_values
++	saved_bindings := p.local_binding_counts
++	saved_imports := p.comptime_string_imports
++	defer {
++		p.cur_module = saved_module
++		p.cur_file = saved_file
++		p.comptime_local_values = saved_locals
++		p.local_binding_counts = saved_bindings
++		p.comptime_string_imports = saved_imports
++	}
++	p.comptime_local_values = map[string]string{}
++	p.local_binding_counts = map[string]int{}
++	for {
++		mut undecided := []ComptimeImportCondition{}
++		mut entered := -1
++		for condition in waiting {
++			// The second node of a file lists its declarations. A file that could not be read has none.
++			if condition.file + 1 >= p.a.file_node_ids.len { break }
++			if entered != condition.file {
++				p.enter_comptime_string_file(p.a.nodes[p.a.file_node_ids[condition.file + 1]])
++				entered = condition.file
++			}
++			for name in condition.locals {
++				p.local_binding_counts[name] = 1
++			}
++			first := int(p.a.file_node_ids[condition.file])
++			id := first + condition.offset
++			if condition.is_declaration {
++				p.local_binding_counts.clear()
++				if p.a.nodes[id].kind == .comptime_if { undecided << condition }
++				continue
++			}
++			branch := p.decide_comptime_if(flat.NodeId(id))
++			p.local_binding_counts.clear()
++			node := p.a.nodes[id]
++			if node.kind != .comptime_if || node.value in ['true', 'false'] { continue }
++			if branch < 0 {
++				undecided << condition
++				continue
++			}
++			// The selected branch is a `$if` too, as after `$else`. It has an earlier node, so it
++			// was visited already, and it waits in this place from now on.
++			for mut other in undecided {
++				if other.file == condition.file && first + other.offset == branch {
++					other.offset = condition.offset
++				}
++			}
++		}
++		// A decided condition can give another constant its value.
++		if undecided.len == 0 || undecided.len == waiting.len { break }
++		waiting = undecided.clone()
++		p.resolve_comptime_string_declarations()
++	}
++	for file in guarded_files {
++		if file + 1 >= p.a.file_node_ids.len { continue }
++		node := p.a.nodes[p.a.file_node_ids[file + 1]]
++		p.enter_comptime_string_file(node)
++		for child in p.a.children_of(&node) {
++			p.reject_open_comptime_declarations(child)
++		}
++	}
++	p.a.reset_parents()
++}
++
++// reject_open_comptime_declarations reports each `$if` at top level that reads the constant of an
++// imported module and that its value does not decide. Later stages collect the declarations of
++// both branches of such a node.
++fn (mut p Parser) reject_open_comptime_declarations(id flat.NodeId) {
++	if int(id) < 0 { return }
++	node := p.a.nodes[int(id)]
++	if node.kind !in [.block, .comptime_if] { return }
++	if node.kind == .comptime_if && p.comptime_cond_reads_late_const(node.value) {
++		cond := p.resolve_comptime_imported_consts(node.value)
++		if !comptime_cond_has_only_flags(cond) {
++			p.append_diagnostic(Diagnostic{
++				file:    p.cur_file
++				pos:     node.pos
++				message: 'cannot evaluate `\$if` condition `${node.value}` at compile time'
++			})
++			return
++		}
++		// The checker decides `threads`, and the C compiler the target of `-os cross`.
++		_, text := p.a.intern_text(cond)
++		p.a.nodes[int(id)].value = text
++	}
++	for child in p.a.children_of(&node) {
++		p.reject_open_comptime_declarations(child)
++	}
++}
++
++// comptime_cond_reads_late_const reports whether a condition of a parsed file needs the value of a
++// constant that was not known while parsing: one of an imported module, or one of this module with
++// such a value. `config.size is int` only needs its type, so it stays open like `Number is int`.
++fn (p &Parser) comptime_cond_reads_late_const(cond string) bool {
++	clean := comptime_cond_strip_outer_parens(cond.trim_space())
++	for op in ['||', '&&'] {
++		left, right, has_op := comptime_cond_split_top_level(clean, op)
++		if !has_op { continue }
++		return p.comptime_cond_reads_late_const(left) || p.comptime_cond_reads_late_const(right)
++	}
++	for op in [' is ', ' !is '] {
++		_, _, is_type_test := comptime_cond_split_top_level(clean, op)
++		if is_type_test { return false }
++	}
++	if clean.starts_with('!') { return p.comptime_cond_reads_late_const(clean[1..]) }
++	return p.comptime_cond_reads_imported_const(clean)
++		|| comptime_cond_names(clean).any(!it.is_member && p.comptime_value(it.text) != none)
++}
++
++// comptime_cond_has_only_flags reports whether a condition is made of flags that later stages
++// decide at top level, too.
++fn comptime_cond_has_only_flags(cond string) bool {
++	clean := comptime_cond_strip_outer_parens(cond.trim_space())
++	for op in ['||', '&&'] {
++		left, right, has_op := comptime_cond_split_top_level(clean, op)
++		if !has_op { continue }
++		return comptime_cond_has_only_flags(left) && comptime_cond_has_only_flags(right)
++	}
++	if clean.starts_with('!') { return comptime_cond_has_only_flags(clean[1..]) }
++	return clean == 'threads' || pref.comptime_flag_is_target_dependent(clean)
++}
++
++// decide_comptime_if writes the values of the constants into the condition of the `$if` node `id`
++// and selects a branch if they decide it. It returns what select_comptime_branch does, or -1.
++fn (mut p Parser) decide_comptime_if(id flat.NodeId) int {
++	node := p.a.nodes[int(id)]
++	if node.kind != .comptime_if { return -1 }
++	// The checker reports `$match mut config.size`.
++	if node.payload != 0 && node.generic_params()[4] == 'true' { return -1 }
++	_, cond := p.a.intern_text(p.resolve_comptime_imported_consts(node.value))
++	p.a.nodes[int(id)].value = cond
++	if cond !in ['true', 'false'] { return -1 }
++	return p.select_comptime_branch(id, cond == 'true')
++}
++
++// select_comptime_branch puts the selected branch of a decided `$if` in the place of its node and
++// empties the other one. The tree is then the one of a condition that was decided while parsing,
++// also for code that does not know `$if` nodes. It returns the node that the branch had, or -1
++// without such a branch.
++fn (mut p Parser) select_comptime_branch(id flat.NodeId, taken bool) int {
++	node := p.a.nodes[int(id)]
++	active := if taken { 0 } else { 1 }
++	for i in 0 .. node.children_count {
++		if i != active { p.discard_comptime_branch(p.a.child(&node, i)) }
++	}
++	if active >= node.children_count { return -1 }
++	branch := int(p.a.child(&node, active))
++	p.a.nodes[int(id)] = p.a.nodes[branch]
++	p.a.nodes[branch] = flat.Node{}
++	return branch
++}
++
++// resolve_comptime_imported_consts returns `cond` with the values of the constants of this module
++// and of imported ones, and without the parts that those values decide.
++fn (p &Parser) resolve_comptime_imported_consts(cond string) string {
++	clean := comptime_cond_strip_outer_parens(cond.trim_space())
++	for op in ['||', '&&'] {
++		left_cond, right_cond, has_op := comptime_cond_split_top_level(clean, op)
++		if !has_op { continue }
++		left := p.resolve_comptime_imported_consts(left_cond)
++		right := p.resolve_comptime_imported_consts(right_cond)
++		decisive := if op == '||' { 'true' } else { 'false' }
++		if left == decisive || right == decisive { return decisive }
++		if left in ['true', 'false'] { return right }
++		if right in ['true', 'false'] { return left }
++		return '(${left}) ${op} (${right})'
++	}
++	if clean.starts_with('!') {
++		operand := clean[1..].trim_space()
++		if comptime_cond_strip_outer_parens(operand).len < operand.len {
++			inner := p.resolve_comptime_imported_consts(operand)
++			return match inner {
++				'true' { 'false' }
++				'false' { 'true' }
++				else { '!(${inner})' }
++			}
++		}
++	}
++	// A type test asks for the type of an operand, not for its value.
++	for op in [' is ', ' !is '] {
++		_, _, is_type_test := comptime_cond_split_top_level(clean, op)
++		if is_type_test { return clean }
++	}
++	own := p.resolve_comptime_cached_values(clean, true)
++	mut out := strings.new_builder(own.len)
++	mut copied := 0
++	for constant in comptime_cond_qualified_consts(own) {
++		if !p.comptime_name_is_import(constant.qualifier) { continue }
++		module_name := p.comptime_string_imports[constant.qualifier]
++		value := p.comptime_const_values[comptime_const_value_key(module_name, constant.name)] or {
++			return clean
++		}
++		before := own[copied..constant.start]
++		out.write_string(before)
++		out.write_string(comptime_cond_signed_value(value, before.trim_space().ends_with('-')))
++		copied = constant.end
++	}
++	if copied == 0 && own == clean { return clean }
++	out.write_string(own[copied..])
++	resolved := out.str()
++	for name in comptime_cond_names(resolved) {
++		if !name.is_member && name.text !in ['true', 'false', 'in'] {
++			return comptime_cond_decimal_integers(resolved)
++		}
++	}
++	// Only literals are left, so the constants do not have to be copied for this.
++	mut probe := Parser.new(p.prefs)
++	if value := probe.comptime_literal_condition(resolved) { return value }
++	return comptime_cond_decimal_integers(resolved)
++}
++
++// ComptimeCondName is a name in the text of a condition, at `start..end` of it.
++struct ComptimeCondName {
++	text      string
++	start     int
++	end       int
++	is_member bool // it follows a dot
++}
++
++// comptime_cond_names lists the names outside of the strings of a condition. A name with a sigil,
++// like `$int` or `@FN`, keeps it.
++fn comptime_cond_names(cond string) []ComptimeCondName {
++	mut names := []ComptimeCondName{}
++	mut i := 0
++	for i < cond.len {
++		start := i
++		c := cond[i]
++		i++
++		if c in [`'`, `"`, `\``] {
++			for i < cond.len && cond[i] != c {
++				i += if cond[i] == `\\` { 2 } else { 1 }
++			}
++			i++
++			continue
++		}
++		if !(c.is_letter() || c.is_digit() || c in [`_`, `$`, `@`]) { continue }
++		for i < cond.len && (cond[i].is_letter() || cond[i].is_digit() || cond[i] == `_`) {
++			i++
++		}
++		if c.is_digit() { continue }
++		names << ComptimeCondName{
++			text:      cond[start..i]
++			start:     start
++			end:       i
++			is_member: start > 0 && cond[start - 1] == `.` && (start == 1 || cond[start - 2] != `.`)
++		}
++	}
++	return names
++}
++
++// ComptimeCondConst is `qualifier.name` in the text of a condition, at `start..end` of it.
++struct ComptimeCondConst {
++	qualifier string
++	name      string
++	start     int
++	end       int
++}
++
++// comptime_cond_qualified_consts lists what can be a constant of another module in a condition,
++// like `config.size` in `config.size == 5`. Types and enums, which are no values, are capitalized.
++fn comptime_cond_qualified_consts(cond string) []ComptimeCondConst {
++	mut constants := []ComptimeCondConst{}
++	if cond.index_u8(`.`) < 0 { return constants }
++	names := comptime_cond_names(cond)
++	for i := 1; i < names.len; i++ {
++		qualifier := names[i - 1]
++		name := names[i]
++		if name.is_member && !qualifier.is_member && name.start == qualifier.end + 1
++			&& !name.text[0].is_capital() {
++			constants << ComptimeCondConst{
++				qualifier: qualifier.text
++				name:      name.text
++				start:     qualifier.start
++				end:       name.end
++			}
++		}
++	}
++	return constants
++}
++
++// comptime_name_is_import reports whether `name` is the module in `name.member`. An import of
++// the file comes before a constant that another file of the module declares with that name.
++fn (p &Parser) comptime_name_is_import(name string) bool {
++	return (name in p.imported_module_names || name in p.comptime_string_imports)
++		&& !p.is_local_binding(name) && name !in p.comptime_for_vars
++}
++
++// comptime_cond_waits_for_const reports whether a condition has a constant whose value is not known
++// yet: one of an imported module, or one of this module, like `const n = $if config.on { 1 } ...`.
++fn (p &Parser) comptime_cond_waits_for_const(cond string) bool {
++	if p.comptime_cond_reads_imported_const(cond) { return true }
++	for name in comptime_cond_names(cond) {
++		if !name.is_member && !p.is_local_binding(name.text)
++			&& p.comptime_string_consts[comptime_const_value_key(p.cur_module, name.text)]
++			&& p.comptime_value(name.text) == none {
++			return true
++		}
++	}
++	return false
++}
++
++// comptime_cond_reads_imported_const reports whether a condition has a constant of an imported
++// module. Its value is known only once that module is parsed, so the text cannot decide it yet.
++fn (p &Parser) comptime_cond_reads_imported_const(cond string) bool {
++	return comptime_cond_qualified_consts(cond).any(p.comptime_name_is_import(it.qualifier))
++}
++
+ fn (mut p Parser) collect_comptime_string_import_aliases(id flat.NodeId) {
+ 	if int(id) < 0 { return }
+ 	node := p.a.nodes[int(id)]
+@@ -20915,7 +21639,11 @@ fn (mut p Parser) resolve_comptime_string_declaration(id flat.NodeId) (bool, boo
+ 		for child in p.a.children_of(&node) {
+ 			field := p.a.nodes[int(child)]
+ 			if field.kind == .const_field && field.children_count > 0 {
+-				if value := p.comptime_node_value(p.a.child(&field, 0)) {
++				value_id := p.a.child(&field, 0)
++				for p.decide_comptime_if(value_id) >= 0 {
++					guards_changed = true
++				}
++				if value := p.comptime_node_value(value_id) {
+ 					key := comptime_const_value_key(p.cur_module, field.value)
+ 					if key !in p.comptime_const_values { values_changed = true }
+ 					p.comptime_const_values[key] = value
+@@ -20924,18 +21652,12 @@ fn (mut p Parser) resolve_comptime_string_declaration(id flat.NodeId) (bool, boo
+ 		}
+ 	}
+ 	if node.kind == .comptime_if {
+-		condition := p.resolve_comptime_const_values(node.value)
++		condition := p.resolve_comptime_imported_consts(p.resolve_comptime_const_values(node.value))
+ 		if resolved := p.comptime_scalar_condition_literal(condition) {
+-			active := if resolved == 'true' { 0 } else { 1 }
+-			for i in 0 .. node.children_count {
+-				if i != active { p.discard_comptime_branch(p.a.child(&node, i)) }
+-			}
+-			node = if active < node.children_count {
+-				*p.a.child_node(&node, active)
+-			} else {
+-				flat.Node{}
++			if p.select_comptime_branch(id, resolved == 'true') < 0 {
++				p.a.nodes[int(id)] = flat.Node{}
+ 			}
+-			p.a.nodes[int(id)] = node
++			node = p.a.nodes[int(id)]
+ 			guards_changed = true
+ 		} else {
+ 			// Retained type/reflection/thread guards still contain scalar guards.
+diff --git a/vlib/v/parser/parser_parallel_notd_v3_no_parallel.v b/vlib/v/parser/parser_parallel_notd_v3_no_parallel.v
+index 3c38325f3f93d00694e4040dccf72f14700cd2a1..44d1b55215c3e7e24118d19398cb9ebb0928b856 100644
+--- a/vlib/v/parser/parser_parallel_notd_v3_no_parallel.v
++++ b/vlib/v/parser/parser_parallel_notd_v3_no_parallel.v
+@@ -1180,6 +1180,7 @@ fn (mut p Parser) parallel_comptime_branch_enabled(mut s scanner.Scanner, src st
+ 	mut cond := ''
+ 	mut cond_start := s.offset
+ 	mut prev := ''
++	mut prev_is_sign := false
+ 	for {
+ 		tok := s.scan()
+ 		if tok == .eof {
+@@ -1196,15 +1197,22 @@ fn (mut p Parser) parallel_comptime_branch_enabled(mut s scanner.Scanner, src st
+ 		}
+ 		mut piece := parallel_comptime_prepass_token_text(tok, s, src)
+ 		piece = p.resolve_parallel_comptime_prepass_at_token(piece, s.pos, src, path, module_name)
+-		if cond.len > 0 && comptime_cond_needs_space(prev, piece) {
++		if cond.len > 0 && !prev_is_sign && comptime_cond_needs_space(prev, piece) {
+ 			cond += ' '
+ 		}
+ 		cond += piece
++		prev_is_sign = comptime_cond_is_sign(prev, piece)
+ 		prev = piece
+ 	}
+ 	resolved := p.resolve_parallel_comptime_prepass_text(cond, cond_start, src, path, module_name, values, true)
+-	// The scanner prepass has no import bindings or string-expression AST.
+-	// Leave these declarations for the same proof used by the full parser.
++	resolver := p.new_parallel_comptime_name_resolver(src, path, module_name, values)
++	if resolver.parallel_comptime_text_waits(resolved) { return none }
++	// The full parser decides `<` and arithmetic like this.
++	return p.eval_comptime_cond(resolver.resolve_comptime_const_values(resolved))
++}
++
++// new_parallel_comptime_name_resolver returns a resolver that knows the names of the constants, too.
++fn (mut p Parser) new_parallel_comptime_name_resolver(src string, path string, module_name string, values map[string]string) &Parser {
+ 	mut resolver := p.new_parallel_comptime_prepass_resolver(src, path, module_name)
+ 	resolver.comptime_const_values = values.clone()
+ 	// The superset of the const names of the batch and before it.
+@@ -1217,8 +1225,21 @@ fn (mut p Parser) parallel_comptime_branch_enabled(mut s scanner.Scanner, src st
+ 	} else {
+ 		p.comptime_string_consts.clone()
+ 	}
+-	if resolver.comptime_cond_references_unresolved_local(resolved) { return none }
+-	return p.eval_comptime_cond(resolved)
++	return resolver
++}
++
++// parallel_comptime_text_waits reports whether a condition, or a pattern of `$match`, reads a value
++// that the scanner prepass does not have. It has no import bindings or string-expression AST. Leave
++// these declarations for the same proof used by the full parser.
++fn (p &Parser) parallel_comptime_text_waits(resolved string) bool {
++	return p.comptime_cond_references_unresolved_local(resolved)
++		|| comptime_cond_qualified_consts(resolved).len > 0
++}
++
++fn (mut p Parser) parallel_comptime_pattern_waits(resolved string, src string, path string, module_name string, values map[string]string) bool {
++	if comptime_match_text_kind(resolved) == 'value' { return false }
++	resolver := p.new_parallel_comptime_name_resolver(src, path, module_name, values)
++	return resolver.parallel_comptime_text_waits(resolved)
+ }
+ 
+ fn (mut p Parser) precollect_parallel_comptime_match(mut s scanner.Scanner, src string, path string, module_name string, publish_values bool, mut values map[string]string, mut decls []ComptimeConstPrepassDecl) string {
+@@ -1256,6 +1277,7 @@ fn (mut p Parser) precollect_parallel_comptime_match(mut s scanner.Scanner, src
+ 	resolved_subject := p.resolve_parallel_comptime_prepass_text(subject, subject_start, src, path, current_module, values, false)
+ 	subject_known := subject_is_literal || subject_has_pseudo || resolved_subject != subject
+ 	mut matched := false
++	mut waiting := false
+ 	for {
+ 		mut tok := s.scan()
+ 		for tok == .semicolon {
+@@ -1285,25 +1307,31 @@ fn (mut p Parser) precollect_parallel_comptime_match(mut s scanner.Scanner, src
+ 		}
+ 
+ 		mut pattern_matches := false
++		mut pattern_waits := false
+ 		if !is_else {
+ 			mut pattern := ''
+ 			mut pattern_start := s.pos
+ 			mut pattern_prev := ''
++			mut prev_is_sign := false
+ 			mut nested_depth := 0
+ 			for {
+ 				if tok == .lcbr && nested_depth == 0 {
+ 					if pattern.len > 0 {
+ 						resolved_pattern := p.resolve_parallel_comptime_prepass_text(pattern, pattern_start, src, path, current_module, values, false)
+-						if comptime_cond_value(resolved_pattern) == comptime_cond_value(resolved_subject) {
++						if comptime_cond_values_equal(resolved_pattern, resolved_subject) {
+ 							pattern_matches = true
++						} else if p.parallel_comptime_pattern_waits(resolved_pattern, src, path, current_module, values) {
++							pattern_waits = true
+ 						}
+ 					}
+ 					break
+ 				}
+ 				if tok == .comma && nested_depth == 0 {
+ 					resolved_pattern := p.resolve_parallel_comptime_prepass_text(pattern, pattern_start, src, path, current_module, values, false)
+-					if comptime_cond_value(resolved_pattern) == comptime_cond_value(resolved_subject) {
++					if comptime_cond_values_equal(resolved_pattern, resolved_subject) {
+ 						pattern_matches = true
++					} else if p.parallel_comptime_pattern_waits(resolved_pattern, src, path, current_module, values) {
++						pattern_waits = true
+ 					}
+ 					pattern = ''
+ 					pattern_prev = ''
+@@ -1313,10 +1341,11 @@ fn (mut p Parser) precollect_parallel_comptime_match(mut s scanner.Scanner, src
+ 				}
+ 				mut piece := parallel_comptime_prepass_token_text(tok, s, src)
+ 				piece = p.resolve_parallel_comptime_prepass_at_token(piece, s.pos, src, path, current_module)
+-				if pattern.len > 0 && comptime_cond_needs_space(pattern_prev, piece) {
++				if pattern.len > 0 && !prev_is_sign && comptime_cond_needs_space(pattern_prev, piece) {
+ 					pattern += ' '
+ 				}
+ 				pattern += piece
++				prev_is_sign = comptime_cond_is_sign(pattern_prev, piece)
+ 				pattern_prev = piece
+ 				if tok == .lpar || tok == .lsbr {
+ 					nested_depth++
+@@ -1332,12 +1361,15 @@ fn (mut p Parser) precollect_parallel_comptime_match(mut s scanner.Scanner, src
+ 			return current_module
+ 		}
+ 
+-		take_arm := subject_known && !matched && (is_else || pattern_matches)
++		take_arm := subject_known && !matched && (is_else || pattern_matches || pattern_waits)
+ 		if !subject_known {
+ 			current_module = p.precollect_parallel_comptime_scope(mut s, src, path, current_module, true, false, mut values, mut decls)
+ 		} else if take_arm {
+-			current_module = p.precollect_parallel_comptime_scope(mut s, src, path, current_module, true, publish_values, mut values, mut decls)
+-			matched = true
++			// Names remain declarations, but an arm that waits and those after it cannot publish
++			// a value.
++			matched = is_else || pattern_matches
++			if !matched { waiting = true }
++			current_module = p.precollect_parallel_comptime_scope(mut s, src, path, current_module, true, publish_values && !waiting, mut values, mut decls)
+ 		} else {
+ 			skip_parallel_comptime_block(mut s)
+ 		}
+@@ -1611,7 +1643,6 @@ fn (p &Parser) parallel_comptime_const_value(tokens []ComptimeConstPrepassToken)
+ 			|| parallel_number_arm_end(tokens, then_end + 2)? != end {
+ 			return none
+ 		}
+-		// The full parser records a number literal but not a unary minus.
+ 		if pref.comptime_flag_value(p.prefs, flag) {
+ 			start += 4
+ 			end = then_end - 1
+@@ -1620,6 +1651,9 @@ fn (p &Parser) parallel_comptime_const_value(tokens []ComptimeConstPrepassToken)
+ 			end--
+ 		}
+ 	}
++	if end - start == 2 && tokens[start].tok == .minus && tokens[start + 1].tok == .number {
++		return '-${tokens[start + 1].lit}'
++	}
+ 	if end - start != 1 {
+ 		return none
+ 	}
+@@ -2038,6 +2072,14 @@ fn (mut p Parser) merge_parsed_worker_bookkeeping(mut w Parser, mut starts []int
+ 	for i in chunk_start .. chunk_end {
+ 		starts[i] += node_shift
+ 	}
++	for condition in w.comptime_import_conditions {
++		p.comptime_import_conditions << ComptimeImportCondition{
++			file:           p.a.file_node_ids.len + condition.file
++			locals:         condition.locals.map(it.clone())
++			offset:         condition.offset
++			is_declaration: condition.is_declaration
++		}
++	}
+ 	for fid in w.a.file_node_ids {
+ 		p.a.file_node_ids << fid + node_shift
+ 	}
+diff --git a/vlib/v/parser/speculated_batch_test.v b/vlib/v/parser/speculated_batch_test.v
+index 8c2b5b59bc68dfca1e9c31b3010065229dd528eb..088c37b5a11d09c6d11b9001a164854a2498018e 100644
+--- a/vlib/v/parser/speculated_batch_test.v
++++ b/vlib/v/parser/speculated_batch_test.v
+@@ -297,7 +297,9 @@ fn test_target_conditional_constants_keep_the_parse_ahead() {
+ 	src := os.read_file(path)!
+ 	os.write_file(path, src.replace('const batch_width = 7',
+ 		r'const batch_width = $if macos { 10 } $else { 7 }
+-const other_width = $if macos { -1 } $else { 16 }'))!
++const other_width = $if macos { -1 } $else { 16 }
++$if other_width == -1 { const guarded_width = 1 } $else { const guarded_width = 2 }
++$if batch_width * 2 - 1 < 14 { const computed_width = 1 } $else { const computed_width = 2 }'))!
+ 	mut pool := workers.new(3)
+ 	defer { pool.close() }
+ 	for target in ['macos', 'linux'] {
+@@ -314,13 +316,41 @@ const other_width = $if macos { -1 } $else { 16 }'))!
+ 		assert p.speculated_batch_mismatch(spec, files.second) == ''
+ 		expected := if target == 'macos' { '10' } else { '7' }
+ 		assert spec.values[comptime_const_value_key('alpha', 'batch_width')] == expected
+-		other := comptime_const_value_key('alpha', 'other_width')
+-		if target == 'macos' {
+-			assert other !in spec.values
+-		} else {
+-			assert spec.values[other] == '16'
+-		}
++		other := if target == 'macos' { '-1' } else { '16' }
++		assert spec.values[comptime_const_value_key('alpha', 'other_width')] == other
++		// The guards are decided with the negative number.
++		selected := if target == 'macos' { '1' } else { '2' }
++		assert spec.values[comptime_const_value_key('alpha', 'guarded_width')] == selected
++		computed := if target == 'macos' { '2' } else { '1' }
++		assert spec.values[comptime_const_value_key('alpha', 'computed_width')] == computed
+ 		p.parse_files_dispatch(files.second, true)
+ 		assert p.diagnostics.len == 0
+ 	}
+ }
++
++fn test_a_match_on_a_negative_constant_keeps_the_parse_ahead() {
++	root := speculated_batch_test_root('negative_match')
++	defer {
++		os.rmdir_all(root) or {}
++	}
++	files := write_speculated_batch_files(root, false)
++	path := files.first[1]
++	src := os.read_file(path)!
++	os.write_file(path, src.replace('const batch_width = 7',
++		r'const batch_width = -7
++$match batch_width { -7 { const matched_width = 1 } $else { const matched_width = 2 } }'))!
++	mut p := Parser.new(pref.new_preferences())
++	p.a.worker_pool = workers.new(3)
++	defer { close_speculated_batch_test_parser(mut p) }
++	p.speculate_next_batch(files.second)
++	p.parse_files_dispatch(files.first, true)
++	assert !isnil(p.speculated_batch)
++	// The non-nil opaque pointer is owned by p until the next dispatch.
++	spec := unsafe { &SpeculatedBatch(p.speculated_batch) }
++	assert p.speculated_batch_mismatch(spec, files.second) == ''
++	assert spec.values[comptime_const_value_key('alpha', 'batch_width')] == '-7'
++	assert spec.values[comptime_const_value_key('alpha', 'matched_width')] == '1'
++	p.parse_files_dispatch(files.second, true)
++	// A positive constant gets this notice too.
++	assert p.diagnostics.map(it.message) == ['match is always true']
++}
+diff --git a/vlib/v/tests/comptime/comptime_if_expr_test.v b/vlib/v/tests/comptime/comptime_if_expr_test.v
+index 42b5011e676c19cd9d9d885645e2c595339831e5..eb46b95c9aab057a7e970d4419675230f2b8c177 100644
+--- a/vlib/v/tests/comptime/comptime_if_expr_test.v
++++ b/vlib/v/tests/comptime/comptime_if_expr_test.v
+@@ -2,6 +2,10 @@ import os
+ 
+ const version = 123
+ const disable_opt_features = true
++const mask = 0x10
++const limit = 1_000_000
++const ratio = 1.5
++const spelled = '0x10'
+ 
+ // Note: the `unknown_fn()` calls are here on purpose, to make sure that anything
+ // that doesn't match a compile-time condition is not even parsed.
+@@ -389,3 +393,70 @@ fn test_flag_chain_statement_with_local_named_linux() {
+ 	}
+ 	assert own_name == want
+ }
++
++struct NumberFields {
++	value  int
++	nested &int = unsafe { nil }
++}
++
++enum NumberLevel {
++	low  = 1
++	high = 16
++}
++
++fn test_numbers_are_compared_by_value() {
++	mut seen := []string{}
++	$if mask == 16 && 0b1_0000 == mask {
++		seen << 'hex'
++	}
++	$if mask != 16 {
++		seen << 'wrong !='
++	}
++	$if limit == 1000000 {
++		seen << 'underscores'
++	}
++	$if (limit) == 1_000000 {
++		seen << 'parens'
++	}
++	$if ratio == 1.50 {
++		seen << 'float'
++	}
++	$if spelled == '16' {
++		seen << 'wrong string'
++	}
++	$if mask in [15, 16] && mask !in [0x11] {
++		seen << 'list'
++	}
++	$match mask {
++		0x11 {
++			seen << 'wrong 17'
++		}
++		16 {
++			seen << 'match'
++		}
++		$else {
++			seen << 'wrong else'
++		}
++	}
++	$for field in NumberFields.fields {
++		$if field.indirections == 0x1 {
++			seen << field.name
++		}
++	}
++	$for level in NumberLevel.values {
++		$if level.value == mask {
++			seen << level.name
++		}
++	}
++	local := 0x20
++	$match local {
++		32 {
++			seen << 'local'
++		}
++		$else {
++			seen << 'wrong local'
++		}
++	}
++	assert seen == ['hex', 'underscores', 'parens', 'float', 'list', 'match', 'nested', 'high',
++		'local']
++}
+diff --git a/vlib/v/tests/comptime_if_imported_const/a/shape/shape.v b/vlib/v/tests/comptime_if_imported_const/a/shape/shape.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..32a3dbecde1ed6834c48e2dd1ee4f58ceeb3a876
+--- /dev/null
++++ b/vlib/v/tests/comptime_if_imported_const/a/shape/shape.v
+@@ -0,0 +1,4 @@
++module shape
++
++pub const size = 7
++pub const name = 'nested'
+diff --git a/vlib/v/tests/comptime_if_imported_const/main_test.v b/vlib/v/tests/comptime_if_imported_const/main_test.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..2a6b615b5535ba59e7ef8124909f27eef95dff28
+--- /dev/null
++++ b/vlib/v/tests/comptime_if_imported_const/main_test.v
+@@ -0,0 +1,334 @@
++module main
++
++import a.shape as inner
++import shape
++import sites
++
++const own = 5
++const below = -5
++
++$if shape.limit == 3 {
++	const declared = 'then'
++} $else {
++	const declared = 'else'
++}
++
++// `false` decides this one, although types are not known yet.
++$if shape.Num is int && shape.size == 6 {
++	const with_type_test = 'then'
++} $else {
++	const with_type_test = 'else'
++}
++
++$if shape.size == 5 && inner.size == 7 {
++	const both_modules = 'then'
++} $else {
++	const both_modules = 'else'
++}
++
++$if shape.size in [4, 0x5] && shape.low !in [3, 5] {
++	const in_a_list = 'then'
++} $else {
++	const in_a_list = 'else'
++}
++
++// A pattern can be a constant of another module, too.
++$match own {
++	inner.size {
++		const matched = 'inner'
++	}
++	shape.limit, shape.size {
++		const matched = 'shape'
++	}
++	$else {
++		const matched = 'else'
++	}
++}
++
++const chosen = $if shape.size == 5 { 'const then' } $else { 'const else' }
++const rejected = $if shape.size == 6 { 'const then' } $else { 'const else' }
++const count = $if inner.name == 'nested' { 3 } $else { 4 }
++
++$if !shape.on || shape.ratio >= 2.5 {
++	fn selected() string {
++		return 'then'
++	}
++} $else {
++	fn selected() string {
++		return 'else'
++	}
++}
++
++fn test_every_operator_reads_the_imported_constant() {
++	mut seen := []string{}
++	$if own == 5 {
++		seen << 'own'
++	}
++	$if shape.size == 5 {
++		seen << '=='
++	}
++	$if 5 != shape.size {
++		seen << 'wrong !='
++	}
++	$if shape.size > 4 && shape.size >= 5 && shape.size < 6 && shape.size <= 5 {
++		seen << 'order'
++	}
++	$if shape.on {
++		seen << 'bool'
++	}
++	$if !shape.on {
++		seen << 'wrong !'
++	}
++	$if shape.name == 'x' {
++		seen << 'string'
++	}
++	$if shape.ratio == 1.5 {
++		seen << 'float'
++	}
++	$if shape.letter == `a` {
++		seen << 'rune'
++	}
++	$if own == 6 || shape.size == 5 {
++		seen << '||'
++	}
++	$if shape.Num is int && shape.size == 5 {
++		seen << 'type test'
++	}
++	assert seen == ['own', '==', 'order', 'bool', 'string', 'float', 'rune', '||', 'type test']
++}
++
++fn test_the_operators_of_a_condition_are_not_lost() {
++	mut seen := []string{}
++	$if own == -5 || shape.size == -5 {
++		seen << 'wrong sign'
++	}
++	$if own + 1 == 2 * 3 && shape.size + 1 == 2 * 3 {
++		seen << 'sum'
++	}
++	$if own - 3 - 2 == 0 && shape.size - 3 - 2 == 0 {
++		seen << 'difference'
++	}
++	$if own / 2 == 2 && own % 2 == 1 && shape.size / 2 == 2 && shape.size % 2 == 1 {
++		seen << 'quotient'
++	}
++	$if own | 2 == 7 && own ^ 1 == 4 && shape.size | 2 == 7 && shape.size ^ 1 == 4 {
++		seen << 'bits'
++	}
++	assert seen == ['sum', 'difference', 'quotient', 'bits']
++}
++
++fn test_else_if_match_and_expression() {
++	mut seen := []string{}
++	$if shape.size == 6 {
++		seen << 'wrong then'
++	} $else $if shape.size == 5 {
++		seen << 'else if'
++	} $else {
++		seen << 'wrong else'
++	}
++	$match shape.size {
++		4 {
++			seen << 'wrong 4'
++		}
++		5 {
++			seen << 'match 5'
++		}
++		$else {
++			seen << 'wrong match'
++		}
++	}
++	$match shape.name {
++		'y' {
++			seen << 'wrong y'
++		}
++		'x' {
++			seen << 'match x'
++		}
++		$else {
++			seen << 'wrong match'
++		}
++	}
++	assert seen == ['else if', 'match 5', 'match x']
++	value := $if shape.size == 5 { 'text' } $else { 0 }
++	assert value.len == 4
++}
++
++fn test_a_pattern_of_a_match_is_an_imported_constant() {
++	mut seen := []string{}
++	$match own {
++		shape.size {
++			seen << 'first'
++		}
++		$else {
++			seen << 'wrong else'
++		}
++	}
++	$match own {
++		inner.size, shape.limit {
++			seen << 'wrong arm'
++		}
++		4, shape.size {
++			seen << 'second'
++		}
++		5 {
++			seen << 'wrong 5'
++		}
++	}
++	// The first arm that matches is taken, also after one that waits for its constant.
++	$match own {
++		inner.size {
++			seen << 'wrong inner'
++		}
++		own {
++			seen << 'own'
++		}
++		shape.size {
++			seen << 'wrong shape'
++		}
++		$else {
++			seen << 'wrong else'
++		}
++	}
++	$match 7 {
++		shape.size {
++			seen << 'wrong size'
++		}
++		$else {
++			seen << 'else'
++		}
++	}
++	$match 'x' {
++		inner.name {
++			seen << 'wrong name'
++		}
++		shape.name {
++			seen << 'name'
++		}
++	}
++	$match shape.size {
++		own {
++			seen << 'subject'
++		}
++		$else {
++			seen << 'wrong else'
++		}
++	}
++	$match shape.size {
++		inner.size {
++			seen << 'wrong inner'
++		}
++		4, own {
++			seen << 'number'
++		}
++	}
++	$match shape.on {
++		true {
++			seen << 'bool'
++		}
++		$else {
++			seen << 'wrong bool'
++		}
++	}
++	assert seen == ['first', 'second', 'own', 'else', 'name', 'subject', 'number', 'bool']
++	value := $match own {
++		inner.size { 'inner' }
++		shape.size { 'shape' }
++		$else { 'else' }
++	}
++	assert value == 'shape'
++}
++
++fn generic[T]() string {
++	mut seen := 'neither'
++	$if T is int && shape.size == 5 {
++		seen = 'int'
++	} $else $if T is string && inner.size == 7 {
++		seen = 'string'
++	}
++	return seen
++}
++
++fn test_generic_function() {
++	assert generic[int]() == 'int'
++	assert generic[string]() == 'string'
++	assert generic[bool]() == 'neither'
++}
++
++fn test_declarations() {
++	assert declared == 'then'
++	assert matched == 'shape'
++	assert selected() == 'else'
++	assert with_type_test == 'else'
++	assert both_modules == 'then'
++	assert in_a_list == 'then'
++}
++
++struct Box {
++	size int = $if shape.on { 1 } $else { 2 }
++}
++
++fn test_values_of_constants_and_fields() {
++	assert chosen == 'const then'
++	assert rejected == 'const else'
++	numbers := [count]int{}
++	assert numbers.len == 3
++	assert Box{}.size == 1
++	mut seen := []string{}
++	$if count == 3 {
++		seen << 'count'
++	}
++	$if chosen == 'const else' {
++		seen << 'wrong chosen'
++	}
++	$if shape.sum == 12 {
++		seen << 'sum'
++	}
++	$if shape.size == -5 || shape.low == 3 {
++		seen << 'wrong sign'
++	}
++	$if shape.low == -3 && shape.size + 1 == 6 {
++		seen << 'low'
++	}
++	$if -shape.low == 3 && shape.size - shape.low == 8 && -shape.ratio == -1.5 {
++		seen << 'minus'
++	}
++	$if shape.limit !in [3] || shape.limit in [4, 5] {
++		seen << 'wrong list'
++	}
++	$if -below == 5 && own - below == 10 && -(own + 1) == -6 {
++		seen << 'minus own'
++	}
++	assert seen == ['count', 'sum', 'low', 'minus', 'minus own']
++}
++
++fn test_modules_with_the_same_last_name() {
++	mut seen := []string{}
++	$if inner.size == 7 {
++		seen << 'inner'
++	}
++	$if inner.size == shape.size {
++		seen << 'wrong size'
++	}
++	$if inner.name == 'nested' && shape.name != 'nested' {
++		seen << 'name'
++	}
++	assert seen == ['inner', 'name']
++}
++
++// The runtime of closures is an import that the compiler adds in between the modules.
++fn test_closure() {
++	base := own
++	add := fn [base] (n int) int {
++		mut sum := n
++		$if shape.size == 5 {
++			sum += base
++		}
++		return sum
++	}
++	assert add(2) == 7
++}
++
++fn test_constant_of_another_file_named_like_the_module() {
++	assert sites.imported_module() == ['is', '==', 'len']
++	assert sites.own_constant() == 45
++}
+diff --git a/vlib/v/tests/comptime_if_imported_const/shape/shape.v b/vlib/v/tests/comptime_if_imported_const/shape/shape.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..a659485715f757c2bb21c792452fb1a605e86200
+--- /dev/null
++++ b/vlib/v/tests/comptime_if_imported_const/shape/shape.v
+@@ -0,0 +1,12 @@
++module shape
++
++pub type Num = int
++
++pub const size = 5
++pub const limit = 3
++pub const sum = 5 + 7
++pub const low = -3
++pub const on = true
++pub const name = 'x'
++pub const ratio = 1.5
++pub const letter = `a`
+diff --git a/vlib/v/tests/comptime_if_imported_const/sites/names.v b/vlib/v/tests/comptime_if_imported_const/sites/names.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..da5259e06e8c5cc9e0332df4d7a094316008a0dc
+--- /dev/null
++++ b/vlib/v/tests/comptime_if_imported_const/sites/names.v
+@@ -0,0 +1,12 @@
++module sites
++
++// The other file of the module imports a module of this name.
++const shape = 44
++
++pub fn own_constant() int {
++	mut value := 0
++	$if shape == 44 {
++		value = shape + 1
++	}
++	return value
++}
+diff --git a/vlib/v/tests/comptime_if_imported_const/sites/sites.v b/vlib/v/tests/comptime_if_imported_const/sites/sites.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..59d79af2cd852b145a9ec872609a07b31dc09bd6
+--- /dev/null
++++ b/vlib/v/tests/comptime_if_imported_const/sites/sites.v
+@@ -0,0 +1,22 @@
++module sites
++
++import shape
++
++pub fn imported_module() []string {
++	mut seen := []string{}
++	$if shape.Num is int {
++		seen << 'is'
++	} $else {
++		seen << 'wrong is'
++	}
++	$if shape.Num !is int {
++		seen << 'wrong !is'
++	}
++	$if shape.size == 5 {
++		seen << '=='
++	}
++	$if shape.name.len == 1 {
++		seen << 'len'
++	}
++	return seen
++}
+diff --git a/vlib/v/tests/comptime_if_imported_const/v.mod b/vlib/v/tests/comptime_if_imported_const/v.mod
+new file mode 100644
+index 0000000000000000000000000000000000000000..b686ac964c538cb85f2df218a915b82b5a6413da
+--- /dev/null
++++ b/vlib/v/tests/comptime_if_imported_const/v.mod
+@@ -0,0 +1,3 @@
++Module {
++	name: 'comptime_if_imported_const'
++}
+diff --git a/vlib/v/transform/comptime.v b/vlib/v/transform/comptime.v
+index a42fbe0cc8a15daab37275c1f28b98ae2de4febe..f1386d26a960d0d9b9b11c723ed80c530fb420cb 100644
+--- a/vlib/v/transform/comptime.v
++++ b/vlib/v/transform/comptime.v
+@@ -6567,10 +6567,25 @@ fn comptime_cond_operand(operand string) ?string {
+ 		if comptime_cond_skip_string(clean, 0) != clean.len { return none }
+ 		return comptime_unquote(clean)
+ 	}
++	// `field.indirections + 1` is a sum here, and no text to compare.
++	if comptime_cond_operand_has_operator(clean) {
++		value := comptime_const_int_value(clean)?
++		return value.str()
++	}
+ 	if clean.contains_any('\'"`([') { return none }
+ 	return clean
+ }
+ 
++// comptime_cond_operand_has_operator reports whether an operand computes, as in `5 + 1`, `5 &2`
++// or `~5`. The text of a condition has a space before a binary operator, and none after a sign.
++fn comptime_cond_operand_has_operator(operand string) bool {
++	if operand.starts_with('~') || operand.starts_with('--') { return true }
++	for i := 1; i < operand.len; i++ {
++		if operand[i - 1] == ` ` && '+-*/%|^&<>'.contains_u8(operand[i]) { return true }
++	}
++	return false
++}
++
+ // ComptimeStringScalar is the literal result of a pure string operation.
+ struct ComptimeStringScalar {
+ 	typ   u32
+diff --git a/vlib/v/transform/comptime_test.v b/vlib/v/transform/comptime_test.v
+index 6f1e30ee3a0e5d9dc02ce88abca67934a4f63fee..299c6fa3c87a33507ef9fbe43c63baf46bf9827f 100644
+--- a/vlib/v/transform/comptime_test.v
++++ b/vlib/v/transform/comptime_test.v
+@@ -692,9 +692,20 @@ fn test_comptime_condition_does_not_compare_expressions_as_text() {
+ 			assert false, 'condition `${cond}` should stay undecided, got ${value}'
+ 		}
+ 	}
++	// Operators that are not computed.
++	for cond in ['5 ** 2 == 25', '~5 == -6', '--5 != 5', '1.5 * 2 == 3.0', '4 in [2 ** 2]'] {
++		assert t.eval_field_cond(cond) == none, cond
++	}
+ 	conds := {
+ 		"('name') == 'name'":            true
+ 		'2 != 3':                        true
++		'20 - 1 - 9 == 10':              true
++		'12 / 2 / 3 == 2':               true
++		'6 * 2 / 4 == 3':                true
++		'1 + 2 * 3 - 4 == 3':            true
++		'5 &4 == 4 && 1 << 2 == 4':      true
++		'5 - (-5) == 10':                true
++		'&int == &int':                  true
+ 		'.plain == .string':             false
+ 		"'x' == x":                      true
+ 		"`n` == `n` && 'name'.len == 4": true
+diff --git a/vlib/v/transform/transform.v b/vlib/v/transform/transform.v
+index f2536fff8d4d71e8fe44d39617ccbd64452ee718..e2f1b868258a86bee8d9ba750ebec5bbb34a3221 100644
+--- a/vlib/v/transform/transform.v
++++ b/vlib/v/transform/transform.v
+@@ -8039,7 +8039,7 @@ fn (mut t Transformer) transform_const_decl(node Node) {
+ 				t.a.set_child_slot(cf_id, int(cf.children_start), new_val)
+ 			} else if val.kind in [.struct_init, .assoc, .cast_expr, .call, .array_literal,
+ 				.array_init, .map_init, .fn_literal, .lambda_expr, .sizeof_expr, .selector, .index,
+-				.prefix, .paren] {
++				.prefix, .paren, .comptime_if] {
+ 				new_val := t.transform_const_expr_no_pending(val_id)
+ 				t.a.set_child_slot(cf_id, int(cf.children_start), new_val)
+ 			} else if val.kind == .infix && val.children_count >= 2 {
+@@ -23312,6 +23312,28 @@ fn (mut t Transformer) source_fn_signature_key(id u32) u32 {
+ 	return key
+ }
+ 
++// comptime_last_operator finds the operator that is applied last: of those with the lowest
++// precedence outside of parentheses, the one on the right.
++fn comptime_last_operator(clean string) (int, string) {
++	mut last := -1
++	mut last_op := ''
++	for op in [' + ', ' - ', ' | ', ' ^ ', ' * ', ' / ', ' % ', ' << ', ' >> ', ' & ', '&'] {
++		// The operators from here on have a higher precedence.
++		if op == ' * ' && last >= 0 { break }
++		mut start := 0
++		for {
++			idx := comptime_condition_top_level_index(clean[start..], op)
++			if idx < 0 { break }
++			if start + idx > last {
++				last = start + idx
++				last_op = op
++			}
++			start += idx + op.len
++		}
++	}
++	return last, last_op
++}
++
+ fn comptime_const_int_value(raw string) ?int {
+ 	clean := comptime_condition_strip_outer_parens(trimmed_transform_text(raw))
+ 	if clean.len == 0 { return none }
+@@ -23323,9 +23345,8 @@ fn comptime_const_int_value(raw string) ?int {
+ 			return comptime_const_int_value(clean['int('.len..clean.len - 1])
+ 		}
+ 	}
+-	for op in [' | ', ' ^ ', ' & ', ' << ', ' >> ', ' + ', ' - ', ' * ', ' / ', ' % ', '&'] {
+-		idx := comptime_condition_top_level_index(clean, op)
+-		if idx < 0 { continue }
++	idx, op := comptime_last_operator(clean)
++	if idx >= 0 {
+ 		left := comptime_const_int_value(clean[..idx]) or { return none }
+ 		right := comptime_const_int_value(clean[idx + op.len..]) or { return none }
+ 		if op in [' / ', ' % '] && right == 0 { return none }
