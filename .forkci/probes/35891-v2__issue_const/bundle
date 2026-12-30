@@ -1,0 +1,34 @@
+@@@ v.mod
+Module { name: 'repro' }
+@@@ a/generic/generic.v
+@[has_globals]
+module generic
+
+pub const classes = [1, 2]
+pub __global total = 5
+@@@ a/sites/sites_test.v
+module sites
+
+struct Info {
+	classes string
+	total string = 'W'
+}
+
+const generic = Info{}
+
+fn test_a() {
+	assert load() == 2
+	assert generic.total == 'W'
+}
+@@@ a/sites/sites.v
+module sites
+
+import a.generic
+
+pub fn load() int {
+	return count(generic.classes) + generic.total - 5
+}
+
+fn count(a []int) int {
+	return a.len
+}

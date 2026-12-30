@@ -1,0 +1,1 @@
+"$V" $F -o o.c . && grep -o "(shapes__Mark\*)memdup[a-z_]*" o.c | sort -u && "$V" $F run .

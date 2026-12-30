@@ -1,0 +1,11 @@
+fn show[T](value T) string {
+	return 'show ${value}'
+}
+struct MyErr {
+	Error
+}
+fn (e MyErr) msg() string { return show(4) }
+fn f() ! { return MyErr{} }
+fn main() {
+	f() or { println(err) }
+}

@@ -1,0 +1,98 @@
+@@@ clash/v.mod
+Module { name: 'repro' }
+@@@ clash/a/shape/shape.v
+@[has_globals]
+module shape
+pub const size = 5
+pub const sides = [3, 4]
+pub fn make(n int) int { return n }
+pub fn id[T](x T) T { return x }
+pub struct P { pub mut: x int }
+pub fn P.new(x int) P { return P{x: x} }
+pub fn (p P) twice() int { return p.x * 2 }
+pub __global counter = 10
+pub __global cfg = 10
+@@@ clash/a/sites/aa.v
+module sites
+
+import a.shape
+
+pub fn run() { mut i := Info{}
+ gen(mut i)
+ println(i.size)
+ i.bump(3)
+ println(i.size) }
+@@@ clash/a/sites/zz.v
+module sites
+
+struct Info {
+mut:
+	size int = 77
+	sides []int = [70, 71, 72]
+	tab map[string]int = {'q': 1}
+	cb fn (int) int = plus
+}
+fn plus(n int) int { return n + 100 }
+fn (i Info) make(n int) int { return 1000 + n }
+fn (i Info) again() Info { return i }
+
+fn gen[T](mut shape T) { shape.size = 5
+ shape.sides << 3 }
+fn (mut shape Info) bump[T](v T) { shape.size += int(v) }
+@@@ clash/main.v
+module main
+
+import a.sites
+
+fn main() {
+	sites.run()
+}
+@@@ ctl/v.mod
+Module { name: 'repro' }
+@@@ ctl/a/shape/shape.v
+@[has_globals]
+module shape
+pub const size = 5
+pub const sides = [3, 4]
+pub fn make(n int) int { return n }
+pub fn id[T](x T) T { return x }
+pub struct P { pub mut: x int }
+pub fn P.new(x int) P { return P{x: x} }
+pub fn (p P) twice() int { return p.x * 2 }
+pub __global counter = 10
+pub __global cfg = 10
+@@@ ctl/a/sites/aa.v
+module sites
+
+import a.shape
+
+pub fn run() { mut i := Info{}
+ gen(mut i)
+ println(i.size)
+ i.bump(3)
+ println(i.size) }
+@@@ ctl/a/sites/zz.v
+module sites
+
+struct Info {
+mut:
+	size int = 77
+	sides []int = [70, 71, 72]
+	tab map[string]int = {'q': 1}
+	cb fn (int) int = plus
+}
+fn plus(n int) int { return n + 100 }
+fn (i Info) make(n int) int { return 1000 + n }
+fn (i Info) again() Info { return i }
+
+fn gen[T](mut shapx T) { shapx.size = 5
+ shapx.sides << 3 }
+fn (mut shapx Info) bump[T](v T) { shapx.size += int(v) }
+@@@ ctl/main.v
+module main
+
+import a.sites
+
+fn main() {
+	sites.run()
+}

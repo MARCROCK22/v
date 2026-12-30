@@ -1,0 +1,4 @@
+grep '^@@@ ' bundle | cut -c5- | sed 's#[^/]*$#.#' | sort -u | xargs mkdir -p; awk '/^@@@ /{f=substr($0,5);next}{print > f}' bundle
+"$V" $F test a/sites >/dev/null 2>&1; r=$?
+if [ "$RUNNER_OS" = Linux ] && [ -z "$F" ]; then "$V" -nocache test a/sites >/dev/null 2>&1 || r=1; fi
+echo "rc=$r"

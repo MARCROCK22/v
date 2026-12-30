@@ -1,0 +1,1 @@
+"$V" $F run . > a; ra=$?; sed -i 's/generic/thing/g' main.v h.h; "$V" $F run . > b; rb=$?; echo "rc $ra $rb, control $(grep -c . b) lines"; sed 's/generic/thing/g' a | diff - b && echo equal

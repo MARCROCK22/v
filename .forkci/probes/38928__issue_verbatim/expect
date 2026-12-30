@@ -1,0 +1,6 @@
+true
+shapes.Item{
+    shape: Shape(shapes.Circle{
+        radius: 7
+    })
+}
