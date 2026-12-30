@@ -1,0 +1,1 @@
+"$V" fmt -verify lib/lib.v > /dev/null 2>&1; echo fmt rc=$?; "$V" vet lib/lib.v > /dev/null 2>&1; echo vet rc=$?; "$V" -check . > /dev/null 2>&1; echo check rc=$?

@@ -1,0 +1,1 @@
+"$V" doc lib 2>&1 | grep -oE "fn [abc]\(.*" | sort

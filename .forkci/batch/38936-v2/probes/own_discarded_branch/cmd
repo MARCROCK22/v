@@ -1,0 +1,1 @@
+"$V" $F run . 2> err; grep -oE '(warning|error|notice): .*' err | grep -vE 'unused (constant|function)'; true

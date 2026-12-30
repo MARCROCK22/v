@@ -1,0 +1,45 @@
+module m00
+
+import other as cfg
+
+$if cfg.on {
+	const t_4 = 'T'
+} $else {
+	const t_4 = 'F'
+}
+
+fn pad_4_0(n int) int {
+	return n + 0
+}
+
+fn pad_4_1(n int) int {
+	return n + 1
+}
+
+fn pad_4_2(n int) int {
+	return n + 2
+}
+
+fn closure_4(n int) int {
+	f := fn [n] () int {
+		return n - n
+	}
+	return f()
+}
+
+fn part_4() string {
+	mut s := '${closure_4(3)}'
+	$if cfg.size == 5 {
+		s += 'a'
+	} $else {
+		s += 'b'
+	}
+	$if cfg.size == 6 {
+		s += 'c'
+	} $else $if cfg.name == 'x' {
+		s += 'd'
+	} $else {
+		s += 'e'
+	}
+	return s
+}

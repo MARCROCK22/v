@@ -1,0 +1,1 @@
+VMODULES=$PWD/mods "$V" $F run .
