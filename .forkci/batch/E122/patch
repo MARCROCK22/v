@@ -1,0 +1,124 @@
+diff --git a/vlib/v/transform/monomorphize.v b/vlib/v/transform/monomorphize.v
+index f745a6e6d8882cf746b99bd4c5fb5e1524fedc34..b7517e3d58dc9a6cd772fe87c4bae61c2ee65cf5 100644
+--- a/vlib/v/transform/monomorphize.v
++++ b/vlib/v/transform/monomorphize.v
+@@ -10555,6 +10555,23 @@ fn (mut t Transformer) generic_call_arg_type_for_inference(id NodeId) u32 {
+ 	if node.kind == .field_init && flat.source_type_query(unqualified_type(node.typ)).has(.anon_struct_prefix) {
+ 		return t.normalize_type_in_module(node.typ, t.node_module_or(int(id), t.cur_module))
+ 	}
++	if t.smartcast_stack.len > 0 && t.cloning_generic_fn_depth == 0
++		&& (is_selector(node) || (node.kind == .index && node.value != 'range')) {
++		// `if h.o != none { show(h.o) }`: the field has the type the block narrows it to,
++		// as a variable below.
++		if sc := t.find_smartcast_for_expr(id) {
++			target_id := t.smartcast_target_type(sc)
++			if !t.is_interface_type_name(sc.sum_type_name)
++				&& generic_inference_arg_type_usable(target_id)
++				&& !t.generic_arg_is_unresolved(t.normalize_type_alias(target_id)) {
++				return t.canonical_generic_specialization_arg(target_id)
++			}
++		} else if transformed_option_unwrap_access_marker in node.generic_params()
++			&& generic_inference_arg_type_usable(node.typ) {
++			// The payload `h.o.value` of the lowered `h.o`, not a field `value` of it.
++			return t.generic_inference_argument_type(node.typ, t.node_module_or(int(id), t.cur_module))
++		}
++	}
+ 	if node.kind == .prefix && node.op == .amp && node.children_count > 0 {
+ 		child_id := t.first_child(node)
+ 		child := t.node_value(child_id)
+diff --git a/vlib/v/tests/options/option_unwrapped_arg_generic_opt_test.v b/vlib/v/tests/options/option_unwrapped_arg_generic_opt_test.v
+index 68213447870c86baa54797d2ace79a7ea6906033..e5931c84c2e3c12c70ba776d5ea134df0da91057 100644
+--- a/vlib/v/tests/options/option_unwrapped_arg_generic_opt_test.v
++++ b/vlib/v/tests/options/option_unwrapped_arg_generic_opt_test.v
+@@ -15,3 +15,91 @@ fn t(a ?int) {}
+ pub fn unwrap[T](t ?T) T {
+ 	return t or { panic('unexpected `none`') }
+ }
++
++struct Holder {
++	name string
++	o    ?int
++	list []?string
++	wrap ?Wrap
++}
++
++struct Wrap {
++	value string
++}
++
++struct Outer {
++	holder Holder
++}
++
++fn type_and_value[T](x T) string {
++	return '${T.name} ${x}'
++}
++
++fn type_of_last[T](items ...T) string {
++	return '${T.name} ${items.last()}'
++}
++
++fn same_value[T](x T) T {
++	return x
++}
++
++fn field_in_block(h Holder) string {
++	if h.o != none {
++		return type_and_value(h.o)
++	}
++	return 'none'
++}
++
++fn field_after_guard(h &Holder) string {
++	if h.o == none {
++		return 'none'
++	}
++	return type_and_value(h.o)
++}
++
++fn nested_field(a Outer) string {
++	if a.holder.name == 'n' && a.holder.o != none {
++		return type_and_value(a.holder.o) + ', ' + type_of_last(a.holder.o)
++	}
++	return 'none'
++}
++
++fn element(list []?string) string {
++	if list[0] != none {
++		return type_and_value(list[0])
++	}
++	return 'none'
++}
++
++fn payload_with_value_field(h Holder) string {
++	if h.wrap != none {
++		assert '${same_value(h.wrap)}' == '${Wrap{'w'}}'
++		return same_value(h.wrap).value
++	}
++	return 'none'
++}
++
++fn test_narrowed_field_as_generic_arg() {
++	h := Holder{
++		name: 'n'
++		o:    3
++		list: [?string('a')]
++		wrap: Wrap{'w'}
++	}
++	assert field_in_block(h) == 'int 3'
++	assert field_after_guard(&h) == 'int 3'
++	assert nested_field(Outer{h}) == 'int 3, int 3'
++	assert element(h.list) == 'string a'
++	assert payload_with_value_field(h) == 'w'
++	assert field_in_block(Holder{}) == 'none'
++	assert field_after_guard(&Holder{}) == 'none'
++	assert element([?string(none)]) == 'none'
++}
++
++fn test_field_as_generic_arg_without_narrowing() {
++	h := Holder{
++		o: 3
++	}
++	assert type_and_value(h.o) == '?int Option(3)'
++	assert same_value(h.o) or { 0 } == 3
++}

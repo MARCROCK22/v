@@ -1,0 +1,100 @@
+diff --git a/vlib/v/tests/options/option_mut_param_payload_test.v b/vlib/v/tests/options/option_mut_param_payload_test.v
+index ddccc2fbb8927eafeb30688682b6a1e018ed27f0..4564094193775240d4613dac90c9369f9ff10719 100644
+--- a/vlib/v/tests/options/option_mut_param_payload_test.v
++++ b/vlib/v/tests/options/option_mut_param_payload_test.v
+@@ -99,6 +99,68 @@ fn clear_generic[T](mut a ?T) {
+ 	a = none
+ }
+ 
++fn address_len(mut a ?[]int) int {
++	if a != none {
++		p := &a
++		return p.len
++	}
++	return -1
++}
++
++fn append_through_address(mut a ?[]int) {
++	if a == none {
++		return
++	}
++	mut p := &a
++	p << 3
++}
++
++fn first_of(list &[]int) int {
++	return list[0]
++}
++
++fn first_through_address(mut a ?[]int) int {
++	if a != none {
++		return first_of(&a)
++	}
++	return -1
++}
++
++fn rename_through_address(mut a ?Named) {
++	if a != none {
++		p := unsafe { &a }
++		unsafe {
++			*p = Named{'${p.name}!'}
++		}
++	}
++}
++
++fn value_through_address[T](mut a ?T, other T) T {
++	if a != none {
++		p := &a
++		return *p
++	}
++	return other
++}
++
++fn test_address_of_narrowed_mut_option_param() {
++	mut a := ?[]int([1, 2])
++	assert address_len(mut a) == 2
++	append_through_address(mut a)
++	assert a or { []int{} } == [1, 2, 3]
++	assert first_through_address(mut a) == 1
++	mut none_list := ?[]int(none)
++	assert address_len(mut none_list) == -1
++	append_through_address(mut none_list)
++	assert none_list == none
++	mut s := ?Named(Named{'s'})
++	rename_through_address(mut s)
++	assert (s or { Named{} }).name == 's!'
++	mut n := ?int(4)
++	assert value_through_address(mut n, 0) == 4
++	assert value_through_address(mut a, []int{}) == [1, 2, 3]
++}
++
+ fn test_mut_option_array_param() {
+ 	mut a := ?[]Named([Named{'a'}])
+ 	clear_names(mut a)
+diff --git a/vlib/v/transform/transform.v b/vlib/v/transform/transform.v
+index f2536fff8d4d71e8fe44d39617ccbd64452ee718..80a170ec199863338fdea408c7cabeec3e91dc1a 100644
+--- a/vlib/v/transform/transform.v
++++ b/vlib/v/transform/transform.v
+@@ -27414,6 +27414,12 @@ fn (t &Transformer) pointer_storage_amp_decl_type(rhs_id NodeId) ?u32 {
+ 	for context in t.smartcasts_for(child.value_text()) {
+ 		if t.is_sum_type_name(context.sum_type_name) { return none }
+ 	}
++	if t.has_smartcast(child.value_text()) {
++		// `&a` in `if a != none` is the reference to the caller's payload, not to the option.
++		if view_param := t.mut_optional_view_param(child.value_text()) {
++			return pointer_to(view_param.payload)
++		}
++	}
+ 	mut vt := t.var_type(child.value_text())
+ 	if has_shape(vt, .mutable_type) {
+ 		vt = pointer_to(transform_trimmed_type_id(raw_base(vt)))
+@@ -27541,6 +27547,9 @@ fn (mut t Transformer) transform_prefix_expr(id NodeId, node Node) NodeId {
+ 		// Pointer-backed values already name their storage address. Preserve that
+ 		// pointer instead of taking the address of the pointer slot and forming `&&T`.
+ 		if vt_id := t.pointer_storage_amp_decl_type(id) {
++			if payload := t.mut_optional_view_unwrapped_payload(child.value_text()) {
++				return t.first_child(t.a.nodes[payload])
++			}
+ 			new_id := t.transform_expr_preserving_pointer_value(child_id)
+ 			t.annotate(new_id, vt_id)
+ 			return new_id

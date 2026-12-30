@@ -1,0 +1,2 @@
+vlib/v/tests/options/option_unwrapped_arg_generic_opt_test.v
+vlib/v/transform/monomorphize.v

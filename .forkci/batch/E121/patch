@@ -1,0 +1,730 @@
+diff --git a/vlib/v/tests/generics/generic_smartcast_test.v b/vlib/v/tests/generics/generic_smartcast_test.v
+index 02c9e8d23c86c435170e9969753f5e8d4d4897ab..01eedc19c0f5e1cfd8057d97594c3a7db0fdb7d8 100644
+--- a/vlib/v/tests/generics/generic_smartcast_test.v
++++ b/vlib/v/tests/generics/generic_smartcast_test.v
+@@ -44,3 +44,229 @@ fn test_main() {
+ 	assert f(Bar{}) == 0
+ 	assert f(Baz{}) == 1
+ }
++
++type IntOrText = int | string
++
++fn type_and_value[T](x T) string {
++	return '${T.name}: ${x}'
++}
++
++fn type_only[T](x T) string {
++	return T.name
++}
++
++// A call in a generic body gets the type that a check narrowed its argument to, as it does in
++// a function that is not generic.
++fn narrowed_option_calls[T](o ?T) []string {
++	mut x := o
++	mut calls := [type_only(x)]
++	if x != none {
++		calls << type_and_value(x)
++	}
++	if x == none || type_only(x) == '' {
++		return calls
++	}
++	calls << type_and_value(x)
++	if x != none {
++		x = none
++		calls << type_only(x)
++	}
++	if o != none && type_only(o) != '' {
++		calls << type_only(o)
++	}
++	return calls
++}
++
++fn type_of_two[T](a T, b T) string {
++	return T.name
++}
++
++fn half_narrowed_calls[T](a ?T, b ?T) []string {
++	mut calls := []string{}
++	if a != none {
++		calls << [type_of_two(a, b), type_of_two(b, a), type_of_two(a, a)]
++		if b != none {
++			calls << type_of_two(a, b)
++		}
++	}
++	return calls
++}
++
++fn narrowed_loop_calls[T](options []?T) []string {
++	mut calls := []string{}
++	for o in options {
++		if o != none {
++			calls << type_and_value(o)
++		}
++	}
++	mut last := options.last()
++	for last != none {
++		calls << type_only(last)
++		last = none
++	}
++	return calls
++}
++
++fn narrowed_variant_calls[T](v T) []string {
++	mut calls := [type_only(v)]
++	if v is int {
++		calls << type_and_value(v)
++	}
++	if v !is string {
++		return calls
++	}
++	calls << type_and_value(v)
++	return calls
++}
++
++fn test_narrowed_argument_of_a_call_in_a_generic_body() {
++	assert narrowed_option_calls(?int(3)) == ['?int', 'int: 3', 'int: 3', '?int', 'int']
++	assert narrowed_option_calls(?string('a')).last() == 'string'
++	assert narrowed_option_calls(?int(none)) == ['?int']
++	assert half_narrowed_calls(?int(3), 4) == ['?int', '?int', 'int', 'int']
++	assert narrowed_loop_calls([?int(1), none, 2]) == ['int: 1', 'int: 2', 'int']
++	assert narrowed_variant_calls(IntOrText(3)) == ['IntOrText', 'int: 3']
++	assert narrowed_variant_calls(IntOrText('a')) == ['IntOrText', 'string: a']
++}
++
++fn type_with_list[T](x T, list []T) string {
++	return '${T.name} ${list.len}'
++}
++
++fn type_with_map[T](x T, values map[string]T) string {
++	return '${T.name} ${values.len}'
++}
++
++fn type_with_callback[T](x T, text fn (T) string) string {
++	return '${T.name} ${text(x)}'
++}
++
++// Another argument can need the declared type: then the call keeps it.
++fn calls_with_options[T](o ?T, list []?T, values map[string]?T, text fn (?T) string) []string {
++	mut calls := []string{}
++	if o != none {
++		calls << type_with_list(o, list)
++		calls << type_with_map(o, values)
++		calls << type_with_callback(o, text)
++	}
++	return calls
++}
++
++fn calls_with_values[T](o ?T, list []T, values map[string]T, text fn (T) string) []string {
++	mut calls := []string{}
++	if o != none {
++		calls << type_with_list(o, list)
++		calls << type_with_map(o, values)
++		calls << type_with_callback(o, text)
++	}
++	return calls
++}
++
++fn calls_with_variants[T](v T, w T, list []T) []string {
++	mut calls := []string{}
++	if v is int {
++		calls << type_with_list(v, list)
++		calls << type_with_list(v, [7])
++		if w is string {
++			calls << type_of_two(v, w)
++		}
++	}
++	return calls
++}
++
++fn test_other_arguments_of_a_call_in_a_generic_body() {
++	options := {
++		'a': ?int(1)
++	}
++	option_text := fn (o ?int) string {
++		return if v := o { 'some ${v}' } else { 'none' }
++	}
++	assert calls_with_options(?int(3), [?int(1), none], options, option_text) == [
++		'?int 2',
++		'?int 1',
++		'?int some 3',
++	]
++	values := {
++		'a': 1
++	}
++	value_text := fn (n int) string {
++		return 'value ${n}'
++	}
++	assert calls_with_values(?int(3), [1, 2], values, value_text) == ['int 2', 'int 1',
++		'int value 3']
++	variants := [IntOrText(3), IntOrText('a')]
++	assert calls_with_variants(IntOrText(3), IntOrText('a'), variants) == ['IntOrText 2', 'int 1',
++		'IntOrText']
++}
++
++fn calls_in_fn_literal[T](o ?T) []string {
++	mut calls := []string{}
++	if o != none {
++		own := fn (o ?int) string {
++			return type_only(o)
++		}
++		calls << own(5)
++		calls << type_only(o)
++	}
++	return calls
++}
++
++fn test_parameter_of_a_fn_literal_in_a_generic_body() {
++	assert calls_in_fn_literal(?string('a')) == ['?int', 'string']
++}
++
++struct ListBox[T] {
++	list []T
++}
++
++fn narrowed_element_calls[T](o ?[]T, rows ?[][]T, m ?map[string]T, b ?ListBox[T]) []string {
++	mut calls := []string{}
++	if o != none {
++		calls << [type_and_value(o[0]), type_and_value(o[..1]), type_of_two(o[0], o[1])]
++		first := o[0]
++		calls << type_only(first)
++	}
++	if rows != none {
++		calls << [type_only(rows[0]), type_only(rows[0][0])]
++	}
++	if m != none {
++		calls << type_only(m['a'])
++	}
++	if b == none {
++		return calls
++	}
++	calls << [type_only(b.list), type_only(b.list[0])]
++	return calls
++}
++
++fn narrowed_variant_element[T](v T) string {
++	if v is []int {
++		return type_and_value(v[0])
++	}
++	return type_only(v)
++}
++
++type TextOrInts = []int | string
++
++fn test_element_or_field_of_a_narrowed_value_in_a_generic_body() {
++	values := {
++		'a': 4
++	}
++	box := ListBox[int]{
++		list: [5]
++	}
++	assert narrowed_element_calls(?[]int([1, 2]), ?[][]int([[3]]), ?map[string]int(values), ?ListBox[int](box)) == [
++		'int: 1',
++		'[]int: [1]',
++		'int',
++		'int',
++		'[]int',
++		'int',
++		'int',
++		'[]int',
++		'int',
++	]
++	assert narrowed_element_calls[string](none, none, none, none) == []string{}
++	assert narrowed_variant_element(TextOrInts([7])) == 'int: 7'
++	assert narrowed_variant_element(TextOrInts('a')) == 'TextOrInts'
++}
+diff --git a/vlib/v/transform/monomorphize.v b/vlib/v/transform/monomorphize.v
+index f745a6e6d8882cf746b99bd4c5fb5e1524fedc34..d0d0131946a1b249b7120e3ec97d55e558694eae 100644
+--- a/vlib/v/transform/monomorphize.v
++++ b/vlib/v/transform/monomorphize.v
+@@ -5077,9 +5077,13 @@ fn (mut t Transformer) emit_generic_fn_specialization(decl GenericFnDecl, args_i
+ 	old_specialization_node_start := t.specialization_node_start
+ 	specialization_nodes_start := t.a.nodes.len
+ 	t.specialization_node_start = specialization_nodes_start
++	// The body that asks for this instance can be in the middle of its own clone.
++	outer_smartcasts := t.generic_typeof_smartcasts
++	t.generic_typeof_smartcasts = []SmartcastContext{}
+ 	defer {
+ 		t.generic_fn_specs_in_progress.delete(spec_key)
+ 		t.specialization_node_start = old_specialization_node_start
++		t.generic_typeof_smartcasts = outer_smartcasts
+ 	}
+ 	old_module := t.cur_module
+ 	old_file := t.cur_file
+@@ -10546,6 +10550,10 @@ fn (mut t Transformer) generic_call_arg_type_for_inference(id NodeId) u32 {
+ 				t.cur_module))
+ 		}
+ 	}
++	if t.cloning_generic_fn_depth > 0 && t.generic_typeof_smartcasts.len > 0 {
++		member_type := t.generic_body_narrowed_member_type(id)
++		if member_type != 0 { return member_type }
++	}
+ 	if node.kind == .string_literal
+ 		&& !(node.children_count == 1 && node.value_text() in ['__v_comptime_zero', '__v_comptime_new']) {
+ 		// Raw and JavaScript string literals keep their quote mode in `typ` as
+@@ -11928,8 +11936,16 @@ fn (mut t Transformer) clone_generic_node_from(node Node, args_ids []u32, is_roo
+ 	for _ in 0 .. node.children_count {
+ 		t.generic_clone_children << flat.empty_node
+ 	}
++	outer_smartcasts_len := t.generic_typeof_smartcasts.len
++	mut outer_smartcasts := []SmartcastContext{}
++	if outer_smartcasts_len > 0 && node.kind in [.fn_literal, .lambda_expr] {
++		outer_smartcasts = t.hide_generic_smartcasts_in_fn_literal(node)
++	}
+ 	for i in 0 .. node.children_count {
+ 		mut match_smartcasts := 0
++		if i == 3 && node.kind == .for_stmt {
++			t.collect_generic_typeof_smartcasts(t.child(node, 1), args_ids, false)
++		}
+ 		typeof_smartcasts_len := t.generic_typeof_smartcasts.len
+ 		// Receiver calls are retargeted while the generic tree is cloned. Preserve
+ 		// the branch narrowing here so they are not bound to the enclosing sum type.
+@@ -11950,6 +11966,12 @@ fn (mut t Transformer) clone_generic_node_from(node Node, args_ids []u32, is_roo
+ 			}
+ 		} else if node.kind == .if_expr && (i == 1 || i == 2) {
+ 			t.collect_generic_typeof_smartcasts(t.first_child(node), args_ids, i == 2)
++		} else if node.kind == .infix && i == 1 {
++			if node.op == .logical_and {
++				t.collect_generic_typeof_smartcasts(t.first_child(node), args_ids, false)
++			} else if node.op == .logical_or {
++				t.collect_generic_or_smartcasts(t.first_child(node), args_ids, t.child(node, 1))
++			}
+ 		}
+ 		child_context_id := t.generic_clone_child_return_context(node, i, return_context_id, argument_types_source_ids)
+ 
+@@ -11966,8 +11988,23 @@ fn (mut t Transformer) clone_generic_node_from(node Node, args_ids []u32, is_roo
+ 		if node.kind == .for_in_stmt && i == 2 {
+ 			t.seed_cloned_generic_for_in_bindings(node, t.generic_clone_children[scratch_start], t.generic_clone_children[scratch_start + 1], child)
+ 		}
++		if i + 1 < node.children_count {
++			stmt_id := t.child(node, i)
++			if stmt_id >= 0 && t.a.nodes[stmt_id].kind in [.if_expr, .assert_stmt] {
++				t.collect_generic_exit_smartcasts(stmt_id, args_ids)
++			}
++		}
++	}
++	t.generic_typeof_smartcasts.trim(outer_smartcasts_len)
++	for i, sc in outer_smartcasts {
++		if t.generic_typeof_smartcasts[i].expr_name.len == 0 {
++			t.generic_typeof_smartcasts[i] = sc
++		}
+ 	}
+ 	mut children := t.generic_clone_children[scratch_start..scratch_start + node.children_count].clone()
++	if node.kind in [.assign, .selector_assign, .index_assign] {
++		t.update_generic_smartcasts_after_assignment(node, children)
++	}
+ 	if is_comptime_for {
+ 		t.cloning_comptime_for_vars = t.cloning_comptime_for_vars[..t.cloning_comptime_for_vars.len - 1]
+ 		t.cloning_comptime_for_depth--
+@@ -12674,9 +12711,10 @@ fn (mut t Transformer) generic_comptime_type_expr(id NodeId, args_ids []u32) ?u3
+ 	}
+ }
+ 
+-// collect_generic_typeof_smartcasts records, for the clone-time `typeof` fold, the
+-// narrowings an if condition gives its then branch (or, with `else_branch`, its else
+-// branch): `x is T`, `x != none` and their negations. The types are the instance's.
++// collect_generic_typeof_smartcasts records, for the clone-time `typeof` fold and for the
++// type arguments of the calls in the body, the narrowings an if condition gives its then
++// branch (or, with `else_branch`, its else branch): `x is T`, `x != none` and their
++// negations. The types are the instance's.
+ fn (mut t Transformer) collect_generic_typeof_smartcasts(cond_id NodeId, args_ids []u32, else_branch bool) {
+ 	cond := t.checked_node(cond_id) or { return }
+ 	if is_paren(cond) {
+@@ -12691,6 +12729,8 @@ fn (mut t Transformer) collect_generic_typeof_smartcasts(cond_id NodeId, args_id
+ 			}
+ 		} else if cond.kind == .infix && cond.op == .eq && cond.children_count >= 2 {
+ 			t.record_generic_typeof_none_smartcast(cond, args_ids)
++		} else if cond.kind == .infix && cond.op == .logical_or {
++			t.collect_generic_or_smartcasts(cond_id, args_ids, flat.empty_node)
+ 		}
+ 		return
+ 	}
+@@ -12704,6 +12744,101 @@ fn (mut t Transformer) collect_generic_typeof_smartcasts(cond_id NodeId, args_id
+ 	}
+ }
+ 
++// collect_generic_or_smartcasts records what an `||` chain narrows when it is false:
++// `x == none`, and `x !is T` for its next operand `rhs_id` (see or_chain_smartcasts).
++fn (mut t Transformer) collect_generic_or_smartcasts(cond_id NodeId, args_ids []u32, rhs_id NodeId) {
++	cond := t.checked_node(cond_id) or { return }
++	if is_paren(cond) {
++		t.collect_generic_or_smartcasts(t.first_child(cond), args_ids, rhs_id)
++		return
++	}
++	start := t.generic_typeof_smartcasts.len
++	if cond.kind == .infix && cond.op == .logical_or && cond.children_count >= 2 {
++		left, right := t.operands(cond)
++		t.collect_generic_or_smartcasts(left, args_ids, rhs_id)
++		t.drop_changed_generic_smartcasts(start, right)
++		t.collect_generic_or_smartcasts(right, args_ids, rhs_id)
++	} else if cond.kind != .prefix {
++		t.collect_generic_typeof_smartcasts(cond_id, args_ids, true)
++	} else if rhs_id >= 0 {
++		t.collect_generic_typeof_smartcasts(cond_id, args_ids, true)
++		t.drop_changed_generic_smartcasts(start, rhs_id)
++	}
++}
++
++// drop_changed_generic_smartcasts drops the narrowings recorded from `start` on whose
++// expression the operand `id` can change.
++fn (mut t Transformer) drop_changed_generic_smartcasts(start int, id NodeId) {
++	for i := t.generic_typeof_smartcasts.len - 1; i >= start; i-- {
++		if t.or_operand_changes_subject(id, t.generic_typeof_smartcasts[i].expr_name) {
++			t.generic_typeof_smartcasts.delete(i)
++		}
++	}
++}
++
++// collect_generic_exit_smartcasts records what the statement `id` narrows for the ones after
++// it: `if x == none { return }`, `if x !is T { return }` (see post_if_exit_smartcasts) and
++// `assert x is T`.
++fn (mut t Transformer) collect_generic_exit_smartcasts(id NodeId, args_ids []u32) {
++	node := t.node_value(id)
++	start := t.generic_typeof_smartcasts.len
++	if node.kind == .assert_stmt && node.children_count > 0 {
++		t.collect_generic_typeof_smartcasts(t.first_child(node), args_ids, false)
++		for i := t.generic_typeof_smartcasts.len - 1; i >= start; i-- {
++			// `assert x != none` leaves `x` an option.
++			if t.generic_typeof_smartcasts[i].sum_type_name == option_unwrap_marker_id {
++				t.generic_typeof_smartcasts.delete(i)
++			}
++		}
++	}
++	if node.kind != .if_expr || node.children_count < 2 { return }
++	cond_id, then_id := t.operands(node)
++	if (t.node_value(cond_id).kind == .prefix || t.if_cond_has_none_eq_shape(cond_id))
++		&& t.stmt_definitely_exits(then_id) {
++		t.collect_generic_typeof_smartcasts(cond_id, args_ids, true)
++		if t.generic_typeof_smartcasts.len > start { return }
++	}
++	if node.children_count >= 3 && t.if_cond_has_is_or_ne_shape(cond_id)
++		&& t.stmt_definitely_exits(t.child(node, 2)) {
++		t.collect_generic_typeof_smartcasts(cond_id, args_ids, false)
++	}
++}
++
++// update_generic_smartcasts_after_assignment ends the narrowings that the assignment `node`,
++// cloned as `children`, replaces. As in update_smartcast_after_assignment, a compound
++// assignment and a value of the narrowed type keep `x` narrowed, but not its fields.
++fn (mut t Transformer) update_generic_smartcasts_after_assignment(node Node, children []NodeId) {
++	if t.generic_typeof_smartcasts.len == 0 { return }
++	lhs_count := if node.kind == .assign { t.multi_assign_lhs_count(node) } else { 1 }
++	for lhs_index in 0 .. lhs_count {
++		lhs_id := if node.kind == .assign {
++			t.multi_assign_lhs_id(node, lhs_index)
++		} else {
++			t.first_child(node)
++		}
++		key := t.expr_key(lhs_id)
++		if key.len == 0 { continue }
++		for i in 0 .. t.generic_typeof_smartcasts.len {
++			sc := t.generic_typeof_smartcasts[i]
++			if sc.expr_name == key {
++				if lhs_count == 1 && children.len == 2 {
++					if node.op != .assign { continue }
++					value_type := t.generic_call_arg_type_for_inference(children[1])
++					if t.normalize_type_alias(value_type) == t.normalize_type_alias(t.smartcast_target_type(sc)) {
++						continue
++					}
++				}
++			} else if !sc.expr_name.starts_with('${key}.') && !sc.expr_name.starts_with('${key}[') {
++				continue
++			}
++			t.generic_typeof_smartcasts[i] = SmartcastContext{
++				...sc
++				variant_name: 0
++			}
++		}
++	}
++}
++
+ // generic_typeof_operand_type returns the instance type of a narrowed operand.
+ fn (t &Transformer) generic_typeof_operand_type(id NodeId, args_ids []u32) u32 {
+ 	if typ := t.generic_comptime_base_type(id, args_ids) { return typ }
+@@ -12774,25 +12909,196 @@ fn (t &Transformer) generic_typeof_smartcast(node Node) ?u32 {
+ 		return none
+ 	}
+ 	child_id := t.first_child(node)
+-	key := t.expr_key(child_id)
++	sc := t.generic_body_smartcast(child_id)?
++	if sc.sum_type_name == option_unwrap_marker_id {
++		child := t.node_value(child_id)
++		if child.kind == .ident && t.mut_param_values[child.value]
++			&& !is_pointer_type(sc.variant_name) {
++			return pointer_to(sc.variant_name)
++		}
++		return sc.variant_name
++	}
++	if t.is_interface_type_name(sc.sum_type_name) {
++		return pointer_to(t.interface_variant_type(sc.variant_name))
++	}
++	return t.resolve_variant(sc.sum_type_name, sc.variant_name)
++}
++
++// generic_body_smartcast returns the narrowing in force for the expression `id` at this point
++// of the generic body being cloned.
++fn (t &Transformer) generic_body_smartcast(id NodeId) ?SmartcastContext {
++	if t.generic_typeof_smartcasts.len == 0 { return none }
++	key := t.expr_key(id)
+ 	if key.len == 0 { return none }
+ 	for i := t.generic_typeof_smartcasts.len - 1; i >= 0; i-- {
+ 		sc := t.generic_typeof_smartcasts[i]
+-		if sc.expr_name != key { continue }
+-		if sc.sum_type_name == option_unwrap_marker_id {
+-			child := t.node_value(child_id)
+-			if child.kind == .ident && t.mut_param_values[child.value]
+-				&& !is_pointer_type(sc.variant_name) {
+-				return pointer_to(sc.variant_name)
++		if sc.expr_name == key {
++			// An assignment ended it (update_generic_smartcasts_after_assignment).
++			if sc.variant_name == 0 { return none }
++			return sc
++		}
++	}
++	return none
++}
++
++// generic_body_narrowed_arg_type returns the type that the argument `id` of a call in the
++// generic body being cloned is narrowed to (`int` for `x` in `if x != none { show(x) }`), or
++// 0. The variables and nodes of the clone still have the declared type.
++fn (t &Transformer) generic_body_narrowed_arg_type(id NodeId) u32 {
++	if t.generic_typeof_smartcasts.len == 0 { return 0 }
++	arg_id := t.unwrap_parens(id)
++	arg := t.checked_node(arg_id) or { return 0 }
++	if arg.kind !in [.ident, .selector, .index] { return 0 }
++	sc := t.generic_body_smartcast(arg_id) or { return 0 }
++	if t.is_interface_type_name(sc.sum_type_name) { return 0 }
++	narrowed := t.smartcast_target_type(sc)
++	if !generic_inference_arg_type_usable(narrowed)
++		|| t.generic_arg_is_unresolved(t.normalize_type_alias(narrowed)) {
++		return 0
++	}
++	return t.generic_inference_argument_type(t.canonical_generic_specialization_arg(narrowed),
++		t.node_module_or(int(arg_id), t.cur_module))
++}
++
++// generic_body_narrowed_member_type returns the type of `x[0]`, `x[..n]` or `x.field` in the
++// generic body being cloned when a check narrowed `x` (`[]int` for a `?[]int`), or 0.
++fn (t &Transformer) generic_body_narrowed_member_type(id NodeId) u32 {
++	node := t.checked_node(id) or { return 0 }
++	if !is_index(node) && !is_selector(node) { return 0 }
++	base_id := t.unwrap_parens(t.first_child(node))
++	mut base_type := t.generic_body_narrowed_arg_type(base_id)
++	if base_type == 0 {
++		base_type = t.generic_body_narrowed_member_type(base_id)
++	}
++	if base_type == 0 { return 0 }
++	member_type := if node.kind == .index {
++		t.index_elem_type_of(node, base_type)
++	} else {
++		t.lookup_struct_field_type(t.trim_pointer_type(t.normalize_type_alias(base_type)), node.value) or {
++			return 0
++		}
++	}
++	if !generic_inference_arg_type_usable(member_type)
++		|| t.generic_arg_is_unresolved(t.normalize_type_alias(member_type)) {
++		return 0
++	}
++	return t.generic_inference_argument_type(member_type, t.node_module_or(int(id), t.cur_module))
++}
++
++// infer_generic_narrowed_arg infers from the type that the argument `arg_id` is narrowed to,
++// if no other argument needs the declared one: `same(x, y)` with two options, of which only
++// `x` is narrowed, takes two options, and so does `count(x, list)` with a `list []?int`. The
++// declared type, inferred after it, only adds what this one does not name: the `T` of a
++// `Tree[T]` parameter for a `tree` that is a `Leaf`. `arg_ids` has the arguments for the
++// parameters of `decl`, the receiver first.
++fn (mut t Transformer) infer_generic_narrowed_arg(decl &Node, param &Node, arg_ids []NodeId, arg_id NodeId, mut inferred map[string]u32) {
++	narrowed_type := t.generic_body_narrowed_arg_type(arg_id)
++	if narrowed_type == 0 { return }
++	mut narrowed := map[string]u32{}
++	t.infer_generic_arg_of_type(param, narrowed_type, mut narrowed)
++	if narrowed.len == 0 || !t.other_generic_args_agree(decl, arg_ids, arg_id, narrowed) {
++		return
++	}
++	for name, typ in narrowed {
++		if name !in inferred {
++			inferred[name] = typ
++		}
++	}
++}
++
++// infer_generic_arg_of_type infers type arguments from an argument of the type `arg_type_id`
++// for the parameter `param`.
++fn (t &Transformer) infer_generic_arg_of_type(param &Node, arg_type_id u32, mut inferred map[string]u32) {
++	if arg_type_id == 0 { return }
++	mut arg_type := arg_type_id
++	mut param_type := generic_inference_param_type(param)
++	if has_shape(param_type, .variadic) {
++		param_type = raw_base(param_type)
++	}
++	is_bare_param := flat.source_type_query(param_type).has(.generic_fn_name)
++	is_mut_param := param.is_mut || has_shape(param.typ, .mutable_type)
++	if is_pointer_type(arg_type)
++		&& (is_mut_param || (!is_bare_param && !is_pointer_type(param_type))) {
++		// A `mut v T` or `b Box[T]` parameter takes the value that a pointer refers to.
++		arg_type = raw_base(arg_type)
++	}
++	if !is_bare_param {
++		arg_type = t.generic_composite_inference_alias_type(arg_type, t.cur_module)
++	}
++	t.infer_generic_type_args(param_type, generic_arg_type_for_param(param_type, arg_type), mut inferred)
++}
++
++// other_generic_args_agree reports whether the arguments other than `arg_id` give the type
++// arguments `narrowed`, where they name them at all: `x T, list []T`, `x T, f fn (T)`. For an
++// unwrapped option another number is fine too, as in `max(x, 1)` with a `?f64`.
++fn (mut t Transformer) other_generic_args_agree(decl &Node, arg_ids []NodeId, arg_id NodeId, narrowed map[string]u32) bool {
++	is_option := if sc := t.generic_body_smartcast(t.unwrap_parens(arg_id)) {
++		sc.sum_type_name == option_unwrap_marker_id
++	} else {
++		false
++	}
++	mut param_idx := 0
++	for i in 0 .. decl.children_count {
++		param := t.a.child_node(decl, i)
++		if param.kind != .param { continue }
++		if param_idx >= arg_ids.len { break }
++		is_variadic := generic_param_text_is_variadic(param.typ)
++		param_type := if is_variadic {
++			generic_variadic_elem_param_text(param.typ)
++		} else {
++			generic_inference_param_type(param)
++		}
++		is_bare_param := flat.source_type_query(param_type).has(.generic_fn_name)
++		end := if is_variadic { arg_ids.len } else { param_idx + 1 }
++		for id in arg_ids[param_idx..end] {
++			if id == arg_id { continue }
++			if is_bare_param && t.node_value(id).kind == .none_expr {
++				if source_type_name(param_type) in narrowed { return false }
++				continue
++			}
++			mut other := map[string]u32{}
++			other_type := t.generic_body_narrowed_arg_type(id)
++			if other_type != 0 {
++				t.infer_generic_arg_of_type(param, other_type, mut other)
++			} else if is_variadic {
++				t.infer_generic_variadic_call_arg(param.typ, param_type, id, mut other)
++			} else {
++				t.infer_generic_arg_of_type(param, t.generic_call_arg_type_for_inference(id), mut other)
++			}
++			for name, typ in other {
++				expected := t.normalize_type_alias(t.trim_pointer_type(narrowed[name] or { continue }))
++				actual := t.normalize_type_alias(t.trim_pointer_type(typ))
++				if actual != expected && !(is_option && is_bare_param
++					&& is_numeric_type_name(actual) && is_numeric_type_name(expected)) {
++					return false
++				}
+ 			}
+-			return sc.variant_name
+ 		}
+-		if t.is_interface_type_name(sc.sum_type_name) {
+-			return pointer_to(t.interface_variant_type(sc.variant_name))
++		param_idx++
++	}
++	return true
++}
++
++// hide_generic_smartcasts_in_fn_literal clears the recorded narrowings that do not hold in the
++// function literal or lambda `node`, whose own names can be those of other variables: all but
++// those of its captures. It returns the record as it was.
++fn (mut t Transformer) hide_generic_smartcasts_in_fn_literal(node Node) []SmartcastContext {
++	recorded := t.generic_typeof_smartcasts.clone()
++	is_literal := node.kind == .fn_literal
++	mut names := map[string]bool{}
++	for i in 0 .. node.children_count {
++		child := t.a.child_node(node, i)
++		if child.kind == .ident && (is_literal || i + 1 < node.children_count) {
++			names[child.value] = true
++		}
++	}
++	for i, sc in recorded {
++		// A literal lists its captures, a lambda its parameters.
++		if names[sc.expr_name.all_before('.').all_before('[')] != is_literal {
++			t.generic_typeof_smartcasts[i] = SmartcastContext{}
+ 		}
+-		return t.resolve_variant(sc.sum_type_name, sc.variant_name)
+ 	}
+-	return none
++	return recorded
+ }
+ 
+ fn (mut t Transformer) generic_comptime_typeof_target(node Node, args_ids []u32) ?u32 {
+@@ -13183,6 +13489,8 @@ fn (mut t Transformer) retarget_cloned_generic_call(node Node, mut children []No
+ 			if t.plain_concrete_callee_shadows_decl(callee.value_text(), decl) { return 0 }
+ 		}
+ 		mut inferred := map[string]u32{}
++		first_arg := if is_receiver { 0 } else { 1 }
++		narrowed_arg_ids := children[first_arg..]
+ 		mut param_idx := 0
+ 		param_count := t.generic_decl_param_count(decl.node)
+ 		for i in 0 .. decl.node.children_count {
+@@ -13201,6 +13509,7 @@ fn (mut t Transformer) retarget_cloned_generic_call(node Node, mut children []No
+ 				param_idx++
+ 				continue
+ 			}
++			t.infer_generic_narrowed_arg(&decl.node, child, narrowed_arg_ids, arg_id, mut inferred)
+ 			if generic_param_text_is_variadic(child.typ) && param_idx == param_count - 1 {
+ 				elem_param_type := generic_variadic_elem_param_text(child.typ)
+ 				for tail_id in children[arg_pos..] {
+@@ -13477,6 +13786,11 @@ fn (mut t Transformer) retarget_cloned_implicit_generic_call(clone_id NodeId, so
+ 		} else {
+ 			[]string{}
+ 		}
++		narrowed_arg_ids := if t.generic_typeof_smartcasts.len > 0 {
++			t.generic_call_arg_ids_from_param(clone, 0, is_receiver)
++		} else {
++			[]NodeId{}
++		}
+ 		mut param_idx := 0
+ 		param_count := t.generic_decl_param_count(decl.node)
+ 		for i in 0 .. decl.node.children_count {
+@@ -13488,6 +13802,7 @@ fn (mut t Transformer) retarget_cloned_implicit_generic_call(clone_id NodeId, so
+ 			if generic_param_text_is_variadic(child.typ) && param_idx == param_count - 1 {
+ 				elem_param_type := generic_variadic_elem_param_text(child.typ)
+ 				for arg_id in t.generic_call_arg_ids_from_param(clone, param_idx, is_receiver) {
++					t.infer_generic_narrowed_arg(&decl.node, child, narrowed_arg_ids, arg_id, mut inferred)
+ 					t.infer_generic_variadic_call_arg(child.typ, elem_param_type, arg_id, mut inferred)
+ 				}
+ 				param_idx++
+@@ -13497,6 +13812,7 @@ fn (mut t Transformer) retarget_cloned_implicit_generic_call(clone_id NodeId, so
+ 				param_idx++
+ 				continue
+ 			}
++			t.infer_generic_narrowed_arg(&decl.node, child, narrowed_arg_ids, clone_arg_id, mut inferred)
+ 			source_arg_id := t.generic_call_arg_id_for_param(source, param_idx, is_receiver) or {
+ 				param_idx++
+ 				continue
+diff --git a/vlib/v/transform/transform.v b/vlib/v/transform/transform.v
+index f2536fff8d4d71e8fe44d39617ccbd64452ee718..9992057265e50914c729e52bd4169dbb447e3e02 100644
+--- a/vlib/v/transform/transform.v
++++ b/vlib/v/transform/transform.v
+@@ -333,7 +333,7 @@ mut:
+ 	partial_field_copies                []PartialFieldCopy
+ 	clone_shares_literals               bool // see make_borrowed_read_clone
+ 	smartcast_stack                     []SmartcastContext
+-	generic_typeof_smartcasts           []SmartcastContext // narrowings of the generic body being cloned, for its `typeof` fold
++	generic_typeof_smartcasts           []SmartcastContext // narrowings of the generic body being cloned, for its `typeof` fold and calls
+ 	invalidated_smartcasts              map[string]bool
+ 	smartcast_event_id                  int
+ 	smartcast_invalidation_event_ids    map[string]int
+diff --git a/vlib/v/transform/type_propagation.v b/vlib/v/transform/type_propagation.v
+index 1257f27760d4393d62f33378229f0936c2e1c705..680f512a92c394ace869d948bbd307103ee15d18 100644
+--- a/vlib/v/transform/type_propagation.v
++++ b/vlib/v/transform/type_propagation.v
+@@ -1619,8 +1619,14 @@ fn (t &Transformer) resolve_index_elem_type(node Node) u32 {
+ 			base_type = t.resolve_selector_type_uncached(base_node)
+ 		}
+ 	}
+-	if base_type == 0 { return 0 }
+-	base_type = t.normalize_type_alias(base_type)
++	return t.index_elem_type_of(node, base_type)
++}
++
++// index_elem_type_of returns the type of the index or range expression `node` of a value of
++// the type `base_type_id`.
++fn (t &Transformer) index_elem_type_of(node Node, base_type_id u32) u32 {
++	if base_type_id == 0 { return 0 }
++	mut base_type := t.normalize_type_alias(base_type_id)
+ 	if is_pointer_type(base_type) {
+ 		ptr_elem_type := t.normalize_type_alias(raw_base(base_type))
+ 		ptr_elem_type_shape := source_type_shape(ptr_elem_type)

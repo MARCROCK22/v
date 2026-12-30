@@ -1,0 +1,4 @@
+vlib/v/compiler_tests/option_arg_codegen_test.v
+vlib/v/gen/c/cleanc.v
+vlib/v/gen/c/fn_parallel_notd_v3_no_parallel.v
+vlib/v/gen/c/types.v
