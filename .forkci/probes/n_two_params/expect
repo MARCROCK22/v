@@ -1,0 +1,6 @@
+int,string,f64
+int,string,f64
+int,string,f64
+int,string,bool
+int,string,f64,bool
+int,string,f64,bool

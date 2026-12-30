@@ -1,0 +1,1 @@
+"$V" $F -nocolor -o x . > o 2>&1; echo $?; grep -c "C compil\|C error\|builder error" o; grep -a ": error" o | sed "s/.*error: //" 1>&2; exit 0
