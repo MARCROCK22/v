@@ -1,0 +1,74 @@
+diff --git a/vlib/v/tests/structs/missing_config_struct_arg_test.v b/vlib/v/tests/structs/missing_config_struct_arg_test.v
+index 89c835c43f12c3a22098243512c86a61ca40c835..8000f8857c230394fc7dc6e2476f1fb87569b2a9 100644
+--- a/vlib/v/tests/structs/missing_config_struct_arg_test.v
++++ b/vlib/v/tests/structs/missing_config_struct_arg_test.v
+@@ -1,3 +1,5 @@
++import omitted_config_mod
++
+ @[params]
+ struct Foo {
+ 	x int
+@@ -24,3 +26,20 @@ fn test_missing_config_struct_arg() {
+ 		y: 1234
+ 	}
+ }
++
++// The compiler panicked if a local of the caller had the name of a function that a default calls.
++fn test_missing_config_struct_arg_with_local_named_like_function_of_default() {
++	other := 98
++	first_size := 99
++	assert omitted_config_mod.draw() == 3
++	assert omitted_config_mod.Pen{}.draw() == 3
++	assert other + first_size == 197
++}
++
++fn draw_with(first_size int) int {
++	return omitted_config_mod.draw() + first_size
++}
++
++fn test_missing_config_struct_arg_with_parameter_named_like_function_of_default() {
++	assert draw_with(10) == 13
++}
+diff --git a/vlib/v/tests/structs/omitted_config_mod/omitted_config_mod.v b/vlib/v/tests/structs/omitted_config_mod/omitted_config_mod.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..30eebf184c00755fdbffcfd95db21a4c90daacc1
+--- /dev/null
++++ b/vlib/v/tests/structs/omitted_config_mod/omitted_config_mod.v
+@@ -0,0 +1,21 @@
++module omitted_config_mod
++
++@[params]
++pub struct Config {
++pub:
++	size int = first_size()
++}
++
++fn first_size() int {
++	return 3
++}
++
++pub fn draw(config Config) int {
++	return config.size
++}
++
++pub struct Pen {}
++
++pub fn (p Pen) draw(config Config) int {
++	return config.size
++}
+diff --git a/vlib/v/transform/monomorphize.v b/vlib/v/transform/monomorphize.v
+index f745a6e6d8882cf746b99bd4c5fb5e1524fedc34..47c0343b0465658668b71331e6701c60d82c625f 100644
+--- a/vlib/v/transform/monomorphize.v
++++ b/vlib/v/transform/monomorphize.v
+@@ -5593,6 +5593,11 @@ fn (mut t Transformer) generated_fn_body_call_names_filtered(root NodeId, candid
+ 	t.clear_node_type_memo()
+ 	t.var_types = []VarTypeBinding{}
+ 	t.var_type_indices = map[string]int{}
++	// It still has the indices of the locals of the caller. `root` can be a field default,
++	// for which nothing below clears it.
++	if !isnil(t.var_type_cache) {
++		t.var_type_cache.clear()
++	}
+ 	t.mut_param_values = map[string]bool{}
+ 	t.seed_generated_fn_body_context(root)
+ 	// The filtered scan only declares or rebinds locals while it walks a body, so its

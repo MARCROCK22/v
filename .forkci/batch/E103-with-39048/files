@@ -1,0 +1,17 @@
+vlib/v/gen/c/cleanc.v
+vlib/v/tests/field_default_named_like_import/field_default_named_like_import_test.v
+vlib/v/tests/field_default_named_like_import/first/part/part.v
+vlib/v/tests/field_default_named_like_import/items/items.v
+vlib/v/tests/field_default_named_like_import/limits/limits.v
+vlib/v/tests/field_default_named_like_import/second/part/part.v
+vlib/v/tests/field_default_named_like_import/settings/settings.v
+vlib/v/tests/field_default_named_like_import/store/bounded.v
+vlib/v/tests/field_default_named_like_import/store/imported.v
+vlib/v/tests/field_default_named_like_import/store/reader.v
+vlib/v/tests/field_default_named_like_import/store/store.v
+vlib/v/tests/field_default_named_like_import/v.mod
+vlib/v/tests/structs/missing_config_struct_arg_test.v
+vlib/v/tests/structs/omitted_config_mod/omitted_config_mod.v
+vlib/v/transform/monomorphize.v
+vlib/v/transform/struct.v
+vlib/v/transform/transform.v
