@@ -1,0 +1,8 @@
+BASE_SHA=8b5595c7eeecc1e94fedbda81ae32bc64e9a4a28
+BASE_RUN_CFG=52624607664
+OSES='ubuntu-24.04'
+FLAGS='default|-no-parallel'
+NEW_PROD=0
+NEAR='vlib/v/tests/generics vlib/v/tests/structs vlib/v/tests/interfaces vlib/v/transform/gener*_test.v vlib/v/transform/mono*_test.v vlib/v/transform/type_alias_test.v vlib/v/transform/fn_test.v vlib/v/transform/embedded_receiver_scope_test.v vlib/v/compiler_tests/*embed*_test.v vlib/v/compiler_tests/*alias*_test.v vlib/v/compiler_tests/*receiver*_test.v vlib/v/compiler_tests/*smartcast*_test.v'
+
+NEW_PROD=0
