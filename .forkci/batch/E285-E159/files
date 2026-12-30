@@ -1,0 +1,2 @@
+vlib/v/tests/aliases/alias_primitive_operator_overloading_test.v
+vlib/v/transform/monomorphize.v

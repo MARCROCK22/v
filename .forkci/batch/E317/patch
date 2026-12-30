@@ -1,0 +1,604 @@
+diff --git a/vlib/v/gen/c/cleanc.v b/vlib/v/gen/c/cleanc.v
+index 02c48e4a7c..bdbf26e55f 100644
+--- a/vlib/v/gen/c/cleanc.v
++++ b/vlib/v/gen/c/cleanc.v
+@@ -19807,6 +19807,23 @@ fn (mut g FlatGen) skip_forwarded_propagation_cleanup() {
+ 	g.line_start = line_start
+ }
+ 
++// selector_import_module returns the module that `alias` names in the selector `node` through
++// the imports of the file that the selector was written in. A function of another file can emit
++// it: the default of a struct field is emitted where the struct is created.
++fn (g &FlatGen) selector_import_module(node &flat.Node, alias string) ?string {
++	if node.pos.is_valid() {
++		context := g.fixed_storage_ref_file_context(int(node.pos.id))
++		if context.known {
++			return g.import_alias_module_for_file(alias, context.file)
++		}
++	}
++	// C generation no longer walks the checker's file scope. Each generator
++	// does retain the exact source file for its active function, however.
++	return g.import_alias_module_for_file(alias, g.cur_fn_source_file) or {
++		return g.import_alias_module_for_file(alias, g.tc.cur_file)
++	}
++}
++
+ fn (mut g FlatGen) gen_access_expr(id flat.NodeId, node &flat.Node) {
+ 	match node.kind {
+ 		.selector {
+@@ -19886,12 +19903,7 @@ fn (mut g FlatGen) gen_access_expr(id flat.NodeId, node &flat.Node) {
+ 			if base.kind == .ident && base.value != 'C' {
+ 				is_lexical_local := g.selector_base_is_local_value(base.value)
+ 				if !is_lexical_local {
+-					// C generation no longer walks the checker's file scope. Each generator
+-					// does retain the exact source file for its active function, however.
+-					source_file := g.cur_fn_source_file
+-					imported_selector_module = g.import_alias_module_for_file(base.value, source_file) or {
+-						g.import_alias_module_for_file(base.value, g.tc.cur_file) or { '' }
+-					}
++					imported_selector_module = g.selector_import_module(node, base.value) or { '' }
+ 				}
+ 			}
+ 			mut enum_selector_qbase := if base.kind == .ident && base.value != 'C' && !base_is_local {
+@@ -19919,7 +19931,8 @@ fn (mut g FlatGen) gen_access_expr(id flat.NodeId, node &flat.Node) {
+ 			if enum_selector_qbase == 0 && base.kind == .selector && base.children_count > 0 && base.value.len > 0 && base.value[0] >= `A` && base.value[0] <= `Z` {
+ 				base_base := g.a.child_node(&base, 0)
+ 				if base_base.kind == .ident && base_base.value != 'C' && base_base.value.len > 0 && base_base.value[0] >= `a` && base_base.value[0] <= `z` && !g.selector_base_is_value(base_base.value) {
+-					enum_selector_qbase = g.enum_selector_base_name(flat.source_type_id('${base_base.value}.${base.value}')) or {
++					module_name := g.selector_import_module(base, base_base.value) or { base_base.value }
++					enum_selector_qbase = g.enum_selector_base_name(flat.source_type_id('${module_name}.${base.value}')) or {
+ 						u32(0)
+ 					}
+ 				}
+diff --git a/vlib/v/tests/field_default_named_like_import/field_default_named_like_import_test.v b/vlib/v/tests/field_default_named_like_import/field_default_named_like_import_test.v
+new file mode 100644
+index 0000000000..75c5de0aa2
+--- /dev/null
++++ b/vlib/v/tests/field_default_named_like_import/field_default_named_like_import_test.v
+@@ -0,0 +1,113 @@
++module main
++
++import items
++import second.part
++import settings as conf
++import store
++
++struct Mine {
++	store.Limits
++	options store.Options
++}
++
++struct Local {
++	size  int
++	words []string
++	span  int
++}
++
++// Issue #38920: a default reads the constants of its own module, whatever the file that
++// creates the struct imports.
++fn test_default_reads_constant_named_like_import() {
++	b := store.Box{}
++	assert b.count == 3
++	assert b.size == 7
++	assert b.double == 14
++	assert b.copy == [1, 2, 3]
++	assert b.text == '3 7'
++	assert b.fixed == [3, 7]!
++	assert b.max == 10
++	assert b.limits.max == 3
++	assert items.len == 100
++	assert conf.level == 500
++	assert conf.double() == 700
++}
++
++// Issue #39104: the call of a method of the constant called the function `first` of the module.
++fn test_default_calls_method_of_constant_named_like_import() {
++	assert store.Box{}.first == 1
++	assert store.first_item() == 1
++	assert items.first() == 300
++}
++
++fn test_default_reads_constant_named_like_local() {
++	names := ['x']
++	top := 1
++	assert store.Box{}.named == 11
++	assert names.len == top
++}
++
++fn test_default_passes_constant_named_like_local() {
++	a := 90
++	assert store.Imported{}.area == 8
++	assert a == 90
++}
++
++fn test_default_of_params_embedded_and_nested_struct() {
++	assert store.describe() == '3 7'
++	assert store.describe(size: 1) == '3 1'
++	mine := Mine{}
++	assert mine.max == 10
++	assert mine.options.count == 3
++	boxes := []store.Box{len: 1}
++	assert boxes[0].count == 3
++}
++
++fn test_default_used_in_another_file_of_its_module() {
++	assert store.read() == '5 500'
++}
++
++fn test_default_reads_import_of_its_own_file() {
++	b := store.Imported{}
++	assert b.size == 1
++	assert int(b.kind) == 1
++	assert b.name == 'first'
++	assert part.size == 2
++	assert int(part.Kind.large) == 2
++	assert part.name() == 'second'
++}
++
++// Issue #39048: a default reads the constants and globals of a module that its file imports,
++// whatever the names of the local variables of the function that creates the struct.
++fn test_default_reads_constant_of_import_named_like_local() {
++	limits := Local{
++		size:  90
++		words: ['local']
++		span:  7
++	}
++	lessen := fn (n int) int {
++		return n * 100
++	}
++	b := store.Bounded{}
++	assert b.size == 4
++	assert b.count == 3
++	assert b.last == 'def'
++	assert b.high == 8
++	assert b.width == 6
++	assert b.text == '4 2'
++	assert b.grown == 14
++	assert b.shrunk == 2
++	assert b.spare == 9
++	assert limits.size == 90
++	assert limits.words.len == 1
++	assert lessen(limits.span) == 700
++	assert store.read_bounded() == '4 3 90'
++}
++
++fn sum_with_parameter(limits int) int {
++	return store.Bounded{}.size + limits
++}
++
++fn test_default_reads_constant_of_import_named_like_parameter() {
++	assert sum_with_parameter(20) == 24
++}
+diff --git a/vlib/v/tests/field_default_named_like_import/first/part/part.v b/vlib/v/tests/field_default_named_like_import/first/part/part.v
+new file mode 100644
+index 0000000000..c3ba6e087f
+--- /dev/null
++++ b/vlib/v/tests/field_default_named_like_import/first/part/part.v
+@@ -0,0 +1,16 @@
++module part
++
++pub const size = 1
++
++pub enum Kind {
++	small
++	large
++}
++
++pub fn name() string {
++	return 'first'
++}
++
++pub fn twice(n int) int {
++	return n * 2
++}
+diff --git a/vlib/v/tests/field_default_named_like_import/items/items.v b/vlib/v/tests/field_default_named_like_import/items/items.v
+new file mode 100644
+index 0000000000..739e807b00
+--- /dev/null
++++ b/vlib/v/tests/field_default_named_like_import/items/items.v
+@@ -0,0 +1,11 @@
++module items
++
++pub const len = 100
++
++pub fn clone() int {
++	return 200
++}
++
++pub fn first() int {
++	return 300
++}
+diff --git a/vlib/v/tests/field_default_named_like_import/limits/limits.v b/vlib/v/tests/field_default_named_like_import/limits/limits.v
+new file mode 100644
+index 0000000000..a09261b73e
+--- /dev/null
++++ b/vlib/v/tests/field_default_named_like_import/limits/limits.v
+@@ -0,0 +1,29 @@
++@[has_globals]
++module limits
++
++pub struct Span {
++pub:
++	low  int
++	high int
++}
++
++pub fn (s Span) width() int {
++	return s.high - s.low
++}
++
++pub const size = 4
++pub const words = ['a', 'bc', 'def']
++pub const span = Span{
++	low:  2
++	high: 8
++}
++pub const enlarge = add_ten
++
++pub __global spare = Span{
++	low:  5
++	high: 9
++}
++
++fn add_ten(n int) int {
++	return n + 10
++}
+diff --git a/vlib/v/tests/field_default_named_like_import/second/part/part.v b/vlib/v/tests/field_default_named_like_import/second/part/part.v
+new file mode 100644
+index 0000000000..ee60c05117
+--- /dev/null
++++ b/vlib/v/tests/field_default_named_like_import/second/part/part.v
+@@ -0,0 +1,13 @@
++module part
++
++pub const size = 2
++
++pub enum Kind {
++	empty
++	small
++	large
++}
++
++pub fn name() string {
++	return 'second'
++}
+diff --git a/vlib/v/tests/field_default_named_like_import/settings/settings.v b/vlib/v/tests/field_default_named_like_import/settings/settings.v
+new file mode 100644
+index 0000000000..7f8a8671c3
+--- /dev/null
++++ b/vlib/v/tests/field_default_named_like_import/settings/settings.v
+@@ -0,0 +1,8 @@
++module settings
++
++pub const level = 500
++pub const size = 600
++
++pub fn double() int {
++	return 700
++}
+diff --git a/vlib/v/tests/field_default_named_like_import/store/bounded.v b/vlib/v/tests/field_default_named_like_import/store/bounded.v
+new file mode 100644
+index 0000000000..024442780d
+--- /dev/null
++++ b/vlib/v/tests/field_default_named_like_import/store/bounded.v
+@@ -0,0 +1,23 @@
++module store
++
++import limits
++
++const lessen = subtract_one
++
++fn subtract_one(n int) int {
++	return n - 1
++}
++
++// Bounded has defaults that read names of a module that only this file imports.
++pub struct Bounded {
++pub:
++	size   int    = limits.size
++	count  int    = limits.words.len
++	last   string = limits.words.last()
++	high   int    = limits.span.high
++	width  int    = limits.span.width()
++	text   string = '${limits.size} ${limits.span.low}'
++	grown  int    = limits.enlarge(limits.size)
++	shrunk int    = lessen(3)
++	spare  int    = limits.spare.high
++}
+diff --git a/vlib/v/tests/field_default_named_like_import/store/imported.v b/vlib/v/tests/field_default_named_like_import/store/imported.v
+new file mode 100644
+index 0000000000..102df86f31
+--- /dev/null
++++ b/vlib/v/tests/field_default_named_like_import/store/imported.v
+@@ -0,0 +1,14 @@
++module store
++
++import first.part
++
++const a = 4
++
++// Imported has defaults that read a module. The main module imports another one with that name.
++pub struct Imported {
++pub:
++	size int       = part.size
++	kind part.Kind = part.Kind.large
++	name string    = part.name()
++	area int       = part.twice(a)
++}
+diff --git a/vlib/v/tests/field_default_named_like_import/store/reader.v b/vlib/v/tests/field_default_named_like_import/store/reader.v
+new file mode 100644
+index 0000000000..91a9628fbe
+--- /dev/null
++++ b/vlib/v/tests/field_default_named_like_import/store/reader.v
+@@ -0,0 +1,20 @@
++module store
++
++import settings
++
++// read creates a Box in a file that imports a module with the name of a constant that another
++// file of this module declares. The import counts for this file, not for the defaults.
++pub fn read() string {
++	b := Box{}
++	return '${b.level} ${settings.level}'
++}
++
++// read_bounded creates a Bounded where a local variable has the name of the module that the
++// defaults read.
++pub fn read_bounded() string {
++	limits := Conf{
++		size: 90
++	}
++	b := Bounded{}
++	return '${b.size} ${b.count} ${limits.size}'
++}
+diff --git a/vlib/v/tests/field_default_named_like_import/store/store.v b/vlib/v/tests/field_default_named_like_import/store/store.v
+new file mode 100644
+index 0000000000..4db79ce479
+--- /dev/null
++++ b/vlib/v/tests/field_default_named_like_import/store/store.v
+@@ -0,0 +1,67 @@
++module store
++
++struct Conf {
++	size int
++}
++
++struct Settings {
++	level int
++}
++
++fn (c Conf) double() int {
++	return c.size * 2
++}
++
++const items = [1, 2, 3]
++
++const conf = Conf{
++	size: 7
++}
++
++const settings = Settings{
++	level: 5
++}
++
++const names = ['a', 'b']
++
++const top = 9
++
++pub struct Limits {
++pub:
++	max int = items.len + conf.size
++}
++
++// Box has defaults that read private constants. Each constant has the name of a module that
++// the main module imports, but this module does not.
++pub struct Box {
++	Limits
++pub:
++	count  int    = items.len
++	size   int    = conf.size
++	double int    = conf.double()
++	copy   []int  = items.clone()
++	first  int    = items.first()
++	text   string = '${items.len} ${conf.size}'
++	level  int    = settings.level
++	fixed  [2]int = [items.len, conf.size]!
++	named  int    = names.len + top
++	limits Limits = Limits{
++		max: items.len
++	}
++}
++
++@[params]
++pub struct Options {
++pub:
++	count int = items.len
++	size  int = conf.size
++}
++
++pub fn describe(o Options) string {
++	return '${o.count} ${o.size}'
++}
++
++// first_item creates a Box in its own module, which does not import `items`.
++pub fn first_item() int {
++	return Box{}.first
++}
+diff --git a/vlib/v/tests/field_default_named_like_import/v.mod b/vlib/v/tests/field_default_named_like_import/v.mod
+new file mode 100644
+index 0000000000..6a8b2a450f
+--- /dev/null
++++ b/vlib/v/tests/field_default_named_like_import/v.mod
+@@ -0,0 +1,3 @@
++Module {
++	name: 'field_default_named_like_import'
++}
+diff --git a/vlib/v/transform/struct.v b/vlib/v/transform/struct.v
+index e5cab0c436..c91db106f1 100644
+--- a/vlib/v/transform/struct.v
++++ b/vlib/v/transform/struct.v
+@@ -759,6 +759,144 @@ fn (mut t Transformer) generic_struct_init_value_type(id NodeId) u32 {
+ 	}
+ }
+ 
++// qualify_struct_default_names gives the constants and globals of a module that its field
++// defaults read their qualified names, as transform_ident_expr does in a function body, and
++// also those of the modules that it imports. A default belongs to the scope of its declaration,
++// but it is lowered or emitted where the struct is created, and there an import or a local
++// variable can have the same name.
++fn (mut t Transformer) qualify_struct_default_names() {
++	if isnil(t.tc) { return }
++	for _, info in t.structs {
++		for field in info.fields {
++			node := t.checked_node(field.default_expr) or { continue }
++			if node.kind != .ident && node.children_count == 0 { continue }
++			source_file := t.a.source_files[node.pos.id] or { continue }
++			t.qualify_default_names(field.default_expr, info.module, source_file.name, ['err'])
++		}
++	}
++}
++
++// qualify_default_names qualifies the names in `id`, a part of a field default of `file`,
++// except the names of local variables in `locals`.
++fn (mut t Transformer) qualify_default_names(id NodeId, module_name string, file string, locals []string) {
++	node := t.checked_node(id) or { return }
++	if node.kind == .ident {
++		name := node.value_text()
++		if name in locals { return }
++		if qualified := t.qualified_default_name(name, module_name) {
++			t.set_node_value(int(id), qualified)
++		}
++		return
++	}
++	// A function literal is lowered to a function of the declaring module, and the names in a
++	// query are columns.
++	if node.kind in [.fn_literal, .lambda_expr, .sql_expr, .for_in_stmt] { return }
++	first := t.checked_node(t.child(node, 0)) or { return }
++	if node.kind == .selector && first.kind == .ident && first.value_text() !in locals {
++		if name := t.imported_default_name(first.value_text(), node.value_text(), file) {
++			mut qualified := node
++			qualified.kind = .ident
++			qualified.children_count = 0
++			qualified.set_value_text(name)
++			t.set_node(int(id), qualified)
++			return
++		}
++	}
++	is_method_call := node.kind == .call && first.kind == .selector
++	mut names := locals.clone()
++	if is_method_call {
++		names << t.default_call_element_names(first, file)
++	} else if node.kind == .array_init {
++		names << ['it', 'index']
++	}
++	for i in 0 .. node.children_count {
++		child_id := t.child(node, i)
++		child := t.checked_node(child_id) or { continue }
++		if i == 0 {
++			// `f()` names a function, and `mod.name` a declaration of an import of `file`.
++			if node.kind == .call && !t.default_callee_may_be_const(child, module_name, file) {
++				continue
++			}
++			if node.kind == .selector && child.kind == .ident
++				&& t.has_file_import(file, child.value_text()) {
++				continue
++			}
++		}
++		if child.kind == .decl_assign {
++			for j in 0 .. t.multi_assign_lhs_count(child) {
++				lhs := t.checked_node(t.multi_assign_lhs_id(child, j)) or { continue }
++				names << lhs.value_text()
++			}
++		}
++		t.qualify_default_names(child_id, module_name, file, if i == 0 && is_method_call {
++			locals
++		} else {
++			names
++		})
++	}
++}
++
++// default_call_element_names returns the names of the array elements in the arguments of a call
++// of the selector `callee` in a field default of `file`: `it`, or `a` and `b` in a sort. The
++// call of a function of a module that `file` imports has none.
++fn (t &Transformer) default_call_element_names(callee Node, file string) []string {
++	base := t.checked_node(t.child(callee, 0)) or { return [] }
++	if base.kind == .ident && t.has_file_import(file, base.value_text()) { return [] }
++	return match callee.value_text() {
++		'filter', 'map', 'any', 'all', 'count' { ['it'] }
++		'sort', 'sorted' { ['a', 'b'] }
++		else { []string{} }
++	}
++}
++
++// qualified_default_name returns the qualified name of `name` when it is a constant or a
++// global of `module_name`.
++fn (t &Transformer) qualified_default_name(name string, module_name string) ?string {
++	if name.len == 0 || name.contains('.') { return none }
++	if qualifies_names(module_name) {
++		if name !in t.global_qualified_names && !t.const_selector_may_match(name) { return none }
++		qualified := '${module_name}.${name}'
++		if qualified in t.globals.ids || qualified in t.tc.const_types { return qualified }
++		return none
++	}
++	if module_name != 'builtin' && name in t.tc.const_types
++		&& t.tc.const_owner_module(name) in ['', 'main'] {
++		return 'main.${name}'
++	}
++	return none
++}
++
++// imported_default_name returns the qualified name of `alias.name` when it is a constant or a
++// global of the module that `file` imports as `alias`.
++fn (t &Transformer) imported_default_name(alias string, name string, file string) ?string {
++	if name !in t.global_qualified_names && !t.const_selector_may_match(name) { return none }
++	module_name := t.file_import_module(file, alias)?
++	qualified := '${module_name}.${name}'
++	if qualified in t.globals.ids || qualified in t.tc.const_types { return qualified }
++	return none
++}
++
++// default_callee_may_be_const reports whether the callee of a call in a field default can be
++// or contain a constant. A call of `f` or `mod.f` calls the function with that name, if there
++// is one, also when a constant has the same name.
++fn (t &Transformer) default_callee_may_be_const(callee Node, module_name string, file string) bool {
++	if callee.kind == .ident {
++		name := callee.value_text()
++		constant := t.qualified_default_name(name, module_name) or { return false }
++		return constant !in t.globals.ids
++			&& !t.is_known_fn_name(if qualifies_names(module_name) { constant } else { name })
++	}
++	if callee.kind == .selector {
++		base := t.checked_node(t.child(callee, 0)) or { return false }
++		if base.kind == .ident {
++			if name := t.imported_default_name(base.value_text(), callee.value_text(), file) {
++				return name !in t.globals.ids && !t.is_known_fn_name(name)
++			}
++		}
++	}
++	return true
++}
++
+ fn (mut t Transformer) specialize_struct_default_expr(struct_type_id u32, default_id NodeId) NodeId {
+ 	syntax := source_type_syntax(struct_type_id)
+ 	args := syntax.generic_app_args()
+diff --git a/vlib/v/transform/transform.v b/vlib/v/transform/transform.v
+index f2536fff8d..54f7298094 100644
+--- a/vlib/v/transform/transform.v
++++ b/vlib/v/transform/transform.v
+@@ -2130,6 +2130,7 @@ pub fn transform_selected_functions(mut a flat.FlatAst, tc &types.TypeChecker, s
+ 	t.skip_generics = true
+ 	t.materialize_inferred_anonymous_structs()
+ 	t.prepare()
++	t.qualify_struct_default_names()
+ 	t.collect_exclusive_closure_return_fns()
+ 	base_node_count := t.a.nodes.len
+ 	t.transformed_fns = []bool{len: t.a.nodes.len}
+@@ -5486,6 +5487,7 @@ struct DeferredBaseWrite {
+ // Returns whether function bodies were actually transformed in parallel.
+ fn (mut t Transformer) transform_all_dispatch(want_parallel bool) bool {
+ 	mut dpsw := time.new_stopwatch()
++	t.qualify_struct_default_names()
+ 	t.collect_exclusive_closure_return_fns()
+ 	t.timing_profile('  [ttime]   dsp closure ret  ${f64(dpsw.elapsed().microseconds()) / 1000.0:7.2f} ms')
+ 	dpsw.restart()

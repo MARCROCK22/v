@@ -1,0 +1,291 @@
+diff --git a/vlib/v/tests/main_type_named_like_module_type_in_generics/main_test.v b/vlib/v/tests/main_type_named_like_module_type_in_generics/main_test.v
+index 3de7832abfb3138d27650a5438ef7fd1a8913d34..a4ef64a7b5930186f8be694bee0abb490c810b3f 100644
+--- a/vlib/v/tests/main_type_named_like_module_type_in_generics/main_test.v
++++ b/vlib/v/tests/main_type_named_like_module_type_in_generics/main_test.v
+@@ -21,6 +21,48 @@ fn test_generic_interface_result_keeps_main_type_identity() {
+ 	assert namelib.sample[Json](JGen{}).x == 7
+ }
+ 
++fn (a Json) + (b Json) Json {
++	return Json{a.x + b.x}
++}
++
++fn (a Json) - (b Json) Json {
++	return Json{a.x - b.x}
++}
++
++fn test_generic_operator_result_keeps_main_type_identity() {
++	assert namelib.step(Json{1}, Json{2}).x == 4
++	assert namelib.gap(Json{1}, Json{2}).x == 2
++	assert namelib.sums(Json{1}, Json{2}).map(it.x) == [3, 1]
++	assert namelib.differ(Json{1}, Json{2})
++	assert !namelib.differ(Json{0}, Json{2})
++	assert namelib.describe(Json{1}, Json{2}).contains('x: 3')
++}
++
++fn (j Json) next() Json {
++	return Json{j.x + 1}
++}
++
++fn (j Json) positive() ?Json {
++	if j.x > 0 {
++		return j
++	}
++	return none
++}
++
++fn (j Json) score() int {
++	return j.x * 100
++}
++
++fn test_generic_method_result_keeps_main_type_identity() {
++	assert namelib.next_sum(Json{1}, Json{2}).x == 4
++	assert namelib.positive_sum(Json{1}, Json{2}).x == 3
++	assert namelib.positive_sum(Json{0}, Json{2}).x == 4
++	assert namelib.positive_next(Json{1}, Json{5}).x == 2
++	assert namelib.positive_next(Json{0}, Json{5}).x == 5
++	assert namelib.has_high_score(Json{3})
++	assert !namelib.has_high_score(Json{1})
++}
++
+ fn test_generic_array_element_keeps_main_type_identity() {
+ 	c := namelib.Config[Json]{
+ 		list: [Json{3}]
+diff --git a/vlib/v/tests/main_type_named_like_module_type_in_generics/namelib/namelib.v b/vlib/v/tests/main_type_named_like_module_type_in_generics/namelib/namelib.v
+index 4b5c862d2b5c873c204015ba4a2aebd86dbd6b04..9260af45e797a85d646d1fbc96903059dead82bc 100644
+--- a/vlib/v/tests/main_type_named_like_module_type_in_generics/namelib/namelib.v
++++ b/vlib/v/tests/main_type_named_like_module_type_in_generics/namelib/namelib.v
+@@ -22,6 +22,51 @@ pub fn sample[T](g Gen[T]) T {
+ 	return g.draw() or { panic(err) }
+ }
+ 
++pub fn step[T](a T, b T) T {
++	mut c := a + b
++	c += b
++	return c - a
++}
++
++pub fn gap[T](a T, b T) T {
++	return (a + b) - a
++}
++
++pub fn sums[T](a T, b T) []T {
++	mut list := [a + b]
++	list << a
++	return list
++}
++
++pub fn differ[T](a T, b T) bool {
++	return a + b != b
++}
++
++pub fn describe[T](a T, b T) string {
++	return '${a + b}'
++}
++
++pub fn next_sum[T](a T, b T) T {
++	c := a.next()
++	return c + b
++}
++
++pub fn positive_sum[T](a T, b T) T {
++	c := a.positive() or { b }
++	return c + b
++}
++
++pub fn positive_next[T](a T, b T) T {
++	if c := a.positive() {
++		return c.next()
++	}
++	return b
++}
++
++pub fn has_high_score[T](a T) bool {
++	return a.score() in 250 .. 400
++}
++
+ pub fn (c Config[T]) index() T {
+ 	return c.list[0]
+ }
+@@ -55,3 +100,7 @@ fn nested_index[T](c Config[Config[T]]) T {
+ }
+ 
+ struct Json {}
++
++fn (j Json) score() u8 {
++	return 1
++}
+diff --git a/vlib/v/transform/expr.v b/vlib/v/transform/expr.v
+index b9f412a8457b4dca912e5fd3793c5d3eac4fb07b..0c0e467628534a23f265310edb9c4730893610b0 100644
+--- a/vlib/v/transform/expr.v
++++ b/vlib/v/transform/expr.v
+@@ -1816,10 +1816,12 @@ fn (t &Transformer) has_struct_operator_fn(struct_type_id u32, op_name string) b
+ // struct_operator_return_type supports struct operator return type handling for Transformer.
+ fn (t &Transformer) struct_operator_return_type(fn_name string) u32 {
+ 	if ret_id := t.fn_ret_types.type_id(fn_name) {
+-		return t.normalize_type_alias(ret_id)
++		return t.normalize_type_alias(t.program_operator_result(fn_name, ret_id))
+ 	}
+ 	if !isnil(t.tc) {
+-		if ret := t.tc.fn_ret_types[fn_name] { return t.normalize_type_alias(ret.source_type_id()) }
++		if ret := t.tc.fn_ret_types[fn_name] {
++			return t.normalize_type_alias(t.program_operator_result(fn_name, ret.source_type_id()))
++		}
+ 	}
+ 	if fn_name.contains('.') {
+ 		receiver := fn_name.all_before_last('.')
+@@ -1833,6 +1835,36 @@ fn (t &Transformer) struct_operator_return_type(fn_name string) u32 {
+ 	return 0
+ }
+ 
++// program_operator_result keeps the result `ret_id` of an operator of the program (`Point.+`) a
++// type of the program. It is spelled without a module, so in a generic function of a module it
++// would be read as the type of that module with the same name.
++fn (t &Transformer) program_operator_result(fn_name string, ret_id u32) u32 {
++	if fn_name.index_u8(`.`) != fn_name.last_index_u8(`.`) { return ret_id }
++	return t.program_result_type(ret_id)
++}
++
++// program_call_result keeps the result `ret_id` of the function `name` a type of the program if the
++// program declares the function. A generic function of a module calls a method of the program so.
++fn (t &Transformer) program_call_result(name string, ret_id u32) u32 {
++	if isnil(t.tc) || !qualifies_names(t.cur_module) { return ret_id }
++	decl_module, _ := t.resolved_call_decl_facts(name)
++	if decl_module !in ['', 'main'] { return ret_id }
++	return t.program_result_type(ret_id)
++}
++
++// program_result_type is the type `ret_id` of the program as the current module spells it:
++// `main.Point` if a module has a type with that name. An alias gives the type behind it then,
++// because a locked alias would not be resolved any more.
++fn (t &Transformer) program_result_type(ret_id u32) u32 {
++	locked := t.lock_colliding_main_generic_type_text(ret_id, t.cur_module)
++	if isnil(t.tc) || locked == transform_trimmed_type_id(ret_id) { return ret_id }
++	if kind := generic_type_wrapper_composition(source_type_shape(ret_id)) {
++		return flat.source_type_composition_one(kind, t.program_result_type(raw_base(ret_id)))
++	}
++	if target := t.tc.type_aliases.type_id(ret_id) { return t.program_result_type(target) }
++	return locked
++}
++
+ // infix_struct_operator_result_type
+ // supports helper handling in transform.
+ fn (t &Transformer) infix_struct_operator_result_type(node Node, lhs_type_in_id u32) u32 {
+diff --git a/vlib/v/transform/fn.v b/vlib/v/transform/fn.v
+index 7c728e6cccb5b4268a9e8d88ec749cfc7de8adde..f9a009b0f6b080688b3d65a59a9d613711526b41 100644
+--- a/vlib/v/transform/fn.v
++++ b/vlib/v/transform/fn.v
+@@ -118,6 +118,7 @@ fn (t &Transformer) resolve_call_name(node Node) string {
+ fn (t &Transformer) local_fn_decl_return_type(name string) ?u32 {
+ 	if name == '' { return none }
+ 	module_key := transform_fn_module_key(t.cur_module, name)
++	if t.is_program_method_name(name) { return none }
+ 	if ret_id := t.fn_ret_types_by_module.type_id(module_key) { return ret_id }
+ 	qname := transform_qualified_fn_name(t.cur_module, name)
+ 	// A `fn C.name()` declaration is also registered under its bare name, but it
+@@ -134,6 +135,17 @@ fn (t &Transformer) local_fn_decl_return_type(name string) ?u32 {
+ 	return none
+ }
+ 
++// is_program_method_name reports whether a call in another module has the full name of a method or
++// an operator of the program (`Point.next`). The module can have a `Point` with such a method, too.
++fn (t &Transformer) is_program_method_name(name string) bool {
++	if isnil(t.tc) || !name.contains_u8(`.`) || !qualifies_names(t.cur_module)
++		|| !t.is_known_fn_name(name) {
++		return false
++	}
++	decl_module, _ := t.resolved_call_decl_facts(name)
++	return decl_module in ['', 'main']
++}
++
+ fn (t &Transformer) local_fn_value_return_type_from_type(typ_id u32) ?u32 {
+ 	if typ_id == u32(0) { return none }
+ 	return fn_type_return_type_text(t.normalize_type_alias(typ_id))
+@@ -151,6 +163,7 @@ fn (t &Transformer) fn_value_call_return_type(node Node) ?u32 {
+ 			return ret_id
+ 		}
+ 		if local_type == 0 {
++			if t.is_program_method_name(callee.value) { return none }
+ 			if _ := t.local_fn_decl_return_type(callee.value) { return none }
+ 		}
+ 	}
+@@ -179,7 +192,11 @@ fn (t &Transformer) fn_value_call_return_type(node Node) ?u32 {
+ 		}
+ 	}
+ 	if fn_type := t.call_callee_fn_type(callee_id) {
+-		return t.semantic_type_name(fn_type.return_type)
++		ret_id := t.semantic_type_name(fn_type.return_type)
++		if callee.kind == .selector && t.program_result_type(ret_id) != ret_id {
++			return t.program_call_result(t.resolve_call_name(node), ret_id)
++		}
++		return ret_id
+ 	}
+ 	callee_type_name_id := t.node_type(callee_id)
+ 
+@@ -18045,7 +18062,7 @@ fn (t &Transformer) get_call_return_type(id NodeId, node Node) u32 {
+ 			}
+ 		}
+ 		if ret_id := t.checker_fn_return_type_name(name) {
+-			return t.call_return_type_name(ret_id, node)
++			return t.call_return_type_name(t.program_call_result(name, ret_id), node)
+ 		}
+ 	}
+ 	if qualifies_names(t.cur_module)
+@@ -18056,7 +18073,7 @@ fn (t &Transformer) get_call_return_type(id NodeId, node Node) u32 {
+ 		}
+ 	}
+ 	if ret_id := t.fn_ret_types.type_id(name) {
+-		return t.call_return_type_name(ret_id, node)
++		return t.call_return_type_name(t.program_call_result(name, ret_id), node)
+ 	}
+ 	return 0
+ }
+@@ -18247,7 +18264,9 @@ fn (t &Transformer) resolved_call_return_tables_unchanged(cache &ResolvedCallDec
+ // node only to tell whether the callee is an identifier spelled like the resolved
+ // name (form 1), like its last component (form 2), or no identifier (form 0).
+ // Everything else it reads is the current file and module and the signature and
+-// type tables, which the cache records and compares on every use.
++// type tables, which the cache records and compares on every use. The result of a
++// function of the program is spelled for the first specialization that asks for it:
++// `Color` or `main.Color`, which are the same type.
+ @[direct_array_access]
+ fn (t &Transformer) resolved_call_declared_return_slot(name string, node Node) int {
+ 	if isnil(t.resolved_call_decl_cache) || name.len == 0 || node.value.len != 0
+@@ -18370,7 +18389,7 @@ fn (t &Transformer) resolved_call_declared_return_type(name string, node Node) ?
+ 	}
+ 	if ret_id := t.checker_fn_return_type_name(name) {
+ 		if ret_id !in [flat.source_type_unknown, flat.source_type_void] {
+-			candidate_source_id_5 := t.call_return_type_name_in_module(ret_id, node, decl_module)
++			candidate_source_id_5 := t.call_return_type_name_in_module(t.program_call_result(name, ret_id), node, decl_module)
+ 			if decl_type_is_usable(candidate_source_id_5) { return candidate_source_id_5 }
+ 		}
+ 	}
+diff --git a/vlib/v/transform/if.v b/vlib/v/transform/if.v
+index 6c3ca371d7f5041240daf3ef9bb5da653ce7c94e..8618019a113aadc67ac396080f52ee5de64d4fa3 100644
+--- a/vlib/v/transform/if.v
++++ b/vlib/v/transform/if.v
+@@ -541,7 +541,7 @@ fn (mut t Transformer) optional_result_expr_type_name(id NodeId) u32 {
+ 			if name := t.tc.resolved_call_name(id) {
+ 				if ret := t.tc.fn_ret_types[name] {
+ 					if ret_name_id := t.optional_type_name_from_type(ret) {
+-						return ret_name_id
++						return t.program_call_result(name, ret_name_id)
+ 					}
+ 				}
+ 			}
+diff --git a/vlib/v/transform/or.v b/vlib/v/transform/or.v
+index 0d89c428b0d520d7a7fb9ff7741f84db13835962..d4ac64c12b1cb0c70fbcb4eda02ac9910a56d0f7 100644
+--- a/vlib/v/transform/or.v
++++ b/vlib/v/transform/or.v
+@@ -1241,9 +1241,9 @@ fn (t &Transformer) call_declared_return_type_text(id NodeId) ?u32 {
+ 	if ret_id := t.tc.fn_ret_type_texts.type_id(name) {
+ 		resolved := t.tc.fn_signature_type(name, ret_id)
+ 		if resolved !is types.Unknown && resolved !is types.Void {
+-			return resolved.source_type_id()
++			return t.program_call_result(name, resolved.source_type_id())
+ 		}
+-		return ret_id
++		return t.program_call_result(name, ret_id)
+ 	}
+ 	short_name := name.all_after_last('.')
+ 	if ret_id := t.tc.fn_ret_type_texts.type_id(short_name) { return ret_id }

@@ -1,0 +1,5 @@
+import calc
+
+fn main() {
+	println(calc.get(1))
+}

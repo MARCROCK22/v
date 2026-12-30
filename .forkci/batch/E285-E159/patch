@@ -1,0 +1,56 @@
+diff --git a/vlib/v/tests/aliases/alias_primitive_operator_overloading_test.v b/vlib/v/tests/aliases/alias_primitive_operator_overloading_test.v
+index 9fda92600f921298bb5f4811c821b1b7aa1b90c9..776ff17a14797b69848819d3b38bac014ddfb126 100644
+--- a/vlib/v/tests/aliases/alias_primitive_operator_overloading_test.v
++++ b/vlib/v/tests/aliases/alias_primitive_operator_overloading_test.v
+@@ -68,3 +68,36 @@ fn test_alias_voidptr_operator_overloading() {
+ 	assert typeof(c).name == 'AF_ARRAY'
+ 	assert typeof(y).name == 'AF_ARRAY'
+ }
++
++type Money = int
++
++fn (a Money) + (b Money) Money {
++	return Money(int(a) + int(b) + 10)
++}
++
++fn (a Money) - (b Money) Money {
++	return Money(int(a) - int(b) - 21)
++}
++
++fn (a Money) < (b Money) bool {
++	return int(a) > int(b)
++}
++
++fn add_then_subtract[T](a T, b T) T {
++	c := a + b
++	return c - a
++}
++
++fn sum_is_less[T](a T, b T) bool {
++	sum := (a + b)
++	return sum < a
++}
++
++fn test_generic_fn_keeps_alias_of_operator_result() {
++	a := Money(1)
++	b := Money(2)
++	assert int(add_then_subtract(a, b)) == -9
++	assert sum_is_less(a, b)
++	assert add_then_subtract(1, 2) == 2
++	assert !sum_is_less(1, 2)
++}
+diff --git a/vlib/v/transform/monomorphize.v b/vlib/v/transform/monomorphize.v
+index f745a6e6d8882cf746b99bd4c5fb5e1524fedc34..8beae79bb9cbda1412768d1c12ebe4e5c78e69c0 100644
+--- a/vlib/v/transform/monomorphize.v
++++ b/vlib/v/transform/monomorphize.v
+@@ -12536,6 +12536,10 @@ fn (t &Transformer) generic_clone_decl_alias_type(id NodeId) u32 {
+ 			return raw_base(wrapped)
+ 		}
+ 	}
++	// The operator of an alias or a struct can return an alias, which can have operators too.
++	if result := t.raw_infix_operator_decl_return_type(node) {
++		return t.lock_colliding_main_generic_type_text(result, t.cur_module)
++	}
+ 	if raw_id := t.raw_var_type_for_expr(id) {
+ 		if t.generic_type_text_contains_alias(raw_id, t.cur_module) { return raw_id }
+ 	}

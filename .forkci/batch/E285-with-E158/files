@@ -1,0 +1,7 @@
+vlib/v/tests/alias_of_main_named_like_module_type/alias_of_main_named_like_module_type_test.v
+vlib/v/tests/alias_of_main_named_like_module_type/units/units.v
+vlib/v/tests/aliases/alias_primitive_operator_overloading_test.v
+vlib/v/transform/expr.v
+vlib/v/transform/fn.v
+vlib/v/transform/monomorphize.v
+vlib/v/transform/type_propagation.v

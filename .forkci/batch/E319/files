@@ -1,0 +1,5 @@
+vlib/v/gen/c/fn.v
+vlib/v/tests/fns/fn_value_named_like_print_fn/calc/calc.v
+vlib/v/tests/fns/fn_value_named_like_print_fn/fn_value_named_like_print_fn_test.v
+vlib/v/tests/fns/fn_value_named_like_print_fn/v.mod
+vlib/v/transform/fn.v

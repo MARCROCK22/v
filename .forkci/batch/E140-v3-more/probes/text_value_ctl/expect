@@ -1,0 +1,7 @@
+MyPoint{
+    x: 1
+}|MyPoint{
+    x: 3
+}|MyPoint{
+    x: 1
+}

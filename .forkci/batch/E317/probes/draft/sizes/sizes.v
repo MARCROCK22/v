@@ -1,0 +1,5 @@
+module sizes
+
+pub fn twice(n int) int {
+	return n * 2
+}
