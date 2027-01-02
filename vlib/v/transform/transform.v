@@ -313,6 +313,7 @@ mut:
 	var_type_indices                    map[string]int
 	var_type_cache                      &VarTypeIndexCache = unsafe { nil }
 	refined_node_types                  map[int]u32
+	replaced_alias_types                map[int]u32 // of the nodes that a copy replaces, for inference
 	fn_value_locals                     map[string]string
 	mut_param_values                    map[string]bool
 	fixed_array_param_values            map[string]bool
@@ -8514,6 +8515,7 @@ fn (mut t Transformer) transform_string_interp_part(child_id NodeId) NodeId {
 	if format == '' {
 		if folded := t.try_fold_comptime_array_str(expr_id) { return folded }
 	}
+	source_type := t.source_container_type(expr_id)
 	// route a value `match`/`if` interpolation operand ...
 	mut transformed := t.transform_value_operand(expr_id)
 	// The source annotation remains `?T` inside `if value != none`, but the
@@ -8653,6 +8655,7 @@ fn (mut t Transformer) transform_string_interp_part(child_id NodeId) NodeId {
 		// borrowed aggregate must be cloned (or was already rejected) by the checker.
 		transformed = t.clone_borrowed_projection(expr_id, transformed, typ)
 	}
+	typ = t.type_with_element_aliases(expr_id, typ, source_type)
 	return t.wrap_formatted_string_conversion(transformed, typ, format)
 }
 
@@ -13655,7 +13658,8 @@ fn (mut t Transformer) bind_mut_scalar_param(param Node) bool {
 	}
 	declared := if is_pointer_type(param.typ) { raw_base(param.typ) } else { param.typ }
 	if !t.is_scalar_value_type(declared) { return false }
-	t.set_var_type_with_raw(param.value_text(), t.normalize_type_alias(declared), declared)
+	raw_declared := t.alias_type_in_scope(declared)
+	t.set_var_type_with_raw(param.value_text(), t.normalize_type_alias(declared), raw_declared)
 	return true
 }
 
@@ -13950,7 +13954,7 @@ fn (mut t Transformer) transform_fn_body(fn_idx int) {
 			}
 		}
 		if typ != 0 {
-			t.set_var_type_with_raw(child.value_text(), typ, raw_source_typ)
+			t.set_var_type_with_raw(child.value_text(), typ, t.alias_type_in_scope(raw_source_typ))
 			if !child.is_mut && child.op != .amp && !child_type_shape.has(.mutable_type)
 				&& !child_type_shape.has(.shared_type) {
 				t.set_var_immutable(child.value_text(), true)
@@ -15146,6 +15150,7 @@ fn (mut t Transformer) transform_dump_expr(node Node) NodeId {
 	if node.children_count == 0 { return t.make_empty() }
 	child_id := t.unwrap_parens(t.first_child(node))
 	mut typ := t.node_type(child_id)
+	source_type := t.source_container_type(child_id)
 	mut has_active_smartcast := false
 	dump_smartcasts := t.smartcasts_for_expr(child_id)
 	if dump_smartcasts.len > 0 {
@@ -15256,7 +15261,7 @@ fn (mut t Transformer) transform_dump_expr(node Node) NodeId {
 		value_text := if child_node.kind == .none_expr {
 			t.make_string_literal('none')
 		} else {
-			t.dump_value_string(value, typ)
+			t.dump_value_string(value, t.type_with_element_aliases(child_id, typ, source_type))
 		}
 		mut path := t.cur_file
 		mut line := 0
@@ -21298,6 +21303,10 @@ fn (mut t Transformer) transform_decl_assign_body(id NodeId, node Node) []NodeId
 						raw_typ = op_raw_typ
 					}
 				}
+				if raw_typ == typ
+					&& rhs.kind in [.call, .cast_expr, .or_expr, .if_expr, .match_stmt] {
+					raw_typ = t.type_with_element_aliases(rhs_id, typ, t.source_container_type(rhs_id))
+				}
 				// `mut items := []shared T{}`: the checker's type has no `shared` element
 				// modifier, but the elements are lock wrappers, also in closures capturing it.
 				if rhs.kind in [.array_init, .array_literal]
@@ -21308,6 +21317,12 @@ fn (mut t Transformer) transform_decl_assign_body(id NodeId, node Node) []NodeId
 						elem := t.resolve_imported_type_name(inner) or { inner }
 						raw_typ = array_of(flat.source_type_composition_one(.shared_type, elem))
 					}
+				}
+				if t.active_specialization_main_types.len == 0
+					|| !t.active_specialization_main_types[alias_type_base_name(raw_typ)] {
+					// The value of a call, a `match` or an `unsafe` block can still have the bare
+					// name. In an instance for that type of main, it can be that type.
+					raw_typ = t.alias_type_in_scope(raw_typ)
 				}
 				if node.value_text() == 'shared' || node.value_text().starts_with('shared:') {
 					clean_raw_id := t.trimmed_type_id(raw_typ)
@@ -24679,7 +24694,8 @@ fn (mut t Transformer) restore_shadowed_smartcast_state(name string, base_smartc
 //
 // For a comparison (`assert got == want`), the lowered operands are appended as the
 // last two children, and `node.value` gets `assert_infix_values_marker`, followed by
-// the source spans of both operands, so that a failed assert can report them.
+// the source spans of both operands, so that a failed assert can report them. Their types follow
+// when an alias in one of them has its own `str` method: see assert_operand_named_type.
 fn (mut t Transformer) transform_assert_stmt(id NodeId, node Node) []NodeId {
 	if node.value == flat.fn_contract_runtime_marker && !isnil(t.tc) && t.tc.is_prod {
 		return []NodeId{}
@@ -24712,6 +24728,10 @@ fn (mut t Transformer) transform_assert_stmt(id NodeId, node Node) []NodeId {
 		lhs_pos := t.a.nodes[lhs_id].pos
 		rhs_pos := t.a.nodes[rhs_id].pos
 		operand_spans = '${lhs_pos.offset}:${lhs_pos.end}:${rhs_pos.offset}:${rhs_pos.end}'
+		lhs_type := t.assert_operand_named_type(lhs_id)
+		rhs_type := t.assert_operand_named_type(rhs_id)
+		t.mark_alias_str_methods_used(lhs_type)
+		t.mark_alias_str_methods_used(rhs_type)
 		pending_start := t.pending_stmts.len
 		saved_watch := t.assert_watch
 		saved_drops := t.assert_drops.clone()
@@ -24730,6 +24750,10 @@ fn (mut t Transformer) transform_assert_stmt(id NodeId, node Node) []NodeId {
 			if rhs := t.assert_report_operand(rhs_id, results[1], pending_start) {
 				operands << lhs
 				operands << rhs
+				if lhs_type != 0 || rhs_type != 0 {
+					operand_spans += ':' + t.assert_operand_type_name(lhs, lhs_type)
+					operand_spans += ':' + t.assert_operand_type_name(rhs, rhs_type)
+				}
 			}
 		}
 	} else {
@@ -24817,6 +24841,55 @@ fn (mut t Transformer) assert_reports_operands(cond Node) bool {
 		|| t.operand_hoists_value_branch(t.child(cond, 1))
 	t.assert_operand_scan = saved_scan
 	return !hoists
+}
+
+// assert_operand_named_type returns the type of an assert operand as the source names it, like
+// `[]Id`, when the `str` method of an alias in it makes the text of the value, or 0. It is read
+// before the operand is lowered to a `[]int`.
+fn (mut t Transformer) assert_operand_named_type(id NodeId) u32 {
+	typ := t.node_type(id)
+	named := t.type_with_element_aliases(id, typ, t.source_container_type(id))
+	if t.type_uses_alias_str_method(named) { return named }
+	mut alias := t.raw_alias_type_for_expr(id)
+	if alias == 0 {
+		// After `o != none` the variable still has the type `?Id`.
+		alias = t.raw_var_type_for_expr(id) or { u32(0) }
+	}
+	alias = t.decl_param_type_in_module(alias, t.cur_module)
+	return t.type_naming_str_aliases(alias, typ) or { u32(0) }
+}
+
+// mark_alias_str_methods_used keeps the `str` methods of the aliases in the operand type `typ`.
+// In an instance of a generic function, the scan for used functions saw only `T`.
+fn (mut t Transformer) mark_alias_str_methods_used(typ u32) {
+	mut seen := []u32{}
+	t.mark_alias_str_methods_used_inner(typ, mut seen)
+}
+
+fn (mut t Transformer) mark_alias_str_methods_used_inner(typ u32, mut seen []u32) {
+	clean := t.trimmed_type_id(typ)
+	if clean == 0 { return }
+	shape := source_type_shape(clean)
+	if shape.has(.map_type) {
+		t.mark_alias_str_methods_used_inner(t.map_key_type(clean), mut seen)
+		t.mark_alias_str_methods_used_inner(t.map_value_type(clean), mut seen)
+	} else if shape.has(.array_type) || shape.has(.optional) || shape.has(.pointer) {
+		t.mark_alias_str_methods_used_inner(raw_base(clean), mut seen)
+	} else if shape.has(.leading_bracket) {
+		t.mark_alias_str_methods_used_inner(fixed_array_elem_type(clean), mut seen)
+	} else if clean !in seen && t.is_type_alias_name(clean) {
+		seen << clean
+		if _ := t.alias_custom_str_method_name(clean) { return }
+		if _, target := t.lookup_str_alias(clean) {
+			t.mark_alias_str_methods_used_inner(target, mut seen)
+		}
+	}
+}
+
+// assert_operand_type_name returns the name of `named` for the lowered assert operand `id`. The
+// comparison can convert an operand, like an `Id` to a sum type: such a value is not an `Id`.
+fn (mut t Transformer) assert_operand_type_name(id NodeId, named u32) string {
+	return source_type_name(t.type_naming_str_aliases(named, t.node_type(id)) or { return '' })
 }
 
 // transform_watched_assert_operand transforms an operand of the assert comparison
@@ -24966,7 +25039,17 @@ fn (mut t Transformer) transform_value_operand(id NodeId) NodeId {
 			typ = t.resolve_expr_type(id)
 		}
 		if is_nonvoid_type(typ) {
-			return t.materialize_scalar_select_operand(t.transform_expr_for_type(id, typ))
+			named := if type_has_elements(typ) {
+				t.type_with_element_aliases(id, typ, t.source_container_type(id))
+			} else {
+				typ
+			}
+			value := t.materialize_scalar_select_operand(t.transform_expr_for_type(id, typ))
+			if named != typ {
+				temporary := t.checked_node(t.unwrap_parens(value)) or { return value }
+				if temporary.kind == .ident { t.name_container_variable(temporary.value, named) }
+			}
+			return value
 		}
 	}
 	return t.transform_expr(id)
@@ -25754,6 +25837,7 @@ fn (mut t Transformer) transform_call_expr_inner(id NodeId, source_node Node) No
 			// `items[next()].update(match ...)` or `apply(mut items[next()], match ...)`); an rvalue
 			// is spilled by value. Applies to method calls and plain function calls alike. Stable
 			// operands are left for the re-dispatch to transform once.
+			call_type_args := t.inferred_call_type_args(id, node)
 			mut changed := false
 			mut new_fn_id := original_fn_id
 			if is_method {
@@ -25911,6 +25995,9 @@ fn (mut t Transformer) transform_call_expr_inner(id NodeId, source_node Node) No
 				t.a.children << new_fn_id
 				t.a.children << new_args
 				new_call_id := t.rebuild_expr(node, .call, node.typ, call_start, node.children_count)
+				if call_type_args.len > 0 {
+					t.set_node_call_type_args(int(new_call_id), call_type_args)
+				}
 				if !isnil(t.tc) {
 					if resolved := t.tc.resolved_call_name(id) {
 						t.set_generated_resolved_call(new_call_id, resolved)
@@ -31564,7 +31651,9 @@ fn (t &Transformer) raw_decl_type_for_rhs(rhs_id NodeId, rhs Node, fallback_id u
 	if rhs.kind == .cast_expr && rhs.source_value_id() != 0 && !isnil(t.tc) {
 		syntax := source_type_syntax(rhs.source_value_id())
 		alias_id := syntax.pointer_base()
-		if t.tc.type_aliases.contains(alias_id) { return rhs.source_value_id() }
+		if t.tc.type_aliases.contains(alias_id) {
+			return t.alias_type_in_scope(rhs.source_value_id())
+		}
 		if !is_dotted_type(alias_id) && t.cur_module.len > 0 && t.cur_module != 'main'
 			&& t.cur_module != 'builtin' {
 			qname := type_in_module(t.cur_module, alias_id)
@@ -31579,7 +31668,7 @@ fn (t &Transformer) raw_decl_type_for_rhs(rhs_id NodeId, rhs Node, fallback_id u
 	}
 	if rhs.kind == .struct_init && rhs.source_value_id() != 0 && !isnil(t.tc) {
 		if t.tc.type_aliases.contains(source_type_id(rhs.value_text())) {
-			return rhs.source_value_id()
+			return t.alias_type_in_scope(rhs.source_value_id())
 		}
 		if !is_dotted_type(rhs.source_value_id()) && t.cur_module.len > 0 && t.cur_module != 'main'
 			&& t.cur_module != 'builtin' {
@@ -31707,13 +31796,15 @@ fn generic_receiver_params_of_method_name(name string) []u32 {
 // caller_return_type_text is the return type `ret` of the function `name`, written
 // as the current module names it. `ret` keeps the spelling of the module that declares
 // the function, where `ID` is the alias `m.ID`; in another module that bare `ID` has
-// none of the methods of `m.ID`, like its `str`. A generic function keeps its text:
+// none of the methods of `m.ID`, like its `str`. In `m` a bare `ID` can be an alias of
+// main, so it gets the module name there, too. A generic function keeps its text:
 // its type parameters are resolved at the call.
 fn (t &Transformer) caller_return_type_text(name string, ret_id u32) u32 {
 	decl_file := t.tc.fn_type_files[name] or { return ret_id }
 	decl_module := t.tc.fn_type_modules[name] or { t.tc.file_modules[decl_file] or { return ret_id } }
-	if decl_module == t.cur_module || name.contains('[') || name in t.tc.fn_generic_params {
-		return ret_id
+	if name.contains('[') || name in t.tc.fn_generic_params { return ret_id }
+	if decl_module == t.cur_module {
+		return t.alias_type_in_decl_scope(ret_id, decl_module, decl_file)
 	}
 	resolved := t.tc.fn_signature_type(name, ret_id)
 	if resolved is types.Unknown || resolved is types.Void { return ret_id }
@@ -32495,16 +32586,7 @@ fn (t &Transformer) const_key_for_expr(id NodeId, module_name string, file strin
 // const_entry_type_name supports const entry type name handling for Transformer.
 fn (t &Transformer) const_entry_type_name(name string, typ types.Type) ?u32 {
 	tname_id := t.normalize_type_alias(typ.source_type_id())
-	if is_known_type(tname_id) {
-		if t.is_fixed_array_type(tname_id) {
-			if expr_id := t.tc.const_exprs[name] {
-				if t.node_value(expr_id).kind == .call {
-					return array_of(fixed_array_elem_type(tname_id))
-				}
-			}
-		}
-		return tname_id
-	}
+	if is_known_type(tname_id) { return tname_id }
 	if name.ends_with('.scanner_matcher') {
 		mod_name := name.all_before_last('.')
 		return source_type_id('${mod_name}.KeywordsMatcherTrie')
@@ -33209,6 +33291,7 @@ fn (mut t Transformer) instantiate_match_variant_body(id NodeId, subject string,
 	if !isnil(t.tc) {
 		t.tc.note_generated_ownership_copy(id, copied)
 	}
+	t.keep_alias_of_replaced_node(id, copied)
 	return copied
 }
 

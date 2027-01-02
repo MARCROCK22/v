@@ -21,6 +21,29 @@ fn test_failed_assert_reports_operand_values() {
 	assert lines[3] == 'V panic: Assertion failed...', result.output
 }
 
+// test_failed_assert_prints_aliases_with_their_str_method checks that a failed assert prints an
+// alias like `println` does, see https://github.com/vlang/v/issues/39080 .
+fn test_failed_assert_prints_aliases_with_their_str_method() {
+	result := run_assert_failure_source('alias_values.v')
+	assert result.exit_code == 0, result.output
+	output := result.output.replace('\r\n', '\n')
+	assert output.contains('   left value: x = [Id(1)]\n  right value: [Id(9)]\n'), output
+	assert output.contains('   left value: list() = [Id(1)]\n  right value: [Id(8)]\n'), output
+	assert output.contains('   left value: y = Id(1)\n  right value: Id(9)\n'), output
+	assert output.contains('   left value: y = Id(1)\n  right value: 7\n'), output
+	assert output.contains('   left value: key = Id(2)\n  right value: Key(3) = Id(3)\n'), output
+	assert output.contains("   left value: entries = {'a': Id(4)}\n"), output
+	assert output.contains("{'a': Id(5)}\n"), output
+	assert output.contains('   left value: level = level 5\n  right value: Level(6) = level 6\n'), output
+	assert output.contains('   left value: ids = 2 ids\n  right value: Ids([1]) = 1 ids\n'), output
+	assert output.contains('   left value: plain = [1]\n  right value: [Plain(2)] = [2]\n'), output
+	assert output.contains('   left value: o = Id(4)\n  right value: Id(10)\n'), output
+
+	generic := run_assert_failure_source('alias_values_generic.v')
+	assert generic.exit_code == 1, generic.output
+	assert generic.output.replace('\r\n', '\n').contains('   left value: [x] = [Id(1)]\n  right value: [y] = [Id(2)]\n'), generic.output
+}
+
 fn test_failed_assert_reports_operands_with_hidden_calls_once() {
 	result := run_operator_assert_case('hidden')
 	assert result.exit_code == 0, result.output
@@ -150,6 +173,7 @@ fn test_failed_asserts_in_test_files_report_case_values() {
 	assert reports['test_struct_operands'].contains('     Left value (len: 26): `Point{\n    x: 1\n    y: 2\n}`\n    Right value (len: 26): `Point{\n    x: 1\n    y: 3\n}`\n'), output
 	assert reports['test_string_order'].contains('     Left value (len: 3): `abc`\n    Right value (len: 3): `xyz`\n'), output
 	assert reports['test_array_operands'].contains('     Left value (len: 3): `[3]`\n    Right value (len: 6): `[1, 2]`\n'), output
+	assert reports['test_alias_operands'].contains('     Left value (len: 7): `[Id(1)]`\n    Right value (len: 14): `[Id(2), Id(3)]`\n'), output
 	assert reports['test_message_without_values'].contains("    assert ok, 'ok is false'\n        Message: ok is false\n"), output
 	assert reports['check_answer'].contains(': fn check_answer\n   > assert x == 42\n     Left value (len: 1): `1`\n'), output
 

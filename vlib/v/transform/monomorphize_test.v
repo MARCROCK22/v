@@ -462,6 +462,117 @@ fn test_composite_generic_inference_still_expands_direct_alias() {
 	assert flat.source_type_name(t.generic_composite_inference_alias_type(flat.source_type_id('Distances'), 'main')) == '[]int'
 }
 
+fn test_generic_inference_keeps_the_aliases_inside_of_an_alias() {
+	mut a := flat.FlatAst.new()
+	mut tc := types.TypeChecker.new(&a)
+	for name, target in {
+		'Id':       'int'
+		'IdHolder': 'Holder[Id]'
+		'Again':    'IdHolder'
+		'Ids':      '[]Id'
+		'IdRef':    '&Id'
+		'Change':   'fn (Id) Id'
+		'IntAlias': 'Holder[int]'
+	} {
+		tc.type_aliases.set_id(flat.source_type_id(name), flat.source_type_id(target))
+	}
+	mut t := new_transformer(mut a, &tc, map[string]bool{})
+	t.build_generic_alias_name_index()
+	for name, expected in {
+		'IdHolder': 'Holder[Id]'
+		'Again':    'Holder[Id]'
+		'Ids':      '[]Id'
+		'IntAlias': 'Holder[int]'
+		'Id':       'int'
+	} {
+		assert flat.source_type_name(t.generic_composite_inference_alias_type(flat.source_type_id(name), 'main')) == expected
+	}
+	for row in [
+		// parameter, argument, `T`
+		['Holder[T]', 'IdHolder', 'Id'],
+		['Holder[T]', 'Again', 'Id'],
+		['Holder[T]', '&IdHolder', 'Id'],
+		['&Holder[T]', '&IdHolder', 'Id'],
+		['Holder[T]', 'IntAlias', 'int'],
+		['[]Holder[T]', '[]IdHolder', 'Id'],
+		['[]T', 'Ids', 'Id'],
+		['[][]T', '[]Ids', 'Id'],
+		['?[]T', '?Ids', 'Id'],
+		['?[]T', 'Ids', 'Id'],
+		['map[string][]T', 'map[string]Ids', 'Id'],
+		['fn (T) T', 'Change', 'Id'],
+		// An alias that a plain `T` is matched with is `T` itself.
+		['T', 'Ids', 'Ids'],
+		['[]T', '[]Ids', 'Ids'],
+		['&T', '&Ids', 'Ids'],
+		['&T', 'Ids', 'Ids'],
+		['&T', 'IdRef', 'Id'],
+		['?T', 'Ids', 'Ids'],
+		['?T', '&Ids', '&Ids'],
+	] {
+		mut inferred := map[string]u32{}
+		t.infer_generic_type_args(flat.source_type_id(row[0]), flat.source_type_id(row[1]), mut inferred)
+		assert flat.source_type_name(inferred['T']) == row[2], '${row[0]} with ${row[1]}'
+	}
+}
+
+fn test_the_type_with_more_aliases_is_the_one_that_was_declared() {
+	mut a := flat.FlatAst.new()
+	mut tc := types.TypeChecker.new(&a)
+	for name, target in {
+		'Number':      'int'
+		'Score':       'Number'
+		'ScoreHolder': 'Holder[Score]'
+		'Callback':    'fn (int) int'
+	} {
+		tc.type_aliases.set_id(flat.source_type_id(name), flat.source_type_id(target))
+	}
+	mut t := new_transformer(mut a, &tc, map[string]bool{})
+	t.build_generic_alias_name_index()
+	for row in [
+		// candidate, inferred type, result
+		['Score', 'int', 'Score'],
+		['Score', 'Number', 'Score'],
+		['Number', 'Score', 'Score'],
+		['int', 'Score', 'Score'],
+		['Number', 'int', 'Number'],
+		['[]Score', '[]int', '[]Score'],
+		['[]Score', '[]Number', '[]Score'],
+		['map[string]Score', 'map[string]Number', 'map[string]Score'],
+		['?Score', '?int', '?Score'],
+		['Holder[Score]', 'Holder[int]', 'Holder[Score]'],
+		['Holder[Number]', 'Holder[Score]', 'Holder[Score]'],
+		['ScoreHolder', 'Holder[int]', 'ScoreHolder'],
+		['Callback', 'fn (int) int', 'Callback'],
+		// Another type is not a spelling of the inferred one.
+		['Score', 'string', 'string'],
+		['Score', '[]int', '[]int'],
+		['[]Score', 'int', 'int'],
+		['Holder[Score]', 'Holder[string]', 'Holder[string]'],
+	] {
+		result := t.type_with_more_aliases(flat.source_type_id(row[0]), flat.source_type_id(row[1]), 'main')
+		assert flat.source_type_name(result) == row[2], '${row[0]} for ${row[1]}'
+	}
+	score := flat.source_type_id('Score')
+	assert t.type_with_more_aliases(score, 0, 'main') == score
+	assert t.type_with_more_aliases(0, score, 'main') == score
+}
+
+fn test_generic_inference_keeps_the_module_of_the_aliases_inside_of_an_alias() {
+	mut a := flat.FlatAst.new()
+	mut tc := types.TypeChecker.new(&a)
+	tc.type_aliases.set_id(flat.source_type_id('Id'), flat.source_type_int)
+	tc.type_alias_modules[flat.source_type_id('Id')] = 'main'
+	tc.type_aliases.set_id(flat.source_type_id('Ids'), flat.source_type_id('[]Id'))
+	tc.type_alias_modules[flat.source_type_id('Ids')] = 'main'
+	tc.type_aliases.set_id(flat.source_type_id('callee.Id'), flat.source_type_string)
+	tc.type_alias_modules[flat.source_type_id('callee.Id')] = 'callee'
+	mut t := new_transformer(mut a, &tc, map[string]bool{})
+	t.build_generic_alias_name_index()
+	structure := t.inference_alias_structure(flat.source_type_id('main.Ids'), 'callee') or { u32(0) }
+	assert flat.source_type_name(structure) == '[]main.Id'
+}
+
 fn test_concrete_generic_fn_alias_call_expands_multi_return_signature() {
 	mut a := flat.FlatAst.new()
 	callee_id := a.add_node(flat.Node{

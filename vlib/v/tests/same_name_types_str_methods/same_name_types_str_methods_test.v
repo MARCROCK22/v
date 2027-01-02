@@ -99,3 +99,43 @@ fn test_module_code_keeps_its_own_sum_type_named_like_a_program_interface() {
 	held := Any(1)
 	assert held is int
 }
+
+// `withstr` has its own aliases `Label` and `Width`. Its code must not use these two.
+type Label = string
+
+fn (l Label) str() string {
+	return 'main-label'
+}
+
+type Width = int
+
+fn (w Width) str() string {
+	return 'main-width'
+}
+
+struct MainTag {
+	k int
+}
+
+fn test_module_code_uses_its_own_alias_named_like_a_program_alias() {
+	for s in withstr.label_texts() {
+		assert s == 'withstr-label-7'
+	}
+	for s in withstr.width_texts() {
+		assert s == 'withstr-width-8'
+	}
+	for s in withstr.texts_of_label_values(7) {
+		assert s == 'withstr-label-7'
+	}
+	assert withstr.width_text() == 'withstr-width-8 withstr-width-9'
+	assert withstr.mut_width_texts() == ['withstr-width-8', 'withstr-width-8', 'withstr-width-9']
+	assert withstr.label_in_generic(MainTag{ k: 1 }) == 'withstr-label-7'
+	item := withstr.item_text()
+	assert item.contains('label: withstr-label-7'), item
+	assert item.contains('width: withstr-width-8'), item
+	box := withstr.generic_box_text()
+	assert box.contains('label: withstr-label-7'), box
+	x := Label('x')
+	assert '${x}' == 'main-label'
+	assert '${Width(1)}' == 'main-width'
+}

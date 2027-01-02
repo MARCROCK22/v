@@ -2549,7 +2549,8 @@ fn (t &Transformer) normalize_type_alias_chain(typ_id u32) u32 {
 	if current == typ_id { return typ_id }
 	mut seen := map[u32]bool{}
 	seen[typ_id] = true
-	for {
+	// Two aliases that name each other in containers give a new type in each step.
+	for _ in 0 .. 64 {
 		if current in seen { break }
 		seen[current] = true
 		next := t.normalize_type_alias(current)
@@ -3403,13 +3404,19 @@ fn (mut t Transformer) materialize_array_callback(id NodeId, prefix string) (Nod
 // array_receiver_raw_elem_type is the element type of the receiver of the array method
 // `fn_node` as the source names it, when that is an alias of `elem_type`: `UUID` for a
 // `[]UUID`, whose elements are lowered as `[16]u8`. An element bound with the alias keeps
-// the methods of the alias, like its own `str`. Otherwise it is `elem_type`.
-fn (t &Transformer) array_receiver_raw_elem_type(fn_node Node, elem_type_id u32) u32 {
+// the methods of the alias, like its own `str`. It is also a container whose text uses the
+// `str` method of an alias, like `[]UUID` for a `[][]UUID`. Otherwise it is `elem_type`.
+fn (mut t Transformer) array_receiver_raw_elem_type(fn_node Node, elem_type_id u32) u32 {
 	if fn_node.children_count == 0 { return elem_type_id }
 	receiver := t.first_child(fn_node)
 	mut raw := t.raw_var_type_for_expr(receiver) or { u32(0) }
-	source_id := t.array_literal_alias_expr_id(receiver)
-	source := t.node_value(source_id)
+	mut source_id := t.array_literal_alias_expr_id(receiver)
+	mut source := t.node_value(source_id)
+	if source.kind == .postfix && source.children_count > 0 {
+		// The elements of `[a, b]!` are the ones of `[a, b]`.
+		source_id = t.first_child(source)
+		source = t.node_value(source_id)
+	}
 	if source.kind == .array_literal {
 		// Literal receivers may already have a lowered []int/[]u8 annotation.
 		// Recover their declared alias before selecting its methods/operators.
@@ -3421,18 +3428,41 @@ fn (t &Transformer) array_receiver_raw_elem_type(fn_node Node, elem_type_id u32)
 		raw = t.raw_checker_node_type(receiver)
 	}
 	raw = t.trim_pointer_type(raw)
-	raw_elem := if is_array_type(raw) {
+	// The type of a call can lack the alias, or still name a type parameter.
+	lowered := if t.is_fixed_array_type(raw) { raw } else { array_of(elem_type_id) }
+	named := t.type_with_element_aliases(receiver, lowered, raw)
+	if named != lowered { raw = named }
+	mut raw_elem := if is_array_type(raw) {
 		t.array_elem_type(raw)
 	} else if has_shape(raw, .leading_bracket) {
 		fixed_array_elem_type(raw)
 	} else {
 		u32(0)
 	}
-	if raw_elem == 0 || raw_elem == elem_type_id || !t.is_type_alias_name(raw_elem)
-		|| t.normalize_type_alias(raw_elem) != t.normalize_type_alias(elem_type_id) {
-		return elem_type_id
+	if raw_elem == 0 || raw_elem == elem_type_id
+		|| (!t.is_type_alias_name(raw_elem) && !t.type_uses_alias_str_method(raw_elem))
+		|| t.normalize_type_alias_chain(raw_elem) != t.normalize_type_alias_chain(elem_type_id) {
+		raw_elem = elem_type_id
 	}
-	return raw_elem
+	// The types of a lowered receiver, as `h.all()` of a `Holder[Id]`, do not have the alias.
+	return t.receiver_elem_type_with_aliases(receiver, raw_elem)
+}
+
+// keep_receiver_elem_alias keeps the alias that the elements of the receiver of the array method
+// `fn_node` have. The receiver is lowered before its elements are bound, and then `h.all()[1..]` of
+// a `Holder[Id]` is only a `[]int`.
+fn (mut t Transformer) keep_receiver_elem_alias(fn_node Node, receiver_type u32) {
+	if t.skip_generics || isnil(t.tc) { return }
+	elem := if is_array_type(receiver_type) {
+		raw_base(receiver_type)
+	} else if t.is_fixed_array_type(receiver_type) {
+		fixed_array_elem_type(receiver_type)
+	} else {
+		u32(0)
+	}
+	// The type of the elements of a call in a generic function can be unknown until it is lowered.
+	raw_elem := t.array_receiver_raw_elem_type(fn_node, elem)
+	if raw_elem != 0 { t.keep_alias_type(t.first_child(fn_node), array_of(raw_elem)) }
 }
 
 fn (mut t Transformer) transform_array_predicate(predicate_id NodeId, default_elem_name string, elem_type_id u32, raw_elem_type_id u32, prefix string) (string, NodeId, []NodeId, []NodeId) {
@@ -3793,6 +3823,10 @@ fn (mut t Transformer) lower_array_map_call(node Node, fn_node Node, base_type_i
 		t.pointer_value_lvalues[elem_name] = true
 		t.pointer_value_rvalues[elem_name] = true
 	}
+	// A callback after this `map` needs the alias that the mapped values have.
+	keeps_alias := map_fn_name.len == 0 && !map_expr_is_fn_value && !map_callback_allocates_closure
+		&& !has_bound_method_array && !t.skip_generics && !isnil(t.tc)
+	mut mapped_alias_type := if keeps_alias { t.mapped_alias_type(mapped_source) } else { u32(0) }
 	mapped_expr := if map_fn_name.len > 0 {
 		t.make_call_typed(map_fn_name, [t.make_ident(elem_name)], result_elem_type)
 	} else if map_expr_is_fn_value || map_callback_allocates_closure {
@@ -3815,6 +3849,9 @@ fn (mut t Transformer) lower_array_map_call(node Node, fn_node Node, base_type_i
 		t.transform_expr_for_type(mapped_source, result_elem_type)
 	} else {
 		t.transform_expr(mapped_source)
+	}
+	if keeps_alias && mapped_alias_type == 0 {
+		mapped_alias_type = t.lowered_type_with_aliases(mapped_expr)
 	}
 	if mapper_takes_elem_address {
 		if had_pointer_value_lvalue {
@@ -3974,10 +4011,23 @@ fn (mut t Transformer) lower_array_map_call(node Node, fn_node Node, base_type_i
 	}
 	t.pending_stmts << prefix
 	result := t.make_ident_typed(out_name, out_type)
+	if mapped_alias_type != 0 { t.keep_alias_type(result, array_of(mapped_alias_type)) }
 	if has_bound_method_array {
 		t.bound_method_arrays[t.bound_method_array_key(out_name)] = bound_method_info
 	}
 	return result
+}
+
+// mapped_alias_type returns the type with an alias of the value that a `map` gives, from before it is
+// lowered, and 0 without one. The type of a generic call is known only when the call is lowered.
+fn (mut t Transformer) mapped_alias_type(id NodeId) u32 {
+	node := t.checked_node(id) or { return 0 }
+	typ := if is_call(node) {
+		t.array_call_type_with_aliases(node, 0)
+	} else {
+		t.argument_type_with_aliases(id, t.cur_module)
+	}
+	return if t.generic_type_text_contains_alias(typ, t.cur_module) { typ } else { u32(0) }
 }
 
 // autofree_array_map_value_needs_clone reports whether autofree must clone a mapped value
@@ -6378,6 +6428,7 @@ fn (mut t Transformer) substitute_ident(id NodeId, name string, replacement stri
 		if t.a.nodes[new_id].typ == 0 {
 			t.annotate(new_id, node.typ)
 		}
+		t.keep_alias_of_replaced_node(id, new_id)
 		return new_id
 	}
 	if node.kind == .sizeof_expr && node.children_count == 0 && node.value_text() == name {
@@ -6406,7 +6457,9 @@ fn (mut t Transformer) substitute_ident(id NodeId, name string, replacement stri
 					arg
 				}
 			}
-			return t.copy_node_with_children(Node{ ...node, is_mut: false }, new_children)
+			copy_id := t.copy_node_with_children(Node{ ...node, is_mut: false }, new_children)
+			t.keep_alias_of_replaced_node(id, copy_id)
+			return copy_id
 		}
 	}
 	if node.children_count == 0 { return id }
@@ -6425,7 +6478,33 @@ fn (mut t Transformer) substitute_ident(id NodeId, name string, replacement stri
 		t.array_dsl_multitype_depth -= int(multitype)
 	}
 	copy_id := t.copy_node_with_children(Node{ ...node, is_mut: false }, new_children)
+	t.keep_alias_of_replaced_node(id, copy_id)
 	return copy_id
+}
+
+// keep_alias_of_replaced_node keeps the type that the checker recorded for the node `id`, if it has
+// an alias, for the node that takes its place, as `it` or `it + it` in the body of a callback. The
+// checker does not know the new node, and its lowered type does not have the alias, that the
+// inference of a call with this argument needs.
+fn (mut t Transformer) keep_alias_of_replaced_node(id NodeId, new_id NodeId) {
+	if t.skip_generics || isnil(t.tc) || new_id == id { return }
+	mut typ := t.replaced_alias_types[int(id)] or { u32(0) }
+	if typ == 0 {
+		if checked := t.tc.expr_type(id) {
+			typ = checked.source_type_id()
+		} else if t.a.nodes[id].kind == .ident {
+			// The checker has no type for a node of an instance of a generic function.
+			typ = t.a.nodes[id].typ
+		}
+	}
+	t.keep_alias_type(new_id, typ)
+}
+
+// keep_alias_type keeps `typ`, if it has an alias, as the type of the node `id` for inference.
+fn (mut t Transformer) keep_alias_type(id NodeId, typ u32) {
+	if t.generic_type_text_contains_alias(typ, t.cur_module) {
+		t.replaced_alias_types[int(id)] = typ
+	}
 }
 
 fn (mut t Transformer) substitute_ident_expr(id NodeId, name string, replacement NodeId) NodeId {
@@ -6463,6 +6542,7 @@ fn (mut t Transformer) substitute_ident_expr(id NodeId, name string, replacement
 	if !isnil(t.tc) {
 		t.tc.note_generated_ownership_copy(id, copy_id)
 	}
+	t.keep_alias_of_replaced_node(id, copy_id)
 	return copy_id
 }
 
@@ -7130,6 +7210,11 @@ fn (mut t Transformer) make_array_compare_sort_stmt(base NodeId, elem_type_id u3
 // array_sort_less_expr supports array sort less expr handling for Transformer.
 fn (mut t Transformer) array_sort_less_expr(cur NodeId, prev NodeId, elem_type_id u32, raw_elem_type_id u32, cmp_id NodeId) NodeId {
 	if cmp_id >= 0 {
+		if !t.skip_generics {
+			// The checker has no type for the parameters of a lambda in `sorted`.
+			t.keep_alias_type(cur, raw_elem_type_id)
+			t.keep_alias_type(prev, raw_elem_type_id)
+		}
 		cmp_node := t.node_value(cmp_id)
 		if cmp_node.kind == .lambda_expr && cmp_node.children_count >= 3 {
 			if cmp := t.array_sort_lambda_expr(cmp_node, cur, prev, elem_type_id, elem_type_id) {
@@ -7339,9 +7424,10 @@ fn (mut t Transformer) substitute_array_sort_vars_named(id NodeId, a_name string
 	if id < 0 || (a_name.len == 0 && b_name.len == 0) { return id }
 	node := t.node_value(id)
 	if node.kind == .ident {
-		if node.value == a_name { return a_expr }
-		if node.value == b_name { return b_expr }
-		return id
+		if node.value != a_name && node.value != b_name { return id }
+		elem := if node.value == a_name { a_expr } else { b_expr }
+		t.keep_alias_of_replaced_node(id, elem)
+		return elem
 	}
 	if node.children_count == 0 { return id }
 	mut body_a_name := a_name
@@ -7401,7 +7487,7 @@ fn (mut t Transformer) substitute_array_sort_vars_named(id NodeId, a_name string
 	}
 	start := t.a.children.len
 	t.a.children << children
-	return t.a.add_node(Node{
+	copy_id := t.a.add_node(Node{
 		kind:           node.kind
 		op:             op
 		children_start: start
@@ -7412,6 +7498,8 @@ fn (mut t Transformer) substitute_array_sort_vars_named(id NodeId, a_name string
 		payload:        if node.payload != 0 { node.clone_owned().payload } else { u32(0) }
 		typ:            node.typ
 	})
+	t.keep_alias_of_replaced_node(id, copy_id)
+	return copy_id
 }
 
 // make_index_assign builds make index assign data for transform.

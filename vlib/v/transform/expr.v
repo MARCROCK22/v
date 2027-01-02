@@ -1444,6 +1444,221 @@ fn (t &Transformer) raw_alias_type_for_expr(id NodeId) u32 {
 	return 0
 }
 
+// source_container_type returns the checker's type of a container value that is about to be
+// lowered: `[]Id`, of which the lowered node only keeps `[]int`.
+fn (t &Transformer) source_container_type(id NodeId) u32 {
+	if isnil(t.tc) { return 0 }
+	node := t.checked_node(id) or { return 0 }
+	typ := if node.kind == .ident && t.raw_var_type(node.value) != 0 {
+		// Without a record, as in a generic instance, the checker looks the name up in a scope
+		// that is not the one of this variable.
+		t.tc.type_name(t.tc.expr_type_reference(id) or { return 0 })
+	} else {
+		t.raw_checker_node_type(id)
+	}
+	return if type_has_elements(typ) { typ } else { u32(0) }
+}
+
+fn type_has_elements(typ u32) bool {
+	shape := source_type_shape(if is_pointer_type(typ) { raw_base(typ) } else { typ })
+	return shape.has(.leading_bracket) || shape.has(.map_type) || shape.has(.optional)
+}
+
+// type_with_element_aliases returns the container type `typ` of the value of `id` as the source
+// names it, when an alias in it has its own `str` method: `[]Id` for a value that is lowered as
+// `[]int`. `source_type` is the source_container_type of `id` from before it was lowered.
+fn (mut t Transformer) type_with_element_aliases(id NodeId, typ u32, source_type u32) u32 {
+	if isnil(t.tc) { return typ }
+	if !type_has_elements(typ) { return t.narrowed_type_with_str_alias(id, typ) }
+	mut value_id := id
+	mut node := t.checked_node(id) or { return typ }
+	for node.kind in [.paren, .or_expr] && node.children_count > 0 {
+		value_id = t.first_child(node)
+		node = t.checked_node(value_id) or { return typ }
+	}
+	mut named := u32(0)
+	if node.kind == .call {
+		// In a generic function the checker's type can belong to another instance.
+		named = t.raw_generic_call_return_type(value_id, node)
+	} else if sc := t.find_smartcast_for_expr(value_id) {
+		named = t.smartcast_target_type(sc)
+	}
+	return t.type_naming_str_aliases(named, typ) or {
+		t.type_naming_str_aliases(source_type, typ) or {
+			t.type_naming_str_aliases(t.operand_container_type(value_id), typ) or { typ }
+		}
+	}
+}
+
+// narrowed_type_with_str_alias returns the alias of a value that a check like `v is Id` or
+// `o != none` narrows, when the alias has its own `str` method. `typ` is the type that it names.
+fn (mut t Transformer) narrowed_type_with_str_alias(id NodeId, typ u32) u32 {
+	if t.smartcast_stack.len == 0 { return typ }
+	sc := t.find_smartcast_for_expr(id) or { return typ }
+	named := if sc.sum_type_name == option_unwrap_marker_id {
+		t.operand_container_type(id)
+	} else {
+		t.smartcast_target_type(sc)
+	}
+	return t.type_naming_str_aliases(named, typ) or { typ }
+}
+
+// operand_container_type returns the type of a container value from what it is made of: the
+// variable, the function that is called, the last value of a branch or the receiver of a builtin
+// method. The checker has no type for these nodes in a generic instance.
+fn (mut t Transformer) operand_container_type(id NodeId) u32 {
+	node := t.checked_node(id) or { return 0 }
+	if node.kind in [.ident, .selector] { return t.declared_place_type(id) }
+	if node.children_count == 0 { return 0 }
+	match node.kind {
+		.cast_expr {
+			return t.decl_param_type_in_module(node.source_value_id(), t.cur_module)
+		}
+		.prefix {
+			// A captured `mut n` is read as `*n`.
+			if node.op != .mul { return 0 }
+			return t.operand_container_type(t.first_child(node))
+		}
+		.paren, .or_expr, .expr_stmt {
+			return t.operand_container_type(t.first_child(node))
+		}
+		.block {
+			return t.operand_container_type(t.last_child(node))
+		}
+		.if_expr {
+			return if node.children_count > 1 {
+				t.operand_container_type(t.child(node, 1))
+			} else {
+				u32(0)
+			}
+		}
+		.call {
+			generic := t.raw_generic_call_return_type(id, node)
+			if generic != 0 { return generic }
+			if declared := t.raw_call_decl_return_type(id, node) {
+				return t.decl_param_type_in_module(declared, t.cur_module)
+			}
+			return t.builtin_method_container_type(node)
+		}
+		else {
+			return 0
+		}
+	}
+}
+
+// declared_place_type returns the type of a variable or a field as its declaration names it. A
+// bare `Id` in a declaration of an imported module is not the `Id` of main.
+fn (t &Transformer) declared_place_type(id NodeId) u32 {
+	node := t.checked_node(id) or { return 0 }
+	if node.kind == .ident {
+		return t.decl_param_type_in_module(t.raw_var_type(node.value), t.cur_module)
+	}
+	if node.kind != .selector { return 0 }
+	raw := t.raw_selector_field_type(id) or { return 0 }
+	owner := t.trim_pointer_type(t.original_expr_type(t.first_child(node)))
+	if !is_dotted_type(owner) { return raw }
+	return t.decl_param_type_in_module(raw, t.cur_module)
+}
+
+// builtin_method_container_type returns the type of `a.reverse()` or `m.values()` as the type of
+// the receiver names it.
+fn (mut t Transformer) builtin_method_container_type(call Node) u32 {
+	callee := t.first_child_node(call)
+	if callee.kind != .selector || callee.children_count == 0
+		|| callee.value !in ['clone', 'filter', 'keys', 'repeat', 'reverse', 'sorted', 'values'] {
+		return 0
+	}
+	receiver := t.trim_pointer_type(t.operand_container_type(t.first_child(callee)))
+	if receiver == 0 { return 0 }
+	if method := t.resolve_receiver_method_for_type(receiver, callee.value) {
+		if !is_builtin_collection_resolved_call(method) { return 0 }
+	}
+	if is_map_type(receiver) {
+		return match callee.value {
+			'keys' { array_of(t.map_key_type(receiver)) }
+			'values' { array_of(t.map_value_type(receiver)) }
+			'clone' { receiver }
+			else { u32(0) }
+		}
+	}
+	return if is_array_type(receiver) { receiver } else { u32(0) }
+}
+
+// type_naming_str_aliases returns the part of `candidate` that is `typ` written with an alias
+// that has its own `str` method. `candidate` can still have the option or reference around it.
+fn (mut t Transformer) type_naming_str_aliases(candidate u32, typ u32) ?u32 {
+	if candidate == 0 { return none }
+	mut named := t.trimmed_type_id(candidate)
+	for has_shape(named, .shared_type) && !has_shape(typ, .shared_type) {
+		named = t.trimmed_type_id(raw_base(named))
+	}
+	if is_pointer_type(named) && !is_pointer_type(typ) {
+		named = raw_base(named)
+	}
+	if has_shape(named, .optional) && !has_shape(typ, .optional) {
+		named = t.optional_base_type(named)
+	}
+	if is_pointer_type(typ) && !is_pointer_type(named) {
+		named = pointer_to(named)
+	}
+	if !t.type_uses_alias_str_method(named)
+		|| t.normalize_type_alias_chain(named) != t.normalize_type_alias_chain(typ) {
+		return none
+	}
+	return named
+}
+
+// name_container_variable keeps the type `named` of the source for the variable `name`, which is
+// declared with the lowered type of the container or with a pointer to it.
+fn (mut t Transformer) name_container_variable(name string, named u32) {
+	i := t.var_type_index(name)
+	if i < 0 { return }
+	binding := t.var_types[i]
+	is_ref := is_pointer_type(binding.typ)
+	raw_typ := if is_ref && !is_pointer_type(named) { pointer_to(named) } else { named }
+	if is_ref != is_pointer_type(raw_typ) { return }
+	t.clear_node_type_memo()
+	if t.var_type_undo_active {
+		t.var_type_undo_log << VarTypeUndo{
+			index:   i
+			binding: binding
+		}
+	}
+	t.var_types[i] = VarTypeBinding{
+		...binding
+		raw_typ: raw_typ
+	}
+}
+
+// type_uses_alias_str_method reports whether the text of a value of `typ` uses the `str` method
+// of an alias.
+fn (mut t Transformer) type_uses_alias_str_method(typ u32) bool {
+	mut seen := []u32{}
+	return t.type_uses_alias_str_method_inner(typ, mut seen)
+}
+
+fn (mut t Transformer) type_uses_alias_str_method_inner(typ u32, mut seen []u32) bool {
+	clean := t.trimmed_type_id(typ)
+	if clean == 0 { return false }
+	shape := source_type_shape(clean)
+	if shape.has(.map_type) {
+		return t.type_uses_alias_str_method_inner(t.map_key_type(clean), mut seen)
+			|| t.type_uses_alias_str_method_inner(t.map_value_type(clean), mut seen)
+	}
+	if shape.has(.array_type) || shape.has(.optional) || shape.has(.pointer) {
+		return t.type_uses_alias_str_method_inner(raw_base(clean), mut seen)
+	}
+	if shape.has(.leading_bracket) {
+		return t.type_uses_alias_str_method_inner(fixed_array_elem_type(clean), mut seen)
+	}
+	// Two aliases can name each other: `type Rows = []Cells` and `type Cells = []Rows`.
+	if clean in seen || !t.is_type_alias_name(clean) { return false }
+	if _, _, _ := t.find_alias_custom_str_method(clean) { return true }
+	_, target := t.lookup_str_alias(clean) or { return false }
+	seen << clean
+	return t.type_uses_alias_str_method_inner(target, mut seen)
+}
+
 fn (t &Transformer) is_type_alias_name(type_id u32) bool {
 	if isnil(t.tc) || type_id == 0 { return false }
 	if !isnil(t.type_alias_name_cache) {
