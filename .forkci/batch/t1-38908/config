@@ -1,0 +1,7 @@
+BASE_SHA=0da3340d55c7e037675e89d7f321a7a83350362b
+BASE_RUN_CFG=53311463635
+OSES='ubuntu-24.04'
+FLAGS='default|-cc gcc|-autofree'
+NEW_PROD=0
+NEAR='vlib/v/tests/generics vlib/v/tests/aliases vlib/v/transform vlib/v/tests/arrays vlib/v/tests/builtin_maps vlib/v/tests/comptime vlib/v/tests/options vlib/v/compiler_tests/generics_and_codegen_compatibility_test.v vlib/v/compiler_tests/check_generic_instances_test.v vlib/x/json2'
+

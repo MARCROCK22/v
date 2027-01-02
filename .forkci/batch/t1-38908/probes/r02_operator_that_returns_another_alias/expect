@@ -1,0 +1,8 @@
+plain Score,Number
+plain Meters,Area
+callback Score,Number
+callback Meters,Area
+generic Score,Number
+generic callback Score,Number
+generic Meters,Area
+generic callback Meters,Area
