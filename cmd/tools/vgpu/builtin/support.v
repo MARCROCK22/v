@@ -401,6 +401,23 @@ pub fn tos(s &u8, len int) string {
 	return flagged_string(s, len, 0)
 }
 
+// borrowed_text makes the string of tos() without its bytes, for a variable of which only .str and
+// .len are used. The address of the bytes is in front of the text, as for flagged_string.
+fn borrowed_text(s &u8, len int) string {
+	if isnil(s) {
+		panic('tos(): nil string')
+	}
+	unsafe {
+		block := &u8(C.malloc(uint(19)))
+		*(&u64(voidptr(block))) = u64(s)
+		*(&i32(voidptr(block + 8))) = i32(0)
+		C.memcpy(voidptr(block + 14), voidptr(&len), 4)
+		C.memset(voidptr(block + 18), 0, 1)
+		text := voidptr(block + 18)
+		return *(&string(voidptr(&text)))
+	}
+}
+
 // tos2 returns the text up to a zero byte.
 @[unsafe]
 pub fn tos2(s &u8) string {
@@ -705,6 +722,23 @@ pub enum ArrayFlags {
 	managed
 	noscan_data
 	is_slice
+}
+
+// MessageError is the struct that other errors embed to have a message and a code.
+struct MessageError {
+pub:
+	msg  string
+	code int
+}
+
+// msg returns the message of the error.
+pub fn (err MessageError) msg() string {
+	return err.msg
+}
+
+// code returns the code of the error.
+pub fn (err MessageError) code() int {
+	return err.code
 }
 
 struct ArrayHeader {

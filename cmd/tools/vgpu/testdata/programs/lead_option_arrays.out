@@ -1,0 +1,19 @@
+a
+-
+bc
+3
+none
+some x
+some bc
+first-
+first
+205
+5
+-1
+5
+[Option('a'), Option(none), Option('bc')]
+[Option(none), Option(none), Option(none)]
+8
+5
+no element
+no index

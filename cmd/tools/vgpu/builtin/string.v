@@ -35,13 +35,16 @@ fn string_index_after(s string, p string, start int) ?int {
 	return i
 }
 
+// string_index_u8 reads the bytes at s.str, because the ones of a borrowed text are not in the string.
 fn string_index_u8(s string, c u8) int {
-	for i, x in s {
-		if x == c {
-			return i
-		}
+	if s.len <= 0 {
+		return -1
 	}
-	return -1
+	unsafe {
+		start := s.str
+		found := C.memchr(voidptr(start), i32(c), uint(s.len))
+		return if isnil(found) { -1 } else { int(u64(found) - u64(start)) }
+	}
 }
 
 fn string_last_index_u8(s string, c u8) int {

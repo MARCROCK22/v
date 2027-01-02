@@ -1,0 +1,29 @@
+call f 1
+1
+import env.g 2
+-2
+global 3 4
+global 9 0
+import env.g 2
+call made 5
+import m.made 6
+global 2 7
+import m.made 6, call made 5
+f
+false
+false
+false
+true
+false
+AnyPatch(Patch(Call{
+    name: 'made'
+    pos: 5
+}))
+AnyPatch(Global{
+    idx: 3
+    pos: 4
+})
+207
+[Value('abc'), Value(Inner(4)), Value([Inner(true), Inner(7), Inner(true)])]
+global 8 8, call f 1
+[10, 1, 20, 2, 4, 4]

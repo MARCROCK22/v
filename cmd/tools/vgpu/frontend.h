@@ -1255,6 +1255,7 @@ GPU_NOINLINE uint visible_slot(Input b, uint file, uint name, uint mod, bool qua
     uint slot = function_slot(b, name, mod, false);
     if (qualified || slot == table_size(b) || b.object[slot]) return slot;
     uint selected = selected_module(b, file, name);
+    if (!selected && word(b, name, "MessageError")) selected = library_module(b);
     return selected ? function_slot(b, name, selected, false) : slot;
 }
 
@@ -1640,6 +1641,41 @@ GPU_NOINLINE uint pair_value(Input b, LOCAL uint &i, uint file) {
     return list ? array_of(type) : type;
 }
 
+GPU_NOINLINE uint reserve_pair(Input b, uint i, uint key, uint value) {
+    GLOBAL State &st = *b.state;
+    if (st.count == st.capacity) { fail(b, i, 11); return Void; }
+    Function pair = {};
+    pair.kind = AliasPair;
+    pair.second = 1;
+    pair.result = key;
+    pair.body = value;
+    b.functions[st.count++] = pair;
+    return AliasPairMap + st.count-1;
+}
+
+// Whether the '{' at i starts a map literal whose first key is a converted literal: { u8(1): x.
+GPU bool typed_key(Input b, uint i) {
+    GLOBAL Token *t = b.tokens;
+    return t[i+1].kind == Name && t[i+2].kind == '(' && t[i+3].kind == Number && t[i+4].kind == ')' &&
+           t[i+5].kind == ':';
+}
+
+// Reserve the type of such a literal. The source does not have to spell it anywhere.
+GPU_NOINLINE void reserve_literal(Input b, uint i) {
+    GLOBAL Token *t = b.tokens;
+    uint key = numeric_type(b, i+1), value = Void;
+    // The other keys have map tags of their own.
+    if (!key || key == Int || key == I32 || key == Wide || key == U32 || key == U64 || float_type(key)) return;
+    i += 6;
+    if (t[i].kind == StringLit) value = Str;
+    else if (word(b, i, "true") || word(b, i, "false")) value = Bool;
+    else if (t[i].kind == Number) {
+        value = Int;
+        for (uint p = t[i].start; p < t[i].end; p++) if (b.src[p] == '.') return;
+    } else if (t[i].kind == Name && t[i+1].kind == '(') value = numeric_type(b, i);
+    if (value && !scalar_pair(b, key, value)) reserve_pair(b, i, key, value);
+}
+
 // Keys with their own map tags come first, so a type never has two tags.
 GPU_NOINLINE uint scalar_key_map(Input b, LOCAL uint &i, uint file, bool reserve) {
     uint at = i+2;
@@ -1653,17 +1689,7 @@ GPU_NOINLINE uint scalar_key_map(Input b, LOCAL uint &i, uint file, bool reserve
     uint value = pair_value(b, at, file);
     if (!value) return Void;
     uint type = scalar_pair(b, key, value);
-    if (!type && reserve) {
-        GLOBAL State &st = *b.state;
-        if (st.count == st.capacity) { fail(b, i, 11); return Void; }
-        Function pair = {};
-        pair.kind = AliasPair;
-        pair.second = 1;
-        pair.result = key;
-        pair.body = value;
-        b.functions[st.count++] = pair;
-        type = AliasPairMap + st.count-1;
-    }
+    if (!type && reserve) type = reserve_pair(b, i, key, value);
     if (type) i = at;
     return type;
 }
@@ -1884,16 +1910,16 @@ GPU_NOINLINE uint plain_type(Input b, LOCAL uint &i, bool external, uint file) {
     }
     bool link = !external && !rank && !map && b.tokens[i].kind == And;
     bool reference = b.tokens[i].kind == '&' || link;
-    bool optional = !external && !rank && !map && b.tokens[i].kind == '?';
+    bool optional = !external && rank < 2 && !map && b.tokens[i].kind == '?';
     if (optional) {
         i++;
-        if (word(b, i, "IError")) { i++; return OptionalError; }
-        if (word(b, i, "int")) { i++; return OptionalInt; }
-        if (word(b, i, "i64")) { i++; return OptionalWide; }
-        if (word(b, i, "u64")) { i++; return OptionalU64; }
-        if (word(b, i, "u32")) { i++; return OptionalU32; }
-        if (word(b, i, "bool")) { i++; return OptionalBool; }
-        if (word(b, i, "string")) { i++; return OptionalString; }
+        if (word(b, i, "IError")) { i++; return rank * ArrayUnit + OptionalError; }
+        if (word(b, i, "int")) { i++; return rank * ArrayUnit + OptionalInt; }
+        if (word(b, i, "i64")) { i++; return rank * ArrayUnit + OptionalWide; }
+        if (word(b, i, "u64")) { i++; return rank * ArrayUnit + OptionalU64; }
+        if (word(b, i, "u32")) { i++; return rank * ArrayUnit + OptionalU32; }
+        if (word(b, i, "bool")) { i++; return rank * ArrayUnit + OptionalBool; }
+        if (word(b, i, "string")) { i++; return rank * ArrayUnit + OptionalString; }
     } else if (map && reference) {
         if (flags >= MapSpan && (flags & MapArrayFlag)) { i = start; return Void; }
         i++;
@@ -2417,6 +2443,7 @@ GPU_NOINLINE void mark_tokens(Input b, uint file, uint tail) {
                 body = slot;
                 kinds = BodyMark;
             }
+            if (typed_key(b, i)) kinds |= IndexMark;
         } else if (kind == '}') {
             if (!depth) return;
             if (!--depth) t[body].end = i;
@@ -2810,6 +2837,11 @@ GPU_NOINLINE void reserve_instances(Input b, bool records) {
         if (file_tag(b, file) & EmbedTag) continue;
         Marks marks = file_marks(b, file, start);
         for (uint i = start; (i = next_mark(b, marks, i, IndexMark)) != ~0u && t[i].kind; i++) {
+            if (t[i].kind == '{' && typed_key(b, i)) {
+                reserve_literal(b, i);
+                if (st.error) return;
+                continue;
+            }
             if (t[i].kind != Name || t[i+1].kind != '[') continue;
             if (t[i+2].kind == Name && word(b, i, "map")) {
                 uint cursor = i;
@@ -4267,6 +4299,8 @@ GPU_NOINLINE void declaration_header(Input b, LOCAL Declaring &d) {
         if (!overlay && t[i].kind == Name && b.src[t[i].start] >= 'A' && b.src[t[i].start] <= 'Z' &&
             (t[i+1].kind == '}' || t[i+1].kind == Name || t[i+1].kind == '=')) {
             uint inner = read_type(b, i, false, file);
+            if (!inner && word(b, i, "MessageError") && !library_module(b)) // declared by the builtin module
+                return request_triple(b, 0, 0, b.files[st.file_count] + 1);
             if (record_ref(inner)) {
                 // Embed a reference alias with a named constant default.
                 if (t[i].kind != '=' || t[i+1].kind != Name || word(b, i+1, "nil") ||
@@ -5122,6 +5156,7 @@ GPU void index_program(Input b) {
                         uint type = read_type(b, i, false, file);
                         if (!signed_type(type) && !unsigned_type(type) && !float_type(type) &&
                             type != Bool && type != Str && !string_alias(type) && !enum_type(type) && !array_type(type) &&
+                            !(sum_value(type) && type != decl.result) &&
                             !(type >= Record && type < Reference)) return fail(b, at, 18);
                         if (decl.argc == 32) return fail(b, at, 11);
                         for (uint j = 0; j < decl.argc; j++)

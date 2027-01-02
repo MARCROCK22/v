@@ -3751,13 +3751,22 @@ GPU void type_id(LOCAL Builder &c, uint type, uint reg) {
     emit(c, 0x72a00000 | ((id >> 16) << 5) | reg);
 }
 
+// The slot of msg() or code() for an error struct: its own method or the one of the struct that it
+// embeds, which has the same address. An empty slot stands for the property of Error.
+GPU_NOINLINE uint error_method(Input b, uint type, bool code) {
+    uint slot = function_slot(b, Token{}, MethodScope + record_id(type), false, code ? "code" : "msg");
+    uint inner = slot == table_size(b) || b.object[slot] ? uint(Void) : embedded_type(b, type);
+    if (inner < Record || inner >= Reference) return slot; // a reference is not at the start
+    return function_slot(b, Token{}, MethodScope + record_id(inner), false, code ? "code" : "msg");
+}
+
 // The struct embeds Error or has both methods of IError.
 GPU_NOINLINE bool error_struct(Input b, uint type) {
     if (type < Record || type >= ArrayUnit) return false;
     uint owner = record_id(type);
     if (b.functions[owner].attributes & EmbedsError) return true;
     for (uint j = 0; j < 2; j++) {
-        uint slot = function_slot(b, Token{}, MethodScope + owner, false, j ? "code" : "msg");
+        uint slot = error_method(b, type, j);
         if (slot == table_size(b) || !b.object[slot]) return false;
     }
     return true;
@@ -3766,8 +3775,8 @@ GPU_NOINLINE bool error_struct(Input b, uint type) {
 // An IError holds two values, two optional method addresses, its type and the struct. For an
 // overridden property the value is its receiver. Defer the call until read.
 GPU_NOINLINE uint box_error(LOCAL Builder &c) {
-    if (!error_struct(c.b, c.type)) return 18;
-    uint owner = record_id(c.type);
+    uint type = c.type;
+    if (!error_struct(c.b, type)) return 18;
     emit(c, Push); // receiver
     emit(c, 0x52800600); // mov w0, #48
     library_call(c, CallMalloc);
@@ -3776,7 +3785,7 @@ GPU_NOINLINE uint box_error(LOCAL Builder &c) {
     type_id(c, c.type, 3);
     emit(c, 0xa9020823); // stp x3, x2, [x1, #32]
     for (uint j = 0; j < 2; j++) {
-        uint slot = function_slot(c.b, Token{}, MethodScope + owner, false, j ? "code" : "msg");
+        uint slot = error_method(c.b, type, j);
         if (slot == table_size(c.b)) return 11;
         if (c.b.object[slot]) {
             uint fn = c.b.object[slot]-1;
@@ -6820,9 +6829,23 @@ GPU_NOINLINE uint sum_field(LOCAL Builder &c, uint want) {
     bool uniform = true;
     for (uint pass = 0; pass < 2; pass++) {
         uint exits = 0;
-        for (uint j = 0; j < count; j++) {
+        for (uint j = 0, k = 0, outer = 0; j < count; j++) {
             if (!(mask & (1u << j))) continue;
-            uint variant = b.code[b.functions[sum_id(sum)].base+j], offset = 0;
+            // A variant that is a sum has the field if all its variants do. Only one level is supported.
+            uint variant = b.code[b.functions[sum_id(sum)].base+j], tag = j, offset = 0;
+            uint inner = sum_value(variant) ? b.functions[sum_id(variant)].argc : 0u;
+            if (inner) {
+                if (pass && !k) {
+                    emit(c, 0x7100003f | (j << 10)); // cmp w1, #tag
+                    outer = c.pc;
+                    emit(c, 0x54000001); // b.ne next
+                    emit(c, 0xf9400001); // ldr x1, [x0]
+                    emit(c, 0xf9400400); // ldr x0, [x0, #8]
+                }
+                variant = b.code[b.functions[sum_id(variant)].base+k];
+                tag = k;
+                uniform = false;
+            }
             if (variant < Record || variant >= Reference) return 9;
             uint type = field_type(b, variant, c.i+1, offset, false, c.file);
             bool nested = type && offset >= EmbeddedOffset && offset != UnionOffset && record_ref(embedded_type(b, variant));
@@ -6833,20 +6856,23 @@ GPU_NOINLINE uint sum_field(LOCAL Builder &c, uint want) {
                 if (!field) { field = type; first = place | uint(nested) << 31; }
                 if (field != type) return 9;
                 uniform = uniform && first == (place | uint(nested) << 31);
-                continue;
+            } else {
+                uint next = 0;
+                if (!uniform) {
+                    emit(c, 0x7100003f | (tag << 10)); // cmp w1, #tag
+                    next = c.pc;
+                    emit(c, 0x54000001); // b.ne next
+                }
+                load_field(c, type, field_place(c, variant, offset));
+                if (uniform) break;
+                uint site = c.pc;
+                emit(c, exits);
+                exits = site;
+                if (!c.error) b.code[next] |= (c.pc - next) << 5;
             }
-            uint next = 0;
-            if (!uniform) {
-                emit(c, 0x7100003f | (j << 10)); // cmp w1, #tag
-                next = c.pc;
-                emit(c, 0x54000001); // b.ne next
-            }
-            load_field(c, type, field_place(c, variant, offset));
-            if (uniform) break;
-            uint site = c.pc;
-            emit(c, exits);
-            exits = site;
-            if (!c.error) b.code[next] |= (c.pc - next) << 5;
+            if (inner && ++k < inner) { j--; continue; }
+            if (inner && pass && !c.error) b.code[outer] |= (c.pc - outer) << 5;
+            k = 0;
         }
         if (!pass) {
             if (!field) return 9;
@@ -8047,6 +8073,77 @@ GPU_NOINLINE void own_record(LOCAL Builder &c, uint type, int slot, uint offset)
     own_box(c, type, true); // so the next write does not copy it again
 }
 
+// Give the slot at x4 its own box of a sum. Leave the box in x0 and its tag in x2.
+GPU_NOINLINE void own_sum(LOCAL Builder &c) {
+    emit(c, Push | 4);
+    emit(c, 0x52800200); // mov w0, #16
+    library_call(c, CallMalloc);
+    emit(c, Pop | 4);
+    emit(c, 0xf9400081); // ldr x1, [x4]
+    emit(c, 0xa9400c22); // ldp x2, x3, [x1]
+    emit(c, 0xa9000c02); // stp x2, x3, [x0]
+    emit(c, 0xf9000080); // str x0, [x4]
+}
+
+// The target is the field at the token that all variants of a sum share. Copies of the sum keep
+// their value, so the slot at x0 gets a new box with a new struct. Leave the address of the field in
+// x0. Without code, only find the type. A variant can be a sum itself, but not of other sums.
+GPU_NOINLINE uint sum_target(LOCAL Builder &c, uint sum, uint name, bool code, LOCAL uint &field) {
+    Input b = c.b;
+    Function decl = b.functions[sum_id(sum)];
+    uint exits = 0;
+    field = Void;
+    if (code) {
+        emit(c, 0xaa0003e4); // mov x4, x0
+        own_sum(c);
+    }
+    for (uint j = 0; j < decl.argc; j++) {
+        uint variant = b.code[decl.base+j], outer = 0;
+        uint inner = sum_value(variant) ? sum_id(variant) : ~0u;
+        if (code) {
+            emit(c, 0x7100005f | (j << 10)); // cmp w2, #tag
+            outer = c.pc;
+            emit(c, 0x54000001); // b.ne next
+            if (inner != ~0u) {
+                emit(c, 0x91002004); // add x4, x0, #8
+                own_sum(c);
+            }
+        }
+        for (uint k = 0; k < (inner == ~0u ? 1u : uint(b.functions[inner].argc)); k++) {
+            if (inner != ~0u) variant = b.code[b.functions[inner].base+k];
+            if (variant < Record || variant >= Reference) return 13;
+            uint offset = 0, type = field_type(b, variant, name, offset, true, c.file);
+            if (!type || (field && type != field) || offset >= EmbeddedOffset || type == AtomicSlot ||
+                pthread_slot(type) || native_record(type)) return 13;
+            field = type;
+            if (!code) continue;
+            uint next = 0;
+            if (inner != ~0u) {
+                emit(c, 0x7100005f | (k << 10)); // cmp w2, #tag
+                next = c.pc;
+                emit(c, 0x54000001); // b.ne next
+            }
+            emit(c, Push);
+            emit(c, 0xf9400400); // ldr x0, [x0, #8]
+            copy_record(c, variant);
+            emit(c, Pop | 1);
+            emit(c, 0xf9000420); // str x0, [x1, #8]
+            add_offset(c, 0, struct_layout(b, variant, LayoutFields + offset));
+            uint site = c.pc;
+            emit(c, exits);
+            exits = site;
+            if (next && !c.error) b.code[next] |= (c.pc - next) << 5;
+        }
+        if (code && !c.error) b.code[outer] |= (c.pc - outer) << 5;
+    }
+    while (exits && !c.error) {
+        uint site = exits;
+        exits = b.code[site];
+        b.code[site] = Branch | (c.pc - site);
+    }
+    return c.error;
+}
+
 // The record type that is embedded in another one, which it starts.
 GPU uint embedded_type(Input b, uint type) {
     if (type < Record || type >= ArrayUnit) return Void;
@@ -8134,6 +8231,21 @@ GPU_NOINLINE uint walk_target(LOCAL Builder &c, LOCAL Target &d, uint stop, bool
                 d.native = true;
                 i += 2;
                 if (i != d.end || derefs) return 13;
+                continue;
+            }
+            if (sum_value(type)) {
+                uint field;
+                if (code && slot >= 0) local_address(c, uint(slot));
+                else if (code) add_offset(c, 0, d.offset);
+                uint err = sum_target(c, type, i+1, code, field);
+                if (err) return err;
+                d.offset = 0;
+                d.native = storage_shift(field) < 3;
+                inlined = inline_bytes(c, field);
+                bare = !d.native && inline_array(field);
+                type = field;
+                slot = -1;
+                i += 2;
                 continue;
             }
             uint offset = 0, outer = type;
@@ -10663,6 +10775,27 @@ GPU_NOINLINE uint literal_operand(LOCAL Builder &c, LOCAL Parse &p) {
     return Again;
 }
 
+// Whether tos() at i makes a variable of which the block only uses index_u8(): x := unsafe { tos(p, n) }.
+// This finds the end of each line of a text without a copy of all that follows the line.
+GPU_NOINLINE bool searched_view(Input b, uint i) {
+    GLOBAL Token *t = b.tokens;
+    if (i < 6 || t[i-1].kind != '{' || !word(b, i-2, "unsafe") || t[i-3].kind != Declare || t[i-4].kind != Name ||
+        word(b, i-5, "mut") || t[i-5].kind == ',' || t[i+1].kind != '(') return false;
+    uint name = i-4, depth = 1;
+    i = skip_group(b, i+1);
+    if (t[i++].kind != '}') return false;
+    for (; depth && t[i].kind; i++) {
+        depth += uint(t[i].kind == '{') - uint(t[i].kind == '}');
+        if (t[i].kind != Name) { // the token of a string holds its interpolations
+            for (uint p = t[i].start; p < t[i].end; p++) if (b.src[p] == '$') return false;
+            continue;
+        }
+        if (!same(b, i, name) || t[i-1].kind == '.') continue;
+        if (t[i+1].kind != '.' || !word(b, i+2, "index_u8") || t[i+3].kind != '(') return false;
+    }
+    return true;
+}
+
 // A name of this or another module, which is not that of a variable.
 GPU_NOINLINE uint module_operand(LOCAL Builder &c, LOCAL Parse &p, uint mod, bool reference, bool qualified, bool external) {
     GLOBAL Token *t = c.b.tokens;
@@ -10810,6 +10943,10 @@ GPU_NOINLINE uint module_operand(LOCAL Builder &c, LOCAL Parse &p, uint mod, boo
     }
     if (!c.type && !(!depth && (call_statement || c.guard == BlankGuard)) && !in_fallback(ops, depth) &&
         (depth || !(c.b.functions[fn].attributes & NoReturn))) return 9;
+    if (word(c.b, c.i, "tos") && library_file(c.b, c.b.functions[fn].file) && searched_view(c.b, c.i)) {
+        fn = library_function(c, "borrowed_text", Token{});
+        if (c.error) return c.error;
+    }
     c.i += 2;
     if (t[c.i].kind != ')') {
         ops[depth++] = Operator{Invoke, fn, 0};
@@ -12345,7 +12482,12 @@ GPU_NOINLINE uint finish_element(LOCAL Builder &c, LOCAL Parse &p) {
             array.commas = OwnedPrefix;
         } else {
             c.type = element_tag(c.type);
-            if ((c.type >= 32 * ArrayUnit && !map_pointer(c.type)) || !c.type || c.type == NoneValue) return 18;
+            if ((c.type >= 32 * ArrayUnit && !map_pointer(c.type)) || !c.type) return 18;
+            bool option = array.target && optional_payload(c.b.functions, array.target);
+            if (option && c.type != array.target && box_value(c, array.target, true)) return 18;
+            if (c.type == NoneValue && !option) return 18;
+            if (option && c.type != array.target && !assignable(c.b, array.target, c.type)) return 18;
+            if (option) c.type = array.target;
             if (interface_type(array.target) && box_interface(c, array.target, true)) return 18;
             if (sum_value(array.target) && c.type != array.target && box_value(c, array.target, true)) return 18;
             if (array.target && array.target != c.type) convert_element(c, array.target);
@@ -12518,12 +12660,14 @@ GPU_NOINLINE uint finish_element(LOCAL Builder &c, LOCAL Parse &p) {
             load_u32(c, length, 2);
         } else sequence_bounds(c, bytes, false);
         emit(c, 0xeb02003f); // cmp x1, x2
-        if (!depth && c.guard == 1 && !bytes && t[c.i+1].kind == '{') {
+        bool option = !bytes && optional_payload(c.b.functions, element_type(ops[depth].target));
+        bool guard = !depth && c.guard == 1 && !bytes && t[c.i+1].kind == '{';
+        if (guard && !option) {
             guard_element(c, ops[0].target, bare);
             c.i++;
             return Again;
         }
-        bool fallback = word(c.b, c.i+1, "or") && t[c.i+2].kind == '{';
+        bool fallback = (word(c.b, c.i+1, "or") && t[c.i+2].kind == '{') || guard;
         if (index_marker(c, c.i+1)) {
             uint err = propagate(c, '!', 0x54000003, MissingItem); // b.lo success
             if (err) return err;
@@ -12531,7 +12675,7 @@ GPU_NOINLINE uint finish_element(LOCAL Builder &c, LOCAL Parse &p) {
         } else if (!fallback) {
             emit(c, 0x54000043); // b.lo in_bounds
             emit(c, 0xd4200020); // brk #1
-        } else emit(c, bytes ? 0x54000062 : 0x540000a2); // b.hs fallback
+        } else emit(c, bytes ? 0x54000062 : option ? 0x54000082 : 0x540000a2); // b.hs fallback, for an option the csel
         if (depth && ops[depth-1].kind == FieldAddress && ops[depth-1].commas && chain_end(c.b, c.i+1) && !fallback && !bytes) {
             // &(*pointer)[index]
             c.type = element_type(ops[depth].target);
@@ -12566,7 +12710,11 @@ GPU_NOINLINE uint finish_element(LOCAL Builder &c, LOCAL Parse &p) {
             c.type = element_type(ops[depth].target);
             if (!fallback) detach_fixed(c, c.i+1, c.type);
         }
-        if (fallback) {
+        if (fallback && option) {
+            // A missing element is none, and the code that follows checks the option.
+            emit(c, 0x9a9f3000); // csel x0, x0, xzr, lo (loads preserve flags)
+            emit(c, Push);
+        } else if (fallback) {
             ops[depth++] = Operator{Fallback, c.type, c.pc};
             emit(c, 0x54000003); // b.lo success (loads preserve flags)
             c.i += 2;
