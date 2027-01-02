@@ -1,0 +1,5 @@
+ids.Bag{
+    opt: Option(ids(7))
+    ptr: &ids(7)
+}
+main(a)

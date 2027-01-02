@@ -1,0 +1,271 @@
+diff --git a/vlib/v/tests/same_name_types_str_methods/same_name_types_str_methods_test.v b/vlib/v/tests/same_name_types_str_methods/same_name_types_str_methods_test.v
+index 17afa07f602a81322013792b4f65285398052245..f3a1e1e578b2a159ac13fd2acd72dace7d32a77e 100644
+--- a/vlib/v/tests/same_name_types_str_methods/same_name_types_str_methods_test.v
++++ b/vlib/v/tests/same_name_types_str_methods/same_name_types_str_methods_test.v
+@@ -99,3 +99,35 @@ fn test_module_code_keeps_its_own_sum_type_named_like_a_program_interface() {
+ 	held := Any(1)
+ 	assert held is int
+ }
++
++// `withstr` has its own aliases `Label` and `Width`. Its code must not use these two.
++type Label = string
++
++fn (l Label) str() string {
++	return 'main-label'
++}
++
++type Width = int
++
++fn (w Width) str() string {
++	return 'main-width'
++}
++
++fn test_module_code_uses_its_own_alias_named_like_a_program_alias() {
++	for s in withstr.label_texts() {
++		assert s == 'withstr-label-7'
++	}
++	for s in withstr.width_texts() {
++		assert s == 'withstr-width-8'
++	}
++	for s in withstr.texts_of_label_values(7) {
++		assert s == 'withstr-label-7'
++	}
++	assert withstr.width_text() == 'withstr-width-8 withstr-width-9'
++	item := withstr.item_text()
++	assert item.contains('label: withstr-label-7'), item
++	assert item.contains('width: withstr-width-8'), item
++	x := Label('x')
++	assert '${x}' == 'main-label'
++	assert '${Width(1)}' == 'main-width'
++}
+diff --git a/vlib/v/tests/same_name_types_str_methods/withstr/withstr.v b/vlib/v/tests/same_name_types_str_methods/withstr/withstr.v
+index 92129eb0ccf11d7d2d94c0a45983ab160c2c1ddd..859232f520c1ea16f4b723a1c96e5ed87459b1a1 100644
+--- a/vlib/v/tests/same_name_types_str_methods/withstr/withstr.v
++++ b/vlib/v/tests/same_name_types_str_methods/withstr/withstr.v
+@@ -31,3 +31,81 @@ pub enum Color {
+ pub fn (c Color) str() string {
+ 	return 'withstr-color'
+ }
++
++pub type Label = int
++
++pub fn (l Label) str() string {
++	return 'withstr-label-${int(l)}'
++}
++
++pub type Width = int
++
++pub fn (w Width) str() string {
++	return 'withstr-width-${int(w)}'
++}
++
++pub struct Item {
++pub:
++	label Label
++	width Width
++}
++
++pub fn label_texts() []string {
++	x := Label(7)
++	return ['${x}', x.str(), '${Label(7)}', Label(7).str()]
++}
++
++pub fn width_texts() []string {
++	x := Width(8)
++	return ['${x}', x.str(), '${Width(8)}', Width(8).str()]
++}
++
++pub fn item_text() string {
++	return Item{
++		label: 7
++		width: 8
++	}.str()
++}
++
++fn next_label(n int) Label {
++	return Label(n + 1)
++}
++
++fn texts_of_param(l Label) []string {
++	return ['${l}', l.str()]
++}
++
++fn texts_of_mut_param(mut l Label) []string {
++	l = Label(7)
++	return ['${l}', l.str()]
++}
++
++pub fn texts_of_label_values(seven int) []string {
++	called := next_label(6)
++	matched := match seven {
++		7 { Label(7) }
++		else { Label(1) }
++	}
++	text_of_literal_param := fn (l Label) string {
++		return '${l}'
++	}
++	mut changed := Label(1)
++	mut texts := ['${called}', called.str(), '${matched}', matched.str()]
++	texts << texts_of_param(Label(7))
++	texts << texts_of_mut_param(mut changed)
++	texts << text_of_literal_param(Label(7))
++	return texts
++}
++
++fn text_of_width(w Width) string {
++	next := next_width(w)
++	return '${w} ${next}'
++}
++
++fn next_width(w Width) Width {
++	return Width(int(w) + 1)
++}
++
++pub fn width_text() string {
++	return text_of_width(Width(8))
++}
+diff --git a/vlib/v/transform/fn.v b/vlib/v/transform/fn.v
+index 7c728e6cccb5b4268a9e8d88ec749cfc7de8adde..74e1f80ca3f32c0dc542d96fd5fabe5561913e63 100644
+--- a/vlib/v/transform/fn.v
++++ b/vlib/v/transform/fn.v
+@@ -1178,7 +1178,9 @@ fn (t &Transformer) raw_var_type_for_expr(id NodeId) ?u32 {
+ 
+ 		if typ_id != 0 { return typ_id }
+ 	}
+-	if node.kind == .cast_expr && node.source_value_id() != 0 { return node.source_value_id() }
++	if node.kind == .cast_expr && node.source_value_id() != 0 {
++		return t.alias_type_in_scope(node.source_value_id())
++	}
+ 	if node.kind == .selector {
+ 		if raw_type := t.raw_selector_field_type(id) { return raw_type }
+ 	}
+@@ -1186,6 +1188,28 @@ fn (t &Transformer) raw_var_type_for_expr(id NodeId) ?u32 {
+ 	return none
+ }
+ 
++// alias_type_in_scope returns the type that the source of the current file names with `type_id`:
++// in the module `ids` a bare `Id` is `ids.Id`, also when main has an alias `Id`.
++fn (t &Transformer) alias_type_in_scope(type_id u32) u32 {
++	// A type argument in an instance has the prefix `main.` only when the module itself declares
++	// that name. A bare name that the file imports can be the one of main.
++	file_name := if t.validating_generic_spec { '' } else { t.cur_file }
++	return t.alias_type_in_decl_scope(type_id, t.cur_module, file_name)
++}
++
++// alias_type_in_decl_scope is alias_type_in_scope for a type named in another file.
++fn (t &Transformer) alias_type_in_decl_scope(type_id u32, module_name string, file_name string) u32 {
++	if isnil(t.tc) || !qualifies_names(module_name) || is_dotted_type(type_id) { return type_id }
++	mut name_id := type_id
++	mut shape := source_type_shape(name_id)
++	for shape.has(.pointer) || shape.has(.optional) || shape.has(.mutable_type) {
++		name_id = raw_base(name_id)
++		shape = source_type_shape(name_id)
++	}
++	if !t.tc.type_aliases.contains(name_id) { return type_id }
++	return t.decl_param_type_in_scope(type_id, module_name, file_name)
++}
++
+ // raw_const_type_name_for_expr supports raw const type name for expr handling for Transformer.
+ fn (t &Transformer) raw_const_type_name_for_expr(id NodeId) ?u32 {
+ 	if id < 0 || isnil(t.tc) { return none }
+@@ -7751,6 +7775,9 @@ fn (mut t Transformer) lower_struct_str(expr NodeId, struct_type_id u32) ?NodeId
+ 	display := t.struct_string_display_name(struct_type_id)
+ 	mut result := t.make_string_literal('${display}{\n')
+ 	decl_metas := t.struct_field_decl_metas_in_module(comptime_struct_info_cache_key(info), info.module)
++	// `t.structs` has only declared structs. The field types of an instance of a generic
++	// struct can come from its type arguments, so a bare name in them can be a type of main.
++	is_module_decl := qualifies_names(info.module) && !isnil(t.tc) && struct_type_id in t.structs
+ 	for field in info.fields {
+ 		if meta := decl_metas[field.name] {
+ 			if auto_str_field_is_skipped(meta) { continue }
+@@ -7767,10 +7794,16 @@ fn (mut t Transformer) lower_struct_str(expr NodeId, struct_type_id u32) ?NodeId
+ 			field_type = field.typ
+ 			if field_type == 0 { continue }
+ 		}
++		// A bare `Id` in a struct of the module `ids` is `ids.Id`, also when main has an `Id`.
++		declared_type := if is_module_decl && t.tc.type_aliases.contains(raw_field_type) {
++			t.decl_param_type_in_module(raw_field_type, info.module)
++		} else {
++			raw_field_type
++		}
+ 		mut field_str := if field_type == struct_type_id {
+ 			t.make_string_literal('${t.struct_string_display_name(field_type)}{}')
+ 		} else {
+-			t.struct_field_str_value(t.make_selector(base, field.name, field_type), raw_field_type,
++			t.struct_field_str_value(t.make_selector(base, field.name, field_type), declared_type,
+ 				field_type, flat.source_type_query(struct_type_id).has(.c_prefix) || info.is_c_anon)
+ 		}
+ 		if raw_field_type == flat.source_type_string || raw_field_type == transform_identity_builtin_string {
+@@ -12815,7 +12848,7 @@ fn (mut t Transformer) lift_fn_literal(_id NodeId, node Node) NodeId {
+ 			param_type_id := t.lifted_mut_optional_param_view_type(param)
+ 			resolved_param_type := t.comptime_normalize_type_alias_chain(param_type_id)
+ 			resolved_param_type_shape := source_type_shape(resolved_param_type)
+-			t.set_var_type_with_raw(param.value, resolved_param_type, param_type_id)
++			t.set_var_type_with_raw(param.value, resolved_param_type, t.alias_type_in_scope(param_type_id))
+ 			if storage_type != param_type_id
+ 				&& is_pointer_type(storage_type) {
+ 				storage := raw_base(storage_type)
+diff --git a/vlib/v/transform/transform.v b/vlib/v/transform/transform.v
+index f2536fff8d4d71e8fe44d39617ccbd64452ee718..6c7ae7089ba34447923340c10c3332adb65a3eca 100644
+--- a/vlib/v/transform/transform.v
++++ b/vlib/v/transform/transform.v
+@@ -13486,7 +13486,7 @@ fn (mut t Transformer) transform_fn_body(fn_idx int) {
+ 			}
+ 		}
+ 		if typ != 0 {
+-			t.set_var_type_with_raw(child.value_text(), typ, raw_source_typ)
++			t.set_var_type_with_raw(child.value_text(), typ, t.alias_type_in_scope(raw_source_typ))
+ 			if !child.is_mut && child.op != .amp && !child_type_shape.has(.mutable_type)
+ 				&& !child_type_shape.has(.shared_type) {
+ 				t.set_var_immutable(child.value_text(), true)
+@@ -20690,6 +20690,11 @@ fn (mut t Transformer) transform_decl_assign_body(id NodeId, node Node) []NodeId
+ 						raw_typ = array_of(flat.source_type_composition_one(.shared_type, elem))
+ 					}
+ 				}
++				if t.active_specialization_main_types.len == 0 {
++					// The value of a call, a `match` or an `unsafe` block can still have the bare
++					// name. In an instance for a type of main, it can be that type.
++					raw_typ = t.alias_type_in_scope(raw_typ)
++				}
+ 				if node.value_text() == 'shared' || node.value_text().starts_with('shared:') {
+ 					clean_raw_id := t.trimmed_type_id(raw_typ)
+ 					raw_typ = (if has_shape(clean_raw_id, .shared_type) {
+@@ -30681,7 +30686,9 @@ fn (t &Transformer) raw_decl_type_for_rhs(rhs_id NodeId, rhs Node, fallback_id u
+ 	if rhs.kind == .cast_expr && rhs.source_value_id() != 0 && !isnil(t.tc) {
+ 		syntax := source_type_syntax(rhs.source_value_id())
+ 		alias_id := syntax.pointer_base()
+-		if t.tc.type_aliases.contains(alias_id) { return rhs.source_value_id() }
++		if t.tc.type_aliases.contains(alias_id) {
++			return t.alias_type_in_scope(rhs.source_value_id())
++		}
+ 		if !is_dotted_type(alias_id) && t.cur_module.len > 0 && t.cur_module != 'main'
+ 			&& t.cur_module != 'builtin' {
+ 			qname := type_in_module(t.cur_module, alias_id)
+@@ -30696,7 +30703,7 @@ fn (t &Transformer) raw_decl_type_for_rhs(rhs_id NodeId, rhs Node, fallback_id u
+ 	}
+ 	if rhs.kind == .struct_init && rhs.source_value_id() != 0 && !isnil(t.tc) {
+ 		if t.tc.type_aliases.contains(source_type_id(rhs.value_text())) {
+-			return rhs.source_value_id()
++			return t.alias_type_in_scope(rhs.source_value_id())
+ 		}
+ 		if !is_dotted_type(rhs.source_value_id()) && t.cur_module.len > 0 && t.cur_module != 'main'
+ 			&& t.cur_module != 'builtin' {
+@@ -30809,13 +30816,15 @@ fn generic_receiver_params_of_method_name(name string) []u32 {
+ // caller_return_type_text is the return type `ret` of the function `name`, written
+ // as the current module names it. `ret` keeps the spelling of the module that declares
+ // the function, where `ID` is the alias `m.ID`; in another module that bare `ID` has
+-// none of the methods of `m.ID`, like its `str`. A generic function keeps its text:
++// none of the methods of `m.ID`, like its `str`. In `m` a bare `ID` can be an alias of
++// main, so it gets the module name there, too. A generic function keeps its text:
+ // its type parameters are resolved at the call.
+ fn (t &Transformer) caller_return_type_text(name string, ret_id u32) u32 {
+ 	decl_file := t.tc.fn_type_files[name] or { return ret_id }
+ 	decl_module := t.tc.fn_type_modules[name] or { t.tc.file_modules[decl_file] or { return ret_id } }
+-	if decl_module == t.cur_module || name.contains('[') || name in t.tc.fn_generic_params {
+-		return ret_id
++	if name.contains('[') || name in t.tc.fn_generic_params { return ret_id }
++	if decl_module == t.cur_module {
++		return t.alias_type_in_decl_scope(ret_id, decl_module, decl_file)
+ 	}
+ 	resolved := t.tc.fn_signature_type(name, ret_id)
+ 	if resolved is types.Unknown || resolved is types.Void { return ret_id }
