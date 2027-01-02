@@ -1,0 +1,10 @@
+FAIL: fn main.check: assert a == Rate(2.5)
+   left value: a = 1.5%
+  right value: Rate(2.5) = 2.5%
+FAIL: fn main.check: assert a == b
+   left value: a = 1.5%
+  right value: b = 2.5%
+FAIL: fn main.check: assert [a] == [b, a]
+   left value: [a] = [1.5%]
+  right value: [b, a] = [2.5%, 1.5%]
+done

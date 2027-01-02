@@ -1,0 +1,5 @@
+   left value: o = #a
+  right value: Tag('b') = #b
+   left value: v = #a
+  right value: Tag('c') = #c
+done

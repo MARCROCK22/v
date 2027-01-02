@@ -1,0 +1,10 @@
+FAIL: fn main.check: assert a == Letter(`b`)
+   left value: a = letter a
+  right value: Letter(`b`) = letter b
+FAIL: fn main.check: assert a == b
+   left value: a = letter a
+  right value: b = letter b
+FAIL: fn main.check: assert [a] == [b, a]
+   left value: [a] = [letter a]
+  right value: [b, a] = [letter b, letter a]
+done

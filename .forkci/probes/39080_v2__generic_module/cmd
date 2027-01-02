@@ -1,0 +1,1 @@
+"$V" $F -no-memory-limit -o ./prog . && { ./prog 2>&1 | grep -aE "left value|right value|^done" | sed -E "s/^.*: FAIL: /FAIL: /"; }

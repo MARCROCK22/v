@@ -1,0 +1,28 @@
+FAIL: fn main.check: assert b.id == Id(9)
+   left value: b.id = Id(1)
+  right value: Id(9)
+FAIL: fn main.check: assert b.ids == [Id(9)]
+   left value: b.ids = [Id(2)]
+  right value: [Id(9)]
+FAIL: fn main.check: assert r.id == Id(9)
+   left value: r.id = Id(1)
+  right value: Id(9)
+FAIL: fn main.check: assert next(1) == next(2)
+   left value: next(1) = Id(2)
+  right value: next(2) = Id(3)
+FAIL: fn main.check: assert (b.id) == Id(8)
+   left value: (b.id) = Id(1)
+  right value: Id(8)
+FAIL: fn main.check: assert total == Id(7)
+   left value: total = Id(70)
+  right value: Id(7)
+FAIL: fn main.check: assert v == Id(i)
+   left value: v = Id(2)
+  right value: Id(i) = Id(0)
+FAIL: fn main.check: assert w == Id(6)
+   left value: w = Id(3)
+  right value: Id(6)
+FAIL: fn main.check: assert -n == Id(5)
+   left value: -n = Id(-4)
+  right value: Id(5)
+done

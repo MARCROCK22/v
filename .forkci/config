@@ -1,0 +1,5 @@
+BASE_SHA=0da3340d55c7e037675e89d7f321a7a83350362b
+OSES='ubuntu-24.04 windows-2025'
+FLAGS='default'
+PROBE_FLAGS='default|-autofree'
+NEW_PROD=0

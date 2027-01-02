@@ -1,0 +1,7 @@
+FAIL: fn main.check: assert x == [Id(9)]
+   left value: x = [Id(1)]
+  right value: [Id(9)]
+FAIL: fn main.check: assert y == Id(9)
+   left value: y = Id(1)
+  right value: Id(9)
+done
