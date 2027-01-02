@@ -1,0 +1,7 @@
+[Val(number 1), Val('s')]
+{'k': Val(number 2)}
+Box{     v: Val(number 3) }
+Option(Val(number 4))
+[Val(number 5)]
+[[Val(number 6)]]
+[[Val(number 6)]]
