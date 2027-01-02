@@ -32495,16 +32495,7 @@ fn (t &Transformer) const_key_for_expr(id NodeId, module_name string, file strin
 // const_entry_type_name supports const entry type name handling for Transformer.
 fn (t &Transformer) const_entry_type_name(name string, typ types.Type) ?u32 {
 	tname_id := t.normalize_type_alias(typ.source_type_id())
-	if is_known_type(tname_id) {
-		if t.is_fixed_array_type(tname_id) {
-			if expr_id := t.tc.const_exprs[name] {
-				if t.node_value(expr_id).kind == .call {
-					return array_of(fixed_array_elem_type(tname_id))
-				}
-			}
-		}
-		return tname_id
-	}
+	if is_known_type(tname_id) { return tname_id }
 	if name.ends_with('.scanner_matcher') {
 		mod_name := name.all_before_last('.')
 		return source_type_id('${mod_name}.KeywordsMatcherTrie')
