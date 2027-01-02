@@ -1,0 +1,13 @@
+FAIL: fn main.check: assert d == time.second
+   left value: d = 2.000s
+  right value: time.second = 1.000s
+FAIL: fn main.check: assert [d] == [time.minute]
+   left value: [d] = [2.000s]
+  right value: [time.minute] = [1:00.000]
+FAIL: fn main.check: assert d.milliseconds() == 1
+   left value: d.milliseconds() = 2000
+  right value: 1
+FAIL: fn main.check: assert d < 1500 * time.millisecond
+   left value: d = 2.000s
+  right value: 1500 * time.millisecond = 1.500s
+done

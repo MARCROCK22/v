@@ -1,0 +1,10 @@
+FAIL: fn main.check: assert a == Refs([1, 2])
+   left value: a = 1 refs
+  right value: Refs([1, 2]) = 2 refs
+FAIL: fn main.check: assert a == b
+   left value: a = 1 refs
+  right value: b = 2 refs
+FAIL: fn main.check: assert [a] == [b, a]
+   left value: [a] = [1 refs]
+  right value: [b, a] = [2 refs, 1 refs]
+done

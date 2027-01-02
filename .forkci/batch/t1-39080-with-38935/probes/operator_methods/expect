@@ -1,0 +1,10 @@
+FAIL: fn main.check: assert a == Num(2)
+   left value: a = num 1
+  right value: Num(2) = num 2
+FAIL: fn main.check: assert a > Num(3)
+   left value: a = num 1
+  right value: Num(3) = num 3
+FAIL: fn main.check: assert a + Num(1) == Num(5)
+   left value: a + Num(1) = num 2
+  right value: Num(5) = num 5
+done

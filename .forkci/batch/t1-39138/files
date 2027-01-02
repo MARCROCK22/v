@@ -1,0 +1,2 @@
+vlib/v/tests/autofree_method_of_generic_call_test.v
+vlib/v/types/checker_tail.v

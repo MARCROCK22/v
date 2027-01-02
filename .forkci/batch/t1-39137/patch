@@ -1,0 +1,48 @@
+diff --git a/vlib/v/tests/consts/fixed_array_function_const/main_test.v b/vlib/v/tests/consts/fixed_array_function_const/main_test.v
+index 841b810ed26c300bd08e4261de7acc385205a75d..62ca3584967ae955e99256697660ae5366e07ab9 100644
+--- a/vlib/v/tests/consts/fixed_array_function_const/main_test.v
++++ b/vlib/v/tests/consts/fixed_array_function_const/main_test.v
+@@ -12,3 +12,21 @@ fn test_fixed_array_function_constants() {
+ 	assert lookup.aliased[1] == 66
+ 	assert local_table[1] == 'two'
+ }
++
++fn test_fixed_array_function_constants_are_printed() {
++	assert '${local_table}' == "['one', 'two', 'three']"
++	assert local_table.str() == "['one', 'two', 'three']"
++	assert '${lookup.table}' == '[11, 22, 33, 44]'
++	assert '${lookup.aliased}'.contains('[55, 66]')
++}
++
++fn test_fixed_array_function_constants_are_used_as_values() {
++	mut words := []string{}
++	for word in local_table {
++		words << word
++	}
++	assert words == ['one', 'two', 'three']
++	copied := local_table
++	assert copied == ['one', 'two', 'three']!
++	assert local_table.len == 3
++}
+diff --git a/vlib/v/transform/transform.v b/vlib/v/transform/transform.v
+index f2536fff8d4d71e8fe44d39617ccbd64452ee718..3c32a5aa2951b31b7e74fa3f5e43bef12ff4a44b 100644
+--- a/vlib/v/transform/transform.v
++++ b/vlib/v/transform/transform.v
+@@ -31555,16 +31555,7 @@ fn (t &Transformer) const_type_key_in_context(name string, module_name string, f
+ // const_entry_type_name supports const entry type name handling for Transformer.
+ fn (t &Transformer) const_entry_type_name(name string, typ types.Type) ?u32 {
+ 	tname_id := t.normalize_type_alias(typ.source_type_id())
+-	if is_known_type(tname_id) {
+-		if t.is_fixed_array_type(tname_id) {
+-			if expr_id := t.tc.const_exprs[name] {
+-				if t.node_value(expr_id).kind == .call {
+-					return array_of(fixed_array_elem_type(tname_id))
+-				}
+-			}
+-		}
+-		return tname_id
+-	}
++	if is_known_type(tname_id) { return tname_id }
+ 	if name.ends_with('.scanner_matcher') {
+ 		mod_name := name.all_before_last('.')
+ 		return source_type_id('${mod_name}.KeywordsMatcherTrie')

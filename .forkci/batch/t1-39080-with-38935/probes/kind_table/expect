@@ -1,0 +1,10 @@
+FAIL: fn main.check: assert a == Table(map[string]int{})
+   left value: a = 1 rows
+  right value: Table(map[string]int{}) = 0 rows
+FAIL: fn main.check: assert a == b
+   left value: a = 1 rows
+  right value: b = 0 rows
+FAIL: fn main.check: assert [a] == [b, a]
+   left value: [a] = [1 rows]
+  right value: [b, a] = [0 rows, 1 rows]
+done

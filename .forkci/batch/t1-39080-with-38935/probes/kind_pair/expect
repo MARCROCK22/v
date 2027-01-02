@@ -1,0 +1,10 @@
+FAIL: fn main.check: assert a == Pair([3, 4]!)
+   left value: a = pair 1
+  right value: Pair([3, 4]!) = pair 3
+FAIL: fn main.check: assert a == b
+   left value: a = pair 1
+  right value: b = pair 3
+FAIL: fn main.check: assert [a] == [b, a]
+   left value: [a] = [pair 1]
+  right value: [b, a] = [pair 3, pair 1]
+done

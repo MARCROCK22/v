@@ -1,0 +1,7 @@
+BASE_SHA=0da3340d55c7e037675e89d7f321a7a83350362b
+BASE_RUN_CFG=53311463635
+OSES='ubuntu-24.04'
+FLAGS='default|-cc gcc|-autofree'
+NEW_PROD=0
+NEAR='vlib/v/tests/consts vlib/v/tests/consts_with_complex_init vlib/v/tests/fixed_array_as_dynamic_array_test.v vlib/v/tests/fixed_array_arguments_and_returns_test.v vlib/v/tests/fixed_array_endpoints_test.v vlib/v/tests/fixed_array_mut_slice_test.v vlib/v/tests/return_fixed_array_test.v vlib/v/tests/fixed_array_return_index_test.v vlib/v/tests/generics/generic_array_test.v vlib/v/compiler_tests/generics_and_codegen_compatibility_test.v vlib/viltrum/http1 vlib/viltrum/http2 vlib/viltrum/jsonenc vlib/v/parser vlib/v/scanner vlib/v/transform'
+

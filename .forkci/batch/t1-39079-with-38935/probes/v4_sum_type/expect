@@ -1,0 +1,17 @@
+[Id(1), Id(2)]
+[Id(1), Id(2)]
+[Id(1), Id(2)]
+[Id(1), Id(2)]
+[Id(1), Id(2)]
+[Id(1), Id(2)]
+[Id(1), Id(2)]
+{'k': Id(3)}
+{'k': Id(3)}
+[Id(1), Id(2)]
+[Id(1), Id(2)]
+Val([]Id([Id(1), Id(2)]))
+Val([]Id([Id(1), Id(2)]))
+Val([]Id([Id(1), Id(2)]))
+MapVal(map[string]Id({'k': Id(3)}))
+FixVal([2]Id([Id(1), Id(2)]))
+AliasVal(Ids([Id(1), Id(2)]))

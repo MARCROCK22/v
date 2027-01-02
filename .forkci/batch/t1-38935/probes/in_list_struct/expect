@@ -1,0 +1,9 @@
+call ok
+var ok
+var_str ok
+call_str ok
+list ok
+list_call ok
+map ok
+box ok
+main 1

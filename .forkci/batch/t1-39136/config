@@ -1,0 +1,7 @@
+BASE_SHA=0da3340d55c7e037675e89d7f321a7a83350362b
+BASE_RUN_CFG=53311463635
+OSES='ubuntu-24.04'
+FLAGS='default|-cc gcc|-autofree'
+NEW_PROD=0
+NEAR='vlib/v/tests/same_name_types_str_methods vlib/v/tests/module_type_named_like_main_type vlib/v/tests/main_type_named_like_module_type_in_generics vlib/v/tests/aliases vlib/v/tests/generics vlib/v/tests/builtin_strings_and_interpolation vlib/time vlib/toml/tests vlib/x/json2 vlib/v/transform'
+

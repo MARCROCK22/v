@@ -1,0 +1,7 @@
+   left value: o = [Id(1)]
+  right value: [Id(9)]
+   left value: b.id = Id(3)
+  right value: Id(8)
+   left value: b.ids = [Id(2)]
+  right value: [Id(7)]
+done

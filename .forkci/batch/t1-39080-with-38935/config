@@ -1,0 +1,7 @@
+BASE_SHA=0da3340d55c7e037675e89d7f321a7a83350362b
+BASE_RUN_CFG=53311463635
+OSES='ubuntu-24.04'
+FLAGS='default|-cc gcc|-autofree'
+NEW_PROD=0
+NEAR='vlib/v/compiler_tests/assert_failure_values_test.v vlib/v/tests/assert_alias_array_test.v vlib/v/tests/assert_message_lazy_test.v vlib/v/tests/assert_short_circuit_test.v vlib/v/tests/assign vlib/v/tests/aliases vlib/v/tests/interfaces vlib/v/tests/stringification vlib/v/tests/builtin_strings_and_interpolation vlib/v/tests/builtin_maps vlib/v/tests/options vlib/v/tests/sumtypes vlib/v/gen/c vlib/v/transform vlib/time vlib/x/json2'
+

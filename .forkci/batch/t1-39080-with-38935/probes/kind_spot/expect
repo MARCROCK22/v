@@ -1,0 +1,10 @@
+FAIL: fn main.check: assert a == Spot{2}
+   left value: a = spot 1
+  right value: Spot{2} = spot 2
+FAIL: fn main.check: assert a == b
+   left value: a = spot 1
+  right value: b = spot 2
+FAIL: fn main.check: assert [a] == [b, a]
+   left value: [a] = [spot 1]
+  right value: [b, a] = [spot 2, spot 1]
+done

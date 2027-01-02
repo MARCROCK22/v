@@ -1,0 +1,10 @@
+FAIL: fn main.check: assert a == Place{2}
+   left value: a = place 1
+  right value: Place{2} = place 2
+FAIL: fn main.check: assert a == b
+   left value: a = place 1
+  right value: b = place 2
+FAIL: fn main.check: assert [a] == [b, a]
+   left value: [a] = [place 1]
+  right value: [b, a] = [place 2, place 1]
+done
