@@ -1,0 +1,567 @@
+diff --git a/vlib/v/gen/fastc/expr.v b/vlib/v/gen/fastc/expr.v
+index a181970ad9cc6beda7e61b98fda30e11ae57c5ec..23d445ba83ddc242a4159401485619956425e014 100644
+--- a/vlib/v/gen/fastc/expr.v
++++ b/vlib/v/gen/fastc/expr.v
+@@ -6746,6 +6746,27 @@ fn (g &Parser) render_special_expression_impl(tokens []FastcExpressionToken, ren
+ 					return embedded_map
+ 				}
+ 				if nested_array := g.render_nested_array_access_expression(tokens, rendered_expression) {
++					if has_dot && has_lpar {
++						if method_expression := g.render_method_call_expression(tokens,
++							nested_array.source)
++						{
++							return method_expression
++						} else if fastc_has_method_call_on_indexed_receiver(tokens) {
++							if method_expression := g.render_method_call_expression(tokens,
++								rendered_expression)
++							{
++								if array_expression := g.render_nested_array_access_expression(tokens,
++									method_expression.source)
++								{
++									return FastcRenderedExpression{
++										source: array_expression.source
++										typ:    method_expression.typ
++									}
++								}
++								return method_expression
++							}
++						}
++					}
+ 					return nested_array
+ 				}
+ 			}
+@@ -6760,6 +6781,11 @@ fn (g &Parser) render_special_expression_impl(tokens []FastcExpressionToken, ren
+ 				return concatenation
+ 			}
+ 		}
++		if has_dot && has_lpar {
++			if method_expression := g.render_method_call_expression(tokens, rendered_expression) {
++				return method_expression
++			}
++		}
+ 	}
+ 	if g.selfhost {
+ 		if tokens.len > 1 && tokens.last().tok == .not {
+diff --git a/vlib/v/gen/fastc/fixed_array_search_methods_test.v b/vlib/v/gen/fastc/fixed_array_search_methods_test.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..543c4a7f0c0b453b354a08d0475efe1615bb1b30
+--- /dev/null
++++ b/vlib/v/gen/fastc/fixed_array_search_methods_test.v
+@@ -0,0 +1,284 @@
++module main
++
++import os
++import v.cmdexec
++
++// Fixed-array `.index()`, `.last_index()` and `.contains()` must lower to valid C
++// across receiver forms and element types, matching V's dynamic-array semantics.
++fn test_fastc_fixed_array_search_methods() {
++	$if !macos && !linux {
++		return
++	}
++	vroot := os.real_path(os.join_path(@DIR, '../../../..'))
++	root := os.join_path(os.vtmp_dir(), 'fastc_fixed_array_search_methods_${os.getpid()}')
++	os.mkdir_all(root) or { panic(err) }
++	defer {
++		os.rmdir_all(root) or {}
++	}
++	dir_program_src := os.join_path(root, 'dir_prog')
++	os.mkdir_all(dir_program_src) or { panic(err) }
++	os.write_file(os.join_path(dir_program_src, 'main.v'), "module main
++
++struct Watch {
++mut:
++	active bool
++	ids    [3]int
++}
++
++struct Holder {
++	watch Watch
++	grid  [2][2]int
++}
++
++struct RowHolder {
++	row [2]int
++}
++
++struct Item {
++	id   int
++	name string
++}
++
++struct CustomEq {
++	id  int
++	tag string
++}
++
++fn (a CustomEq) == (b CustomEq) bool {
++	return a.id == b.id
++}
++
++type Triple = [3]int
++
++type CustomSearch = [2]int
++
++fn (c CustomSearch) index(x int) int {
++	return 100 + x
++}
++
++struct AliasHolder {
++	vals  Triple
++	pairs [2][2]int
++}
++
++const const_nums = [10, 20, 10]!
++const const_triple = Triple([4, 5, 6]!)
++
++struct Counter {
++mut:
++	calls int
++}
++
++fn make_arr(mut c Counter) [3]int {
++	c.calls++
++	return [7, 8, 7]!
++}
++
++fn (mut c Counter) make_watch() Watch {
++	c.calls++
++	return Watch{
++		active: true
++		ids:    [11, 22, 11]!
++	}
++}
++
++fn find_in_watch(w &Watch, id int) int {
++	return if w.active { w.ids.index(id) } else { -1 }
++}
++
++fn search_ptr(a &[3]int, x int) int {
++	return a.last_index(x)
++}
++
++fn search_mut(mut a [3]int, x int) bool {
++	return a.contains(x)
++}
++
++fn search_alias_ptr(p &Triple, x int) int {
++	return p.index(x)
++}
++
++fn main() {
++	// Locals: ints, floats, strings.
++	nums := [10, 20, 10]!
++	assert nums.index(20) == 1
++	assert nums.index(30) == -1
++	assert nums.last_index(10) == 2
++	assert nums.last_index(30) == -1
++	assert nums.contains(20)
++	assert !nums.contains(30)
++
++	z := 0.0
++	nan := z / z
++	floats := [0.0, 1.5, -0.0]!
++	assert floats.index(-0.0) == 0
++	assert floats.last_index(0.0) == 2
++	assert floats.contains(-0.0)
++	assert !floats.contains(2.5)
++	with_nan := [nan, 1.0]!
++	assert !with_nan.contains(nan)
++	assert with_nan.index(nan) == -1
++	assert with_nan.last_index(nan) == -1
++
++	words := ['alpha', 'beta', 'alpha']!
++	beta := 'be' + 'ta'
++	alpha := 'al' + 'pha'
++	assert words.index(beta) == 1
++	assert words.last_index(alpha) == 2
++	assert words.contains(beta)
++	assert !words.contains('gamma')
++
++	// Structs and overloaded equality.
++	items := [Item{1, 'one'}, Item{2, 'two'}, Item{1, 'one'}]!
++	assert items.index(Item{2, 'tw' + 'o'}) == 1
++	assert items.last_index(Item{1, 'o' + 'ne'}) == 2
++	assert items.contains(Item{2, 'tw' + 'o'})
++	assert !items.contains(Item{2, 'other'})
++
++	customs := [CustomEq{1, 'a'}, CustomEq{2, 'b'}, CustomEq{1, 'c'}]!
++	assert customs.index(CustomEq{2, 'z'}) == 1
++	assert customs.last_index(CustomEq{1, 'z'}) == 2
++	assert customs.contains(CustomEq{2, 'z'})
++	assert !customs.contains(CustomEq{9, 'a'})
++
++	// Nested fixed arrays (local and raw struct field).
++	grid := [[1, 2]!, [3, 4]!, [1, 2]!]!
++	assert grid.index([3, 4]!) == 1
++	assert grid.last_index([1, 2]!) == 2
++	assert grid.contains([3, 4]!)
++	assert !grid.contains([5, 6]!)
++	assert grid[1].index(4) == 1
++
++	h := Holder{
++		watch: Watch{
++			active: true
++			ids:    [3, 6, 3]!
++		}
++		grid:  [[10, 20]!, [30, 40]!]!
++	}
++	rh := RowHolder{
++		row: [30, 40]!
++	}
++	assert h.watch.ids.index(6) == 1
++	assert h.watch.ids.last_index(3) == 2
++	assert h.watch.ids.contains(6)
++	assert h.grid.index([30, 40]!) == 1
++	assert h.grid.index(rh.row) == 1
++	assert h.grid.contains(rh.row)
++	assert h.grid[1].index(40) == 1
++
++	// Field through pointer and if-expression inference.
++	w := Watch{
++		active: true
++		ids:    [1, 2, 3]!
++	}
++	assert find_in_watch(&w, 3) == 2
++	assert find_in_watch(&w, 9) == -1
++
++	// Pointer and mut fixed-array parameters.
++	mut mnums := [5, 6, 5]!
++	assert search_ptr(&mnums, 5) == 2
++	assert search_mut(mut mnums, 6)
++	assert !search_mut(mut mnums, 9)
++
++	// Dynamic array and map elements.
++	rows := [[1, 2]!, [3, 4]!]
++	assert rows[1].index(4) == 1
++	assert rows[0].contains(2)
++	m := {
++		'k': [9, 8, 9]!
++	}
++	assert m['k'].last_index(9) == 2
++	assert m['k'].contains(8)
++
++	// Call result receivers evaluated once.
++	mut counter := Counter{}
++	assert make_arr(mut counter).index(8) == 1
++	assert counter.calls == 1
++	assert make_arr(mut counter).last_index(7) == 2
++	assert counter.calls == 2
++	assert make_arr(mut counter).contains(8)
++	assert counter.calls == 3
++	assert counter.make_watch().ids.last_index(11) == 2
++	assert counter.calls == 4
++
++	// Constants and aliases (including user-defined override).
++	assert const_nums.index(20) == 1
++	assert const_nums.last_index(10) == 2
++	assert const_nums.contains(20)
++	assert const_triple.index(5) == 1
++
++	tr := Triple([4, 5, 4]!)
++	assert tr.index(5) == 1
++	assert tr.last_index(4) == 2
++	assert tr.contains(5)
++	assert search_alias_ptr(&tr, 5) == 1
++	ah := AliasHolder{
++		vals:  Triple([7, 8, 7]!)
++		pairs: [[1, 2]!, [3, 4]!]!
++	}
++	assert ah.vals.last_index(7) == 2
++	assert ah.vals.contains(8)
++	assert ah.pairs[1].index(4) == 1
++
++	cs := CustomSearch([1, 2]!)
++	assert cs.index(5) == 105
++
++	// Literals and embedded expressions.
++	assert [10, 20]!.index(20) == 1
++	assert [3]int{init: 5}.last_index(5) == 2
++	assert 1 + nums.index(20) == 2
++	assert nums.index(nums.last_index(10) * 10) == 1
++	println('ok-dir')
++}
++") or { panic(err) }
++	dir_prog := os.join_path(root, 'dir_prog_bin')
++	dir_build := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'fastc', '-nocache', '-gc', 'none',
++		'-o', dir_prog, dir_program_src], vroot, {
++		'VEXE':                   @VEXE
++		'VFLAGS':                 ''
++		'VOSARGS':                ''
++		'V_MACOS_V3_NO_FALLBACK': '1'
++	})
++	assert dir_build.exit_code == 0, dir_build.output
++	dir_run := cmdexec.run(dir_prog, [])
++	assert dir_run.exit_code == 0, dir_run.output
++	assert dir_run.output.trim_space() == 'ok-dir', dir_run.output
++
++	// Also verify single-file fastc mode (non-selfhost path).
++	single_src := os.join_path(root, 'single.v')
++	os.write_file(single_src, "struct Watch {
++	ids [2]int
++}
++
++fn find(w &Watch, id int) int {
++	return w.ids.index(id)
++}
++
++fn main() {
++	a := [10, 20, 10]!
++	i := a.index(20)
++	l := a.last_index(10)
++	ok := a.contains(20)
++	w := Watch{
++		ids: [7, 9]!
++	}
++	println(i)
++	println(l)
++	println(ok)
++	println(find(&w, 9))
++}
++") or { panic(err) }
++	single_prog := os.join_path(root, 'single_prog_bin')
++	single_build := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'fastc', '-nocache', '-gc',
++		'none', '-o', single_prog, single_src], vroot, {
++		'VEXE':                   @VEXE
++		'VFLAGS':                 ''
++		'VOSARGS':                ''
++		'V_MACOS_V3_NO_FALLBACK': '1'
++	})
++	assert single_build.exit_code == 0, single_build.output
++	single_run := cmdexec.run(single_prog, [])
++	assert single_run.exit_code == 0, single_run.output
++	assert single_run.output.trim_space() == '1\n2\ntrue\n1', single_run.output
++}
+diff --git a/vlib/v/gen/fastc/render_method_calls.v b/vlib/v/gen/fastc/render_method_calls.v
+index 8d19d18338d0849763cb3a06528b1b6190eb9628..7dbc9190285100204eaeb80865912c2cac34266c 100644
+--- a/vlib/v/gen/fastc/render_method_calls.v
++++ b/vlib/v/gen/fastc/render_method_calls.v
+@@ -391,8 +391,76 @@ fn (g &Parser) render_method_call_expression(tokens []FastcExpressionToken, rend
+ 				}
+ 			}
+ 		}
+-		is_array_receiver := tokens[i].lit in ['contains', 'index', 'last_index']
+-			&& flat.source_type_query(g.underlying_alias_type(fastc_normalize_inferred_type(receiver_type))).has(.c_array_prefix)
++		normalized_receiver_type := fastc_normalize_inferred_type(receiver_type)
++		underlying_receiver_type := g.underlying_alias_type(normalized_receiver_type)
++		receiver_layout := fastc_trim_pointer_type(underlying_receiver_type)
++		is_search_method := tokens[i].lit in ['contains', 'index', 'last_index']
++		is_array_receiver := is_search_method
++			&& flat.source_type_query(underlying_receiver_type).has(.c_array_prefix)
++		is_fixed_array_receiver := is_search_method
++			&& flat.source_type_query(receiver_layout).has(.c_fixed_array_prefix)
++		if is_fixed_array_receiver {
++			search_method_key, _ := g.resolve_method(receiver_type, tokens[i].lit)
++			mut has_user_method := search_method_key in g.functions
++				|| search_method_key in g.mono_functions
++			if sig := g.functions[search_method_key] {
++				if sig.module_name == 'builtin' {
++					has_user_method = false
++				}
++			}
++			if !has_user_method {
++				call_end := fastc_matching_rpar(tokens, i + 1) or { continue }
++				call_args := fastc_call_arguments(tokens, i + 1, call_end) or { continue }
++				if call_args.len != 1 {
++					continue
++				}
++				call_source, receiver_head := g.render_fixed_array_search_expression(tokens[i].lit,
++					receiver_tokens, normalized_receiver_type, underlying_receiver_type,
++					receiver_layout, call_args[0]) or { continue }
++				result_type := if tokens[i].lit == 'contains' {
++					flat.source_type_bool
++				} else {
++					flat.source_type_int
++				}
++				if receiver_start == 0 && call_end == tokens.len - 1 {
++					return FastcRenderedExpression{
++						source: call_source
++						typ:    result_type
++					}
++				}
++				mut replaced := rendered
++				if raw_call := g.render_raw_expression_tokens(tokens[receiver_start..call_end + 1]) {
++					replaced = fastc_replace(rendered, raw_call, call_source)
++				}
++				if replaced.str == rendered.str {
++					if raw_receiver := g.render_raw_expression_tokens(receiver_tokens) {
++						for sep in ['.', '->'] {
++							candidate := fastc_replace_c_call_at_head(rendered, '${raw_receiver}${sep}${tokens[i].lit}(',
++								call_source)
++							if candidate.str != rendered.str {
++								replaced = candidate
++								break
++							}
++						}
++					}
++				}
++				if replaced.str == rendered.str && receiver_head != '' {
++					for sep in ['.', '->'] {
++						candidate := fastc_replace_c_call_at_head(rendered, '${receiver_head}${sep}${tokens[i].lit}(',
++							call_source)
++						if candidate.str != rendered.str {
++							replaced = candidate
++							break
++						}
++					}
++				}
++				if replaced.str != rendered.str {
++					rendered = replaced
++					changed = true
++				}
++				continue
++			}
++		}
+ 		mut array_has_user_contains := false
+ 		if tokens[i].lit == 'contains' && is_array_receiver {
+ 			contains_method_key, _ := g.resolve_method(receiver_type, 'contains')
+@@ -1202,3 +1270,89 @@ fn fastc_replace_c_call_at_head(source string, head string, replacement string)
+ 	}
+ 	return source
+ }
++
++// render_fixed_array_search_expression lowers `.contains()`, `.index()` and
++// `.last_index()` on a fixed array to a single-evaluation inline loop using
++// V's element equality.
++fn (g &Parser) render_fixed_array_search_expression(method string, receiver_tokens []FastcExpressionToken, normalized_receiver_type u32, underlying_receiver_type u32, receiver_layout u32, argument_tokens []FastcExpressionToken) ?(string, string) {
++	length := fastc_fixed_array_length_id(receiver_layout) or { return none }
++	element_type := g.array_element_type(receiver_layout) or { return none }
++	mut w := unsafe { &Parser(g) }
++	fastc_register_fixed_array_type(receiver_layout, mut w.fixed_array_types)
++	storage_tokens := fastc_strip_paren_tokens(receiver_tokens)
++	is_raw := !flat.source_type_query(normalized_receiver_type).has(.c_pointer_suffix)
++		&& flat.source_type_query(normalized_receiver_type).has(.c_fixed_array_prefix)
++		&& g.fixed_array_uses_raw_storage(storage_tokens)
++	collection_name := w.temporary_name('fixed_collection')
++	item_name := w.temporary_name('fixed_item')
++	element_name := w.temporary_name('fixed_element')
++	index_name := w.temporary_name('fixed_index')
++	result_name := w.temporary_name('fixed_result')
++	mut receiver_setup := ''
++	mut receiver_head := ''
++	mut access := '.'
++	if is_raw {
++		mut raw := g.render_member_receiver(storage_tokens) or { '' }
++		if raw == '' {
++			receiver := g.render_method_receiver_expression(storage_tokens) or { return none }
++			raw = receiver.source
++		}
++		receiver_head = raw
++		receiver_setup = '${flat.source_type_name(receiver_layout)} ${collection_name}; memcpy(${collection_name}.data, ${raw}, sizeof(${collection_name}.data));'
++	} else {
++		mut receiver_source := ''
++		if storage_tokens.len >= 5 && storage_tokens[0].tok == .lsbr
++			&& storage_tokens.last().tok == .rcbr {
++			receiver_source = g.render_fixed_array_value(storage_tokens) or { '' }
++		}
++		if receiver_source == '' {
++			receiver := g.render_method_receiver_expression(receiver_tokens) or { return none }
++			receiver_source = receiver.source
++		}
++		receiver_head = receiver_source
++		pointer_depth := flat.source_type_syntax(underlying_receiver_type).c_pointer_depth()
++		if pointer_depth > 0 {
++			mut deref := receiver_source
++			for _ in 1 .. pointer_depth {
++				deref = '(*(${deref}))'
++			}
++			receiver_setup = '${flat.source_type_name(receiver_layout)} *${collection_name} = (${deref});'
++			access = '->'
++		} else {
++			receiver_setup = '${flat.source_type_name(receiver_layout)} ${collection_name} = (${receiver_source});'
++		}
++	}
++	element_storage_type := g.collection_storage_type(element_type)
++	stripped_arg := fastc_strip_paren_tokens(argument_tokens)
++	arg_type := fastc_normalize_inferred_type(g.infer_expression_type(stripped_arg) or { u32(0) })
++	arg_is_raw := !flat.source_type_query(element_type).has(.c_pointer_suffix)
++		&& flat.source_type_query(element_type).has(.c_fixed_array_prefix)
++		&& !flat.source_type_query(arg_type).has(.c_pointer_suffix)
++		&& flat.source_type_query(arg_type).has(.c_fixed_array_prefix)
++		&& g.fixed_array_uses_raw_storage(stripped_arg)
++	mut item_setup := ''
++	if arg_is_raw {
++		if raw_arg := g.render_member_receiver(stripped_arg) {
++			item_setup = '${element_storage_type} ${item_name}; memcpy(${item_name}.data, ${raw_arg}, sizeof(${item_name}.data));'
++		}
++	}
++	if item_setup == '' {
++		argument := g.render_call_argument_expression(argument_tokens, element_type) or {
++			return none
++		}
++		item_setup = '${element_storage_type} ${item_name} = (${argument});'
++	}
++	index_c_type := fastc_output_c_type('int')
++	comparison := g.stored_equality_source(item_name, element_name, element_type, [], 0)
++	if method == 'contains' {
++		return '({ ${receiver_setup} ${item_setup} bool ${result_name} = false; for (${index_c_type} ${index_name} = 0; ${index_name} < (${length}); ${index_name}++) { ${element_storage_type} ${element_name} = ${collection_name}${access}data[${index_name}]; if (${comparison}) { ${result_name} = true; break; } } ${result_name}; })', receiver_head
++	}
++	loop_init := if method == 'last_index' { '(${length}) - 1' } else { '0' }
++	loop_condition := if method == 'last_index' {
++		'${index_name} >= 0'
++	} else {
++		'${index_name} < (${length})'
++	}
++	loop_step := if method == 'last_index' { '${index_name}--' } else { '${index_name}++' }
++	return '({ ${receiver_setup} ${item_setup} ${index_c_type} ${result_name} = -1; for (${index_c_type} ${index_name} = ${loop_init}; ${loop_condition}; ${loop_step}) { ${element_storage_type} ${element_name} = ${collection_name}${access}data[${index_name}]; if (${comparison}) { ${result_name} = ${index_name}; break; } } ${result_name}; })', receiver_head
++}
+diff --git a/vlib/v/gen/fastc/types.v b/vlib/v/gen/fastc/types.v
+index 5c93fa87982becfbb21eebb632c5e407d89b7de7..82a3fca6f07f30f7ac2028fbe61ac8f289e8e96d 100644
+--- a/vlib/v/gen/fastc/types.v
++++ b/vlib/v/gen/fastc/types.v
+@@ -760,10 +760,14 @@ fn (g &Parser) infer_expression_type_range_impl(tokens []FastcExpressionToken, e
+ 	}
+ 	for init_open in start + 1 .. end {
+ 		if tokens[init_open].tok == .lcbr {
+-			if array_type_source_id := g.array_initializer_type(tokens[start..init_open]) {
+-				array_type := array_type_source_id
++			if close := fastc_matching_delimiter_before(tokens, init_open, end, .lcbr, .rcbr) {
++				if close == end - 1 {
++					if array_type_source_id := g.array_initializer_type(tokens[start..init_open]) {
++						array_type := array_type_source_id
+ 
+-				return array_type
++						return array_type
++					}
++				}
+ 			}
+ 			if init_open == start + 1 && init_open + 2 == end && tokens[init_open + 1].tok == .rcbr
+ 				&& fastc_scalar_zero_literal_type(tokens[start].lit) != none {
+@@ -1103,6 +1107,17 @@ fn (g &Parser) infer_expression_type_range_impl(tokens []FastcExpressionToken, e
+ 		if tokens[i].lit == 'type_idx' && g.is_boxed_type(fastc_normalize_inferred_type(receiver_type)) {
+ 			return flat.source_type_int
+ 		}
++		if tokens[i].lit in ['contains', 'index', 'last_index'] {
++			receiver_layout := fastc_trim_pointer_type(g.underlying_alias_type(fastc_normalize_inferred_type(receiver_type)))
++			if flat.source_type_query(receiver_layout).has(.c_fixed_array_prefix)
++				|| flat.source_type_query(receiver_layout).has(.c_array_prefix) {
++				return if tokens[i].lit == 'contains' {
++					flat.source_type_bool
++				} else {
++					flat.source_type_int
++				}
++			}
++		}
+ 	}
+ 	if end - start >= 3 && tokens[end - 2].tok == .dot && tokens[end - 1].tok == .name {
+ 		receiver_start := fastc_method_receiver_start_after(tokens, end - 2, start)
+diff --git a/vlib/v/gen/fastc/validate.v b/vlib/v/gen/fastc/validate.v
+index 746485c23cc57f16a03e4c8a6d52034a238bc659..fba58c72c31967f94d97539ea7785a5a641bc21c 100644
+--- a/vlib/v/gen/fastc/validate.v
++++ b/vlib/v/gen/fastc/validate.v
+@@ -941,6 +941,15 @@ fn (g &Parser) validate_expression_calls(tokens []FastcExpressionToken) ! {
+ 				i = call_end + 1
+ 				continue
+ 			}
++			if has_method_receiver && name in ['contains', 'index', 'last_index']
++				&& call_args.len == 1 {
++				receiver_layout := fastc_trim_pointer_type(g.underlying_alias_type(fastc_normalize_inferred_type(receiver_type)))
++				if flat.source_type_query(receiver_layout).has(.c_fixed_array_prefix)
++					|| flat.source_type_query(receiver_layout).has(.c_array_prefix) {
++					i = call_end + 1
++					continue
++				}
++			}
+ 			if g.selfhost && has_method_receiver && name == 'str' && call_args.len == 0 && g.can_generate_default_struct_str(receiver_type) {
+ 				i = call_end + 1
+ 				continue

@@ -1,0 +1,5 @@
+vlib/v/gen/fastc/expr.v
+vlib/v/gen/fastc/fixed_array_search_methods_test.v
+vlib/v/gen/fastc/render_method_calls.v
+vlib/v/gen/fastc/types.v
+vlib/v/gen/fastc/validate.v
