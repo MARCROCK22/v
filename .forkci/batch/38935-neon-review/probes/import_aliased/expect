@@ -1,0 +1,8 @@
+[other(1), other(2)]
+[other(1), other(2)]
+[other(1), other(2)]
+[other(2), other(1)]
+[other(3), other(3)]
+[other(4), other(4)]
+{'k': other(5)}
+[other(6), other(6)] [other(6), other(6)] {'k': other(6)}

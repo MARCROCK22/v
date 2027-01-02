@@ -1,0 +1,12 @@
+Box{
+    ids: [Id(1)]
+    by: {'k': Id(2)}
+    pair: [Id(3), Id(4)]
+    alias_ids: Ids([Id(5)])
+}
+Box{
+    ids: [Id(1)]
+    by: {'k': Id(2)}
+    pair: [Id(3), Id(4)]
+    alias_ids: Ids([Id(5)])
+}

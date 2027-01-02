@@ -1,0 +1,17 @@
+[other(1)]
+[other(1)]
+[other(1)]
+[other(1)]
+{'k': other(2)}
+{'k': other(2)}
+{'k': other(2)}
+{'k': other(2)}
+[other(3), other(4)]
+[other(3), other(4)]
+[other(5)]
+[other(5)]
+[other(1)] [other(1)]
+{'k': other(2)} {'k': other(2)}
+[other(3), other(4)] [other(3), other(4)]
+[other(5)]
+[main(9)] [main(9)]

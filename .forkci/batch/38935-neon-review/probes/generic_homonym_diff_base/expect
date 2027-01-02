@@ -1,0 +1,4 @@
+['main(a)', 'main(a)']
+[other(2), other(2)]
+['main(a)', 'main(a)'] ['main(a)', 'main(a)'] ['main(a)', 'main(a)']
+[other(2), other(2)] [other(2), other(2)] [other(2), other(2)]

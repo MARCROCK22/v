@@ -1,0 +1,8 @@
+Option(Id(1))
+Option(Id(1))
+Option(none)
+Option(Id(4))
+[Option(Id(2)), Option(none)]
+[Option(Id(2)), Option(none)]
+{'a': Option(Id(3)), 'b': Option(none)}
+{'a': Option(Id(3)), 'b': Option(none)}

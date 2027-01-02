@@ -1,0 +1,8 @@
+[PId(1), PId(2)] | [PId(1), PId(2)]
+{'k': PId(3)} | {'k': PId(3)}
+[PId(4), PId(5)] | [PId(4), PId(5)]
+MyMap({'k': Id(6)}) | MyMap({'k': Id(6)})
+MyPair([Id(7), Id(8)]) | MyPair([Id(7), Id(8)])
+Ids([Id(9)])
+Sum([Id(10)])
+Sum([Id(11), Id(12)])

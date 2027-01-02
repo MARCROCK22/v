@@ -1,0 +1,13 @@
+Option(other.Plain{
+    n: 6
+})
+Option(other.Plain{
+    n: 6
+})
+Option(other.Plain{
+    n: 6
+})
+Option(other.Plain{
+    n: 6
+})
+main plain x

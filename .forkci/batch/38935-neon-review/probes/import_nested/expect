@@ -1,0 +1,8 @@
+[sub(1), sub(2)]
+[sub(1), sub(2)]
+[sub(1), sub(2)]
+[sub(2), sub(1)]
+[sub(3), sub(3)]
+[sub(4), sub(4)]
+{'k': sub(5)}
+[sub(6), sub(6)] [sub(6), sub(6)] {'k': sub(6)}
