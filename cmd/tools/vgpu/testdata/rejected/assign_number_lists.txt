@@ -1,0 +1,23 @@
+fn take(a []u8) []u8 { return a }
+fn main() {
+	n := 5
+	x := f32(1.5)
+	mut a := []u8{}
+	mut b := []i64{}
+	mut m := [][]i64{}
+	BODY
+	println('${a} ${b} ${m} ${n} ${x}')
+}
+---
+a = [300]
+a = [1, 300]
+a = [-129]
+a = take([256])
+a = [1.5]
+a = [x]
+b = [x]
+b << [1, 2]
+b = [1, 2].reverse()
+b = [1, 2][0..1]
+b.insert(0, [1, 2])
+m << [1, n]

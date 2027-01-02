@@ -155,7 +155,8 @@ int vg_load_module(unsigned start, unsigned length, unsigned module_id) {
                                      @"cmd/tools/vgpu/builtin/parts.v",
                                      @"cmd/tools/vgpu/builtin/string.v",
                                      @"cmd/tools/vgpu/builtin/support.v",
-                                     @"cmd/tools/vgpu/builtin/text.v"]) {
+                                     @"cmd/tools/vgpu/builtin/text.v",
+                                     @"cmd/tools/vgpu/builtin/callback.v"]) {
                 if (!append_file(file)) return 0;
                 [modules appendBytes:&module_id length:4];
             }

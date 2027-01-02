@@ -1,0 +1,207 @@
+[Jx1Pt{
+    a: 11
+    b: 12
+}, Jx1Pt{
+    a: 0
+    b: 13
+}, Jx1Pt{
+    a: 0
+    b: 0
+}, Jx1Pt{
+    a: 5
+    b: 5
+}, Jx1Pt{
+    a: 11
+    b: 12
+}, Jx1Pt{
+    a: 0
+    b: 13
+}]
+Jx1Pt{
+    a: 11
+    b: 12
+}
+Jx1Pt{
+    a: 0
+    b: 13
+}
+Jx1Nn{
+    p: Jx1Pt{
+        a: 0
+        b: 13
+    }
+    q: Jx1Pt{
+        a: 11
+        b: 12
+    }
+}
+Jx1Nn{
+    p: Jx1Pt{
+        a: 2
+        b: 0
+    }
+    q: Jx1Pt{
+        a: 0
+        b: 13
+    }
+}
+Jx1Nn{
+    p: Jx1Pt{
+        a: 0
+        b: 13
+    }
+    q: Jx1Pt{
+        a: 3
+        b: 0
+    }
+}
+[Jx1Pt{
+    a: 11
+    b: 12
+}, Jx1Pt{
+    a: 1
+    b: 0
+}, Jx1Pt{
+    a: 11
+    b: 12
+}, Jx1Pt{
+    a: 5
+    b: 5
+}, Jx1Pt{
+    a: 11
+    b: 12
+}, Jx1Pt{
+    a: 0
+    b: 13
+}]
+Jx1Pt{
+    a: 11
+    b: 12
+}
+Jx1Pt{
+    a: 0
+    b: 13
+}
+23
+Jx1Pt{
+    a: 11
+    b: 12
+}
+Jx1Pt{
+    a: 11
+    b: 12
+}
+Jx1Pt{
+    a: 12
+    b: 12
+}
+Jx1Pt{
+    a: 11
+    b: 12
+}
+1
+Jx1Pt{
+    a: 1
+    b: 0
+}
+Jx1Pt{
+    a: 11
+    b: 12
+}
+Jx1Pt{
+    a: 2
+    b: 0
+}
+Jx1Pt{
+    a: 11
+    b: 12
+}
+23
+Jx1Pt{
+    a: 11
+    b: 12
+}
+Jx1Pt{
+    a: 11
+    b: 12
+}
+Jx1Pt{
+    a: 12
+    b: 12
+}
+Jx1Pt{
+    a: 11
+    b: 12
+}
+23
+{'k': Jx1Pt{
+    a: 11
+    b: 12
+}}
+23
+8
+{'k': Jx1Pt{
+    a: 11
+    b: 12
+}}
+13
+Jx1Pt{
+    a: 0
+    b: 13
+}
+[Jx1Pt{
+    a: 11
+    b: 12
+}, Jx1Pt{
+    a: 1
+    b: 0
+}, Jx1Pt{
+    a: 11
+    b: 12
+}, Jx1Pt{
+    a: 5
+    b: 5
+}, Jx1Pt{
+    a: 11
+    b: 12
+}, Jx1Pt{
+    a: 0
+    b: 13
+}, Jx1Pt{
+    a: 11
+    b: 12
+}, Jx1Pt{
+    a: 4
+    b: 4
+}]
+1002
+7019
+10015
+Jx2Pt{
+    a: 21
+    b: 22
+}
+1002
+12041
+4019024
+Jx2Pt{
+    a: 21
+    b: 22
+}
+3002
+21011041
+4019025
+Jx2Pt{
+    a: 21
+    b: 22
+}
+[Jx2Pt{
+    a: 1
+    b: 1
+}, Jx2Pt{
+    a: 1
+    b: 1
+}, Jx2Pt{
+    a: 21
+    b: 22
+}]

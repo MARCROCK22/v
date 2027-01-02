@@ -33,10 +33,10 @@ fn dispatch_metal(batch Batch, mut job Dispatch) ! {
 		// The Metal bridge always NUL-terminates this buffer.
 		return error(unsafe { cstring_to_vstring(&char(&message[0])) })
 	}
-	if job.state[0] == 0 || job.state[0] == 16 {
+	if job.state[0] in [u32(0), 16, need_embed] {
 		// The bridge checked the object and link spans against the logical
 		// buffer size. Copy just those bytes before the context goes away.
-		length := if job.state[0] == 16 {
+		length := if job.state[0] != 0 {
 			int(job.state[7] * 12)
 		} else {
 			int(job.state[2] + job.state[1] * 8)

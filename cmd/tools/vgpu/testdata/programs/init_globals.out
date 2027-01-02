@@ -1,0 +1,8 @@
+22 [1, 2, 3] {'x': 3} mid 2.5 [2, 2, 2]
+low 5
+9 [2, 7, 2] 5.0
+Option(none) 0 0.0 [] {} low
+Option(5) abc 0.5 ['abc'] {'a': 1} Value('v') 21
+true
+4
+[11]

@@ -1,0 +1,7 @@
+fn main() {
+	BODY
+}
+---
+println([1.5].contains('x'))
+println(['x'].contains(1))
+println([1, 2].contains(1.0))

@@ -15,8 +15,16 @@ fn string_index_after_(s string, p string, start int) int {
 	if first >= s.len {
 		return -1
 	}
-	i := s[first..].index(p) or { return -1 }
-	return first + i
+	for i := first; i + p.len <= s.len; i++ {
+		mut n := 0
+		for n < p.len && s[i + n] == p[n] {
+			n++
+		}
+		if n == p.len {
+			return i
+		}
+	}
+	return -1
 }
 
 fn string_index_after(s string, p string, start int) ?int {
@@ -183,8 +191,10 @@ fn string_substr(s string, start int, end int) string {
 	return s[start..end]
 }
 
+// string_substr_unsafe copies the bytes, but .str is their address in s, as in V. It has no bounds check.
 fn string_substr_unsafe(s string, start int, end int) string {
-	return string_substr(s, start, end)
+	last := if end == max_int || end == 2147483647 { s.len } else { end }
+	return flagged_string(unsafe { s.str + start }, last - start, if s.is_lit == 1 { 1 } else { 0 })
 }
 
 fn string_before(s string, sub string) string {

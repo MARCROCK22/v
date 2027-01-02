@@ -1,0 +1,33 @@
+struct S {
+	x int
+	s string
+}
+
+enum Color {
+	red
+}
+
+enum Other {
+	red
+}
+
+fn get() S {
+	return S{3, 'a'}
+}
+
+fn at(s &S) &S {
+	return s
+}
+
+fn main() {
+	s := S{3, 'a'}
+	list := [Color.red]
+	BODY
+}
+---
+println(*&get().x)
+println(*&at(&s).y)
+mut p := &u8(0)\n	p = &at(&s).x\n	println(voidptr(p))
+println(list == [.blue])
+println(list != ['red'])
+println(list == [Other.red])

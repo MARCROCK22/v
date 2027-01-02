@@ -9,13 +9,16 @@ module builtin
 // C and a letter     a type with its own text function, as an index from `0`
 // A T                an array with elements of the type T
 // I size: T          an array that contains structs with this size in bytes
+// F T                a fixed array T, whose lines V does not indent in a field
 // P and a digit, T   an array of adjacent numbers. The digit is the logarithm of their size,
 //                    plus 4 if they are signed
 // M K V              a map
+// F T                a field with a fixed array. V does not indent its lines any further
 // O T, B T           an option, and one with its value in a box
 // & T                a reference
 // R Name{ a:P T }    a struct with its fields, without the spaces. The place P of a field is its
-//                    offset in bytes, a ':', and 'i' for a struct or the digit of an array
+//                    offset in bytes, a ':', and 'i' for a struct, 'f length:' for a fixed array
+//                    or the digit of an array
 // S Name( T U )      a sum type, in the order of its tags
 // N Name( T          a field of an alias type
 
@@ -54,7 +57,7 @@ fn (mut r PartReader) skip() {
 			r.at++
 			r.skip()
 		}
-		`A`, `O`, `B`, `&` {
+		`A`, `F`, `O`, `B`, `&` {
 			r.skip()
 		}
 		`I` {
@@ -74,7 +77,9 @@ fn (mut r PartReader) skip() {
 			for r.description[r.at] != `}` {
 				r.name(`:`)
 				r.name(`:`)
-				r.kind()
+				if r.kind() == `f` {
+					r.name(`:`)
+				}
 				r.skip()
 			}
 			r.at++
@@ -99,6 +104,12 @@ fn (r PartReader) generated() bool {
 	return r.description[i] in [`A`, `I`, `P`, `M`, `R`, `S`]
 }
 
+// widened_float returns the text of the f64 with the value of an f32.
+fn widened_float(bits u32) string {
+	value := f64(unsafe { *(&f32(voidptr(&bits))) })
+	return format_float(unsafe { *(&u64(voidptr(&value))) }, 0)
+}
+
 // number returns the text of a value that is not a string and has no parts.
 fn (mut r PartReader) number(value u64) string {
 	kind := r.kind()
@@ -115,6 +126,7 @@ fn (mut r PartReader) number(value u64) string {
 		`f` { format_float(value, 0) }
 		`c` { rune(u32(value)).str() }
 		`g` { format_float(value & 0xffffffff, format_single) }
+		`h` { widened_float(u32(value)) }
 		else { '`' + rune(u32(value)).str() + '`' }
 	}
 }
@@ -150,6 +162,10 @@ fn (mut r PartReader) text(slot u64) string {
 			r.at++
 			return unsafe { *(&string(voidptr(slot))) }.clone()
 		}
+		`F` {
+			r.at++
+			return r.text(slot)
+		}
 		`A` {
 			r.at++
 			return r.elements(value)
@@ -157,6 +173,10 @@ fn (mut r PartReader) text(slot u64) string {
 		`I` {
 			r.at++
 			return r.structs(value, r.name(`:`).u64())
+		}
+		`F` {
+			r.at++
+			return r.text(slot)
 		}
 		`P` {
 			r.at++
@@ -263,11 +283,20 @@ fn (mut r PartReader) fields(record u64) string {
 		text += '\n    ' + r.name(`:`) + ': '
 		at := record + r.name(`:`).u64()
 		storage := r.kind()
+		length := if storage == `f` { r.name(`:`).u64() } else { 0 }
 		generated := r.generated()
 		// The text needs a slot with the value.
-		value := [if storage == `i` { at } else { memory_number(at, storage) }]!
+		header := [length, at]!
+		value := [if storage == `i` {
+			at
+		} else if storage == `f` {
+			unsafe { u64(voidptr(&header[0])) }
+		} else {
+			memory_number(at, storage)
+		}]!
 		part := r.text(u64(voidptr(&value[0])))
-		text += if generated { part.replace('\n', '\n    ') } else { part }
+		// V does not indent the elements of a fixed array.
+		text += if generated && storage != `f` { part.replace('\n', '\n    ') } else { part }
 		count++
 	}
 	r.at++

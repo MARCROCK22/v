@@ -1,0 +1,23 @@
+enum Part { first second }
+struct Point { x int }
+fn number() int { return 21 }
+fn nothing() {}
+fn maybe() ?int { return none }
+BODY
+fn main() {
+	println(a)
+}
+---
+const a = b.len const b = [a]
+const a = missing()
+const a = Part.third
+const a = number() + 'x'
+const a = Point{1}.y
+const a = nothing()
+const a = [number(), 'x']
+const a = {'a': 1, 2: 3}
+const a = if number() > 1 { 1 } else { 'x' }
+const a = !number()
+const a = number() in ['x']
+const a = maybe() or { 'x' }
+const a = number() == 'x'

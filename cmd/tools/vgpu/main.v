@@ -23,7 +23,7 @@ const need_embed = u32(23)
 const need_revision = u32(24)
 // The V part of the builtin module. standalone/runtime.m has the same list.
 const builtin_sources = ['case.v', 'channel.v', 'equal.v', 'format.v', 'map.v', 'number.v', 'parts.v',
-	'string.v', 'support.v', 'text.v']
+	'string.v', 'support.v', 'text.v', 'callback.v']
 
 struct Batch {
 mut:
@@ -33,6 +33,7 @@ mut:
 	modules  []u32
 	objects  []string
 	revision string = '?' // Unrequested. An empty revision denotes a source archive.
+	asked    bool // the GPU had its first list of files
 }
 
 fn load_sources(path string) !Batch {
@@ -152,43 +153,80 @@ mut:
 	object []u8
 }
 
+fn (mut batch Batch) load_revision() {
+	hash := version.githash(@VMODROOT) or { '' }
+	batch.revision = if hash.bytes().all(it.is_hex_digit()) { hash } else { '' }
+}
+
+// append_library loads the sources of the builtin module.
+fn (mut batch Batch) append_library(id u32) ! {
+	batch.append_file(os.join_path(@VMODROOT, 'vlib', 'builtin', 'rune_map.v'), id)!
+	for name in builtin_sources {
+		batch.append_file(os.join_path(@VMODROOT, 'cmd', 'tools', 'vgpu', 'builtin', name), id)!
+	}
+}
+
+// append_embeds loads the files in a list of source spans with their input tags.
+fn (mut batch Batch) append_embeds(list []u8) ! {
+	source_size := u32(batch.bytes.len)
+	asked := batch.asked
+	batch.asked = true
+	for pos := 0; pos + 12 <= list.len; pos += 12 {
+		start := binary.little_endian_u32_at(list, pos)
+		length := binary.little_endian_u32_at(list, pos + 4)
+		tag := binary.little_endian_u32_at(list, pos + 8)
+		if tag == need_revision {
+			batch.load_revision()
+			continue
+		}
+		if length == 0 && tag == source_size + 1 {
+			batch.append_library(tag)!
+			continue
+		}
+		if start == 0 || start >= source_size || length > source_size - start {
+			return error('invalid file span returned by GPU')
+		}
+		name := batch.bytes[start..start + length].bytestr()
+		mut file := 0
+		for batch.offsets[file + 1] <= start {
+			file++
+		}
+		if batch.bytes[start - 1] == `@` {
+			source := os.real_path(batch.paths[file])
+			text := match name {
+				'DIR' { os.dir(source) }
+				'VMODROOT' { module_root(os.dir(source)) }
+				else { source }
+			}
+			batch.append_bytes(source, text.bytes(), tag)!
+			continue
+		}
+		path := if name.starts_with('@VEXEROOT/') {
+			os.join_path(@VMODROOT, name.trim_string_left('@VEXEROOT/'))
+		} else {
+			os.join_path(os.dir(batch.paths[file]), name)
+		}
+		if os.is_abs_path(name) || !os.is_file(path) {
+			if pos > 0 || !asked {
+				continue
+			}
+			return batch.diagnostic(need_embed, start)
+		}
+		batch.append_file(path, tag)!
+	}
+}
+
 fn compile(mut batch Batch) ![]u8 {
 	mut job := dispatch(batch)!
 	for job.state[0] in [u32(16), need_embed, need_revision] {
 		if job.state[0] == need_revision {
-			hash := version.githash(@VMODROOT) or { '' }
-			batch.revision = if hash.bytes().all(it.is_hex_digit()) { hash } else { '' }
+			batch.load_revision()
 			job = dispatch(batch)!
 			continue
 		}
-		// The device supplies the literal path span and a stable input tag.
+		// The device supplies the spans of the literal paths and stable input tags.
 		if job.state[0] == need_embed {
-			start := job.state[1]
-			name := batch.bytes[start..start + job.state[2]].bytestr()
-			mut file := 0
-			for batch.offsets[file + 1] <= start {
-				file++
-			}
-			if batch.bytes[start - 1] == `@` {
-				source := os.real_path(batch.paths[file])
-				text := match name {
-					'DIR' { os.dir(source) }
-					'VMODROOT' { module_root(os.dir(source)) }
-					else { source }
-				}
-				batch.append_bytes(source, text.bytes(), job.state[3])!
-				job = dispatch(batch)!
-				continue
-			}
-			path := if name.starts_with('@VEXEROOT/') {
-				os.join_path(@VMODROOT, name.trim_string_left('@VEXEROOT/'))
-			} else {
-				os.join_path(os.dir(batch.paths[file]), name)
-			}
-			if os.is_abs_path(name) || !os.is_file(path) {
-				return batch.diagnostic(need_embed, start)
-			}
-			batch.append_file(path, job.state[3])!
+			batch.append_embeds(job.object)!
 			job = dispatch(batch)!
 			continue
 		}
@@ -205,11 +243,7 @@ fn compile(mut batch Batch) ![]u8 {
 			id := binary.little_endian_u32_at(job.object, pos + 8)
 			// Methods without their own machine code request the builtin module.
 			if length == 0 && count == 1 && id == source_size + 1 {
-				batch.append_file(os.join_path(@VMODROOT, 'vlib', 'builtin', 'rune_map.v'), id)!
-				for name in builtin_sources {
-					batch.append_file(os.join_path(@VMODROOT, 'cmd', 'tools', 'vgpu', 'builtin',
-						name), id)!
-				}
+				batch.append_library(id)!
 				continue
 			}
 			if id == 0 || id >= source_size || start >= source_size || length > source_size - start {
@@ -288,6 +322,7 @@ fn dispatch(batch Batch) !Dispatch {
 	job.state[4] = u32(batch.paths.len)
 	job.state[5] = capacity
 	job.state[6] = sizes[Buffer.object]
+	job.state[7] = u32(batch.asked)
 	$if macos && arm64 {
 		dispatch_metal(batch, mut job)!
 	} $else {

@@ -1,0 +1,30 @@
+struct N {
+mut:
+	a int
+	b string
+}
+struct M {
+mut:
+	l []N
+	one N
+	fix [2]N
+	mp map[string]N
+}
+BODY
+fn main() {
+	mut m := &M{ l: [N{1, 'x'}, N{2, 'y'}] }
+	m.mp['a'] = N{5, 'm'}
+	p := m.get(1) or { return }
+	m.l[1].a = 50
+	m.one.a = 60
+	m.fix[1].a = 70
+	m.mp['a'].a = 80
+	println(p.a)
+	println(p.b)
+}
+---
+fn (m &M) get(i int) ?&N { return m.mp['a'] }
+fn (m &M) get(i int) ?&N { return m.l.first() }
+fn (m &M) get(i int) ?&N { return N{7, 'l'} }
+fn (m &M) get(i int) ?&N { return 5 }
+fn (m &M) get(i int) ?&N { return if i > 0 { m.l[i] } else { m.l[0] } }

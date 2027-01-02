@@ -7,8 +7,9 @@
 kernel void lex_files(ARGS) {
     uint begin = files[id];
     // Embedded data has an empty token stream, even if it looks like V.
-    lex(INPUT, begin, file_tag(INPUT, id) & EmbedTag ? begin : files[id+1]-4);
+    uint tail = lex(INPUT, begin, file_tag(INPUT, id) & EmbedTag ? begin : files[id+1]-4);
     scan_types(INPUT, id);
+    if (!(file_tag(INPUT, id) & EmbedTag)) mark_tokens(INPUT, id, tail);
 }
 
 kernel void index_functions(ARGS, uint group [[threads_per_threadgroup]]) {
@@ -51,7 +52,10 @@ kernel void layout_object(ARGS, uint group [[threads_per_threadgroup]]) {
                 // bodies cannot hide its request.
                 for (uint i = 0; i < state->count && f.error != NeedEmbed && f.error != NeedLibrary; i++)
                     if (functions[i].error == NeedLibrary) f = functions[i];
-                if (f.error == NeedEmbed) request_embed(INPUT, f.pos);
+                if (f.error == NeedEmbed) {
+                    for (uint i = 0; i < state->count; i++)
+                        if (functions[i].error == NeedEmbed) request_embeds(INPUT, functions[i].pos, functions[i].end);
+                }
                 else if (f.error == NeedLibrary) {
                     // A zero-length import requests the sources of the builtin module.
                     // The first file will start with 'module builtin'.

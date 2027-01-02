@@ -1,0 +1,7 @@
+struct P { mut: n int }
+fn a() P {
+BODY
+}
+fn main() {}
+---
+p := &P{1} return p

@@ -1,5 +1,6 @@
 module main
 
+import encoding.binary
 import math
 import os
 import v.util.version
@@ -425,7 +426,10 @@ fn main() {
 }
 ")!
 		batch := load_sources(input)!
-		assert dispatch(batch)!.state[0] == need_revision
+		// The first list of files asks for the revision, which has no path.
+		first := dispatch(batch)!
+		assert first.state[0] == need_embed
+		assert binary.little_endian_u32_at(first.object, 8) == need_revision
 		build(input, program)!
 		hash := version.githash(@VMODROOT) or { '' }
 		run := os.exec([program])
@@ -8201,6 +8205,52 @@ fn main() {
 	}
 }
 
+fn test_metal_addresses_of_imported_constants() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_imported_constants_${os.getpid()}')
+		os.mkdir_all(os.join_path(dir, 'data'))!
+		defer { os.rmdir_all(dir) or {} }
+		os.write_file(os.join_path(dir, 'data', 'items.v'), 'module data
+pub struct Num {
+pub:
+	w int
+}
+pub struct List {
+pub:
+	item &Type
+}
+pub type Type = List | Num
+pub const num = Num{4}
+pub const num_type = Type(num)
+pub fn same(a &Type) bool { return a == &num_type }
+')!
+		os.write_file(os.join_path(dir, 'main.v'), 'module main
+import data
+struct Holder {
+	n &data.Num
+	t &data.Type
+}
+fn width(t &data.Type) int {
+	return match t {
+		data.Num { t.w }
+		data.List { 100 + width(t.item) }
+	}
+}
+fn main() {
+	list := data.Type(data.List{ item: &data.num_type })
+	println(width(&list))
+	h := Holder{ n: &data.num, t: &data.num_type }
+	println(h.n.w + width(h.t))
+	println(data.same(&data.num_type))
+}')!
+		program := os.join_path(dir, 'constants')
+		build(dir, program)!
+		result := os.exec([program])
+		assert result.exit_code == 0, result.output
+		assert result.output.trim_space() == '104\n8\ntrue'
+	}
+}
+
 fn test_metal_tool_cache_arguments() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_cache_${os.getpid()}')
@@ -10418,7 +10468,6 @@ fn main() {
 			'fn use(p &voidptr) {} fn wrong(p &u64) { use(p) }',
 			'fn use(p &string) {} fn wrong(p &voidptr) { use(p) }',
 			'__global ids []u32 = []int{}',
-			'__global ids []u32 = []u32{len: 2}',
 			'struct Item { id int @[required] } __global item Item',
 		] {
 			os.write_file(input, header + invalid + '\nfn main() {}')!
@@ -10494,8 +10543,6 @@ fn main() {
 			"__global spelling = 'i64' fn main() { spelling = 32 }",
 			"const spelling = 'i64' fn main() { spelling = 'i32' }",
 			'__global enabled = false fn main() { enabled = 1 }',
-			'__global enabled = read() fn read() bool { return true } fn main() { enabled = false }',
-			'__global width = read() fn read() int { return 64 } fn main() { width = 32 }',
 			'struct Data { size u16 } const item = Data{size: 65536} fn main() {}',
 			'struct Data { size u16 } const item = Data{size: -1} fn main() {}',
 			'struct Data { size u16 } const item = Data{other: 1} fn main() {}',
@@ -10711,7 +10758,7 @@ fn main() {
 		run := os.exec([program])
 		assert run.exit_code == 0, run.output
 		assert run.output.trim_space() == '2\ntrue\n0\ntrue\ntrue\nb'
-		for invalid in ['[u32(1)]', '[[1]]', '[[[u32(1)]]]'] {
+		for invalid in ['[u32(1)]', "[['a']]", '[[[u32(1)]]]'] {
 			os.write_file(input, 'fn main() { mut m := map[u32][][]u32{} m[u32(0)] = ${invalid} }')!
 			build(input, program + '.o') or { continue }
 			assert false, 'unexpectedly compiled ${invalid}'
@@ -14150,7 +14197,7 @@ struct MemoryObject {
 		run := os.exec([program])
 		assert run.exit_code == 0, run.output
 		assert run.output.trim_space() == '5\n9\n0\n4294967296\n-3\n4294967296'
-		for invalid in ['m[i64(0)] = [i64(1)]', 'm[i64(0)] = u8(1)'] {
+		for invalid in ['m[i64(0)] = [1.5]', 'm[i64(0)] = u8(1)'] {
 			os.write_file(input, 'fn main() { mut m := map[i64][]u8{}\n${invalid}\n}')!
 			build(input, program + '.o') or { continue }
 			assert false, 'accepted ${invalid}'

@@ -1,0 +1,294 @@
+Ax1Pt{
+    x: 1
+    y: 0
+    s: 'a'
+    l: []
+}
+27
+34
+[Ax1Pt{
+    x: 0
+    y: 0
+    s: ''
+    l: [0]
+}, Ax1Pt{
+    x: 1
+    y: 0
+    s: ''
+    l: [0]
+}, Ax1Pt{
+    x: 0
+    y: 0
+    s: ''
+    l: [0]
+}, Ax1Pt{
+    x: 1
+    y: 0
+    s: ''
+    l: [0]
+}, Ax1Pt{
+    x: 1
+    y: 0
+    s: ''
+    l: [1]
+}, Ax1Pt{
+    x: 2
+    y: 0
+    s: ''
+    l: [1]
+}, Ax1Pt{
+    x: 1
+    y: 0
+    s: ''
+    l: [0]
+}, Ax1Pt{
+    x: 2
+    y: 0
+    s: ''
+    l: [0]
+}, Ax1Pt{
+    x: 2
+    y: 0
+    s: ''
+    l: [2]
+}, Ax1Pt{
+    x: 3
+    y: 0
+    s: ''
+    l: [2]
+}, Ax1Pt{
+    x: 0
+    y: 0
+    s: ''
+    l: [0]
+}, Ax1Pt{
+    x: 1
+    y: 0
+    s: ''
+    l: [0]
+}]
+605
+7
+8
+Ax1Pt{
+    x: 11
+    y: 0
+    s: ''
+    l: []
+}
+Ax1Pt{
+    x: 12
+    y: 0
+    s: ''
+    l: []
+}
+1:q2:r
+Ax1Pt{
+    x: 99
+    y: 0
+    s: ''
+    l: [7, 1]
+}
+0
+1
+2
+33
+Ax1Pt{
+    x: 6
+    y: 0
+    s: 'mno'
+    l: []
+}
+123
+[Ax1Pt{
+    x: 2
+    y: 0
+    s: ''
+    l: []
+}, Ax1Pt{
+    x: 4
+    y: 0
+    s: ''
+    l: []
+}]
+462
+Ax1Pt{
+    x: 31
+    y: 0
+    s: ''
+    l: []
+}
+Ax1Pt{
+    x: 33
+    y: 0
+    s: ''
+    l: []
+}
+Ax2Tr{
+    n: [Ax2Nd{
+        k: 0
+        v: 'ab'
+        p: Ax2Ps{
+            a: 0
+            b: 1
+        }
+    }, Ax2Nd{
+        k: 0
+        v: ''
+        p: Ax2Ps{
+            a: 0
+            b: 0
+        }
+    }, Ax2Nd{
+        k: 1
+        v: 'bc'
+        p: Ax2Ps{
+            a: 1
+            b: 2
+        }
+    }, Ax2Nd{
+        k: 10
+        v: ''
+        p: Ax2Ps{
+            a: 1
+            b: 0
+        }
+    }, Ax2Nd{
+        k: 2
+        v: 'cd'
+        p: Ax2Ps{
+            a: 2
+            b: 3
+        }
+    }, Ax2Nd{
+        k: 20
+        v: ''
+        p: Ax2Ps{
+            a: 2
+            b: 0
+        }
+    }, Ax2Nd{
+        k: 3
+        v: 'def'
+        p: Ax2Ps{
+            a: 3
+            b: 4
+        }
+    }, Ax2Nd{
+        k: 30
+        v: ''
+        p: Ax2Ps{
+            a: 3
+            b: 0
+        }
+    }]
+}
+6
+11
+Ax2Nd{
+    k: 0
+    v: 'ab'
+    p: Ax2Ps{
+        a: 0
+        b: 1
+    }
+}
+Ax2Nd{
+    k: 77
+    v: 'x'
+    p: Ax2Ps{
+        a: 0
+        b: 0
+    }
+}
+Ax2Nd{
+    k: 1000
+    v: 'x'
+    p: Ax2Ps{
+        a: 0
+        b: 0
+    }
+}
+10
+Ax2Nd{
+    k: 9
+    v: ''
+    p: Ax2Ps{
+        a: 0
+        b: 0
+    }
+}
+0
+0
+Ax3Any(Ax3Ps{
+    x: 1
+    y: 'a'
+})
+Ax3Any(Ax3Ps{
+    x: 2
+    y: 'b'
+})
+12
+Ax3Ps{
+    x: 5
+    y: 'e'
+}
+Ax3Ps{
+    x: 6
+    y: 'f'
+}
+Ax3Ps{
+    x: 7
+    y: 'g'
+}
+Ax3Ps{
+    x: 8
+    y: 'h'
+}
+4
+{'a': Ax3Ps{
+    x: 9
+    y: 'i'
+}, 'b': Ax3Ps{
+    x: 1
+    y: 'k'
+}}
+{'a': Ax3Ps{
+    x: 10
+    y: 'j'
+}, 'b': Ax3Ps{
+    x: 1
+    y: 'k'
+}}
+[Ax3Ps{
+    x: 11
+    y: 'k'
+}, Ax3Ps{
+    x: 11
+    y: 'k'
+}]
+[Ax3Ps{
+    x: 12
+    y: 'l'
+}, Ax3Ps{
+    x: 12
+    y: 'l'
+}]
+13
+14
+Ax3Ps{
+    x: 16
+    y: 'p'
+}
+Ax3Ps{
+    x: 17
+    y: 'q'
+}
+Ax3Ps{
+    x: 18
+    y: 'r'
+}
+Ax3Ps{
+    x: 19
+    y: 's'
+}

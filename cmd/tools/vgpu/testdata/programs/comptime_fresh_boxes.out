@@ -1,0 +1,382 @@
+[Fx1N{
+    id: 0
+    p: Fx1P{
+        a: 0
+        b: '0'
+    }
+    q: []
+}, Fx1N{
+    id: 0
+    p: Fx1P{
+        a: 0
+        b: 'x0'
+    }
+    q: []
+}, Fx1N{
+    id: 5
+    p: Fx1P{
+        a: 1
+        b: 'l'
+    }
+    q: []
+}, Fx1N{
+    id: 1
+    p: Fx1P{
+        a: 1
+        b: '1'
+    }
+    q: []
+}, Fx1N{
+    id: 1
+    p: Fx1P{
+        a: 1
+        b: 'x1'
+    }
+    q: []
+}, Fx1N{
+    id: 6
+    p: Fx1P{
+        a: 1
+        b: 'l!'
+    }
+    q: []
+}, Fx1N{
+    id: 2
+    p: Fx1P{
+        a: 2
+        b: '2'
+    }
+    q: []
+}, Fx1N{
+    id: 2
+    p: Fx1P{
+        a: 2
+        b: 'x2'
+    }
+    q: []
+}, Fx1N{
+    id: 7
+    p: Fx1P{
+        a: 1
+        b: 'l!!'
+    }
+    q: []
+}, Fx1N{
+    id: 3
+    p: Fx1P{
+        a: 3
+        b: '3'
+    }
+    q: []
+}, Fx1N{
+    id: 3
+    p: Fx1P{
+        a: 3
+        b: 'x3'
+    }
+    q: []
+}, Fx1N{
+    id: 8
+    p: Fx1P{
+        a: 1
+        b: 'l!!!'
+    }
+    q: []
+}, Fx1N{
+    id: 4
+    p: Fx1P{
+        a: 4
+        b: '4'
+    }
+    q: []
+}, Fx1N{
+    id: 4
+    p: Fx1P{
+        a: 4
+        b: 'x4'
+    }
+    q: []
+}, Fx1N{
+    id: 9
+    p: Fx1P{
+        a: 1
+        b: 'l!!!!'
+    }
+    q: []
+}]
+Fx1N{
+    id: 99
+    p: Fx1P{
+        a: 0
+        b: 'x0'
+    }
+    q: []
+}
+Fx1N{
+    id: 0
+    p: Fx1P{
+        a: 0
+        b: 'x0'
+    }
+    q: []
+}
+Fx1N{
+    id: 99
+    p: Fx1P{
+        a: 0
+        b: 'x0'
+    }
+    q: []
+}
+Fx2N{
+    id: 1
+    p: Fx2P{
+        a: 2
+        b: 'n'
+    }
+}
+[Fx2N{
+    id: 2
+    p: Fx2P{
+        a: 2
+        b: 'n'
+    }
+}, Fx2N{
+    id: 50
+    p: Fx2P{
+        a: 9
+        b: 'n'
+    }
+}]
+Fx2N{
+    id: 50
+    p: Fx2P{
+        a: 9
+        b: 'n'
+    }
+}
+[Fx2N{
+    id: 1
+    p: Fx2P{
+        a: 4
+        b: 'n'
+    }
+}, Fx2N{
+    id: 50
+    p: Fx2P{
+        a: 9
+        b: 'n'
+    }
+}]
+Fx2N{
+    id: 1
+    p: Fx2P{
+        a: 2
+        b: 'n'
+    }
+}
+[Fx2N{
+    id: 1
+    p: Fx2P{
+        a: 4
+        b: 'n'
+    }
+}, Fx2N{
+    id: 1
+    p: Fx2P{
+        a: 4
+        b: 'n'
+    }
+}]
+Fx2N{
+    id: 1
+    p: Fx2P{
+        a: 2
+        b: 'n'
+    }
+}
+Fx3N{
+    p: Fx3P{
+        a: 1
+        b: 2
+    }
+    o: Fx3P{
+        a: 3
+        b: 4
+    }
+}
+[Fx3P{
+    a: 1
+    b: 1
+}, Fx3P{
+    a: 17
+    b: 2
+}]
+Fx3P{
+    a: 17
+    b: 2
+}
+Fx3N{
+    p: Fx3P{
+        a: 0
+        b: 2
+    }
+    o: Fx3P{
+        a: 17
+        b: 2
+    }
+}
+Fx3N{
+    p: Fx3P{
+        a: 1
+        b: 1
+    }
+    o: Fx3P{
+        a: 17
+        b: 2
+    }
+}
+[Fx3P{
+    a: 1
+    b: 5
+}, Fx3P{
+    a: 17
+    b: 2
+}]
+Fx3P{
+    a: 100
+    b: 2
+}
+Fx3P{
+    a: 101
+    b: 2
+}
+Fx3P{
+    a: 101
+    b: 2
+}
+Fx3P{
+    a: 101
+    b: 8
+}
+Fx4P{
+    a: 1
+    b: 2
+}
+Fx4P{
+    a: 5
+    b: 6
+}
+Fx4P{
+    a: 9
+    b: 2
+}
+[Fx4P{
+    a: 1
+    b: 2
+}, Fx4P{
+    a: 44
+    b: 2
+}]
+[Fx4P{
+    a: 45
+    b: 2
+}, Fx4P{
+    a: 44
+    b: 2
+}]
+{'a': Fx4P{
+    a: 45
+    b: 3
+}, 'b': Fx4P{
+    a: 7
+    b: 7
+}}
+[Fx4P{
+    a: 45
+    b: 2
+}, Fx4P{
+    a: 44
+    b: 2
+}, Fx4P{
+    a: 45
+    b: 3
+}, Fx4P{
+    a: 8
+    b: 8
+}]
+Fx4N{
+    p: Fx4P{
+        a: 7
+        b: 7
+    }
+    o: Option(Fx4P{
+        a: 1
+        b: 1
+    })
+    s: [Fx4P{
+        a: 2
+        b: 3
+    }, Fx4P{
+        a: 2
+        b: 2
+    }, Fx4P{
+        a: 45
+        b: 2
+    }]
+}
+9
+Hx1P{
+    a: 1
+    b: 2
+}
+[Hx1P{
+    a: 9
+    b: 2
+}]
+[Hx1P{
+    a: 9
+    b: 2
+}, Hx1P{
+    a: 1
+    b: 2
+}]
+[Hx1P{
+    a: 9
+    b: 2
+}, Hx1P{
+    a: 1
+    b: 2
+}, Hx1P{
+    a: 11
+    b: 2
+}]
+Hx2P{
+    a: 6
+    b: 6
+}
+[Hx2P{
+    a: 8
+    b: 6
+}, Hx2P{
+    a: 3
+    b: 4
+}]
+[Hx2P{
+    a: 8
+    b: 6
+}, Hx2P{
+    a: 3
+    b: 4
+}]
+Hx2P{
+    a: 1
+    b: 6
+}
+[Hx2P{
+    a: 3
+    b: 77
+}, Hx2P{
+    a: 3
+    b: 4
+}]

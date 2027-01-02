@@ -9,7 +9,8 @@ module builtin
 // M K V ;     a map
 // O T ; B T ; an option, and one with its value in a box
 // R P T ;     a struct with its fields. The place P is the offset in bytes, a ':', and 'i' for a
-//             struct or the digit of an array, plus 4 if the number is signed
+//             struct, 'f length:' for a fixed array or the digit of an array, plus 4 if the number
+//             is signed
 // S T U ;     a sum type, in the order of its tags
 //
 // and a type in a definition is one of
@@ -185,9 +186,20 @@ fn (r &EqualReader) fields(start int, a u64, b u64) bool {
 		}
 		storage := r.description[at + 1]
 		at += 2
+		mut length := u64(0)
+		if storage == `f` {
+			for r.description[at] != `:` {
+				length = length * 10 + u64(r.description[at] - `0`)
+				at++
+			}
+			at++
+		}
 		// The comparison needs slots with the values.
+		x, y := [length, a + offset]!, [length, b + offset]!
 		slots := if storage == `i` {
 			[a + offset, b + offset]!
+		} else if storage == `f` {
+			unsafe { [u64(voidptr(&x[0])), u64(voidptr(&y[0]))]! }
 		} else {
 			[memory_number(a + offset, storage), memory_number(b + offset, storage)]!
 		}
@@ -231,6 +243,12 @@ fn parts_equal(a u64, b u64, description string, functions []PartEqual) bool {
 					at++
 				}
 				at += 2
+				if description[at - 1] == `f` {
+					for description[at] != `:` {
+						at++
+					}
+					at++
+				}
 			}
 			at = after_type(description, at)
 		}

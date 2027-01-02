@@ -1,0 +1,20 @@
+@[flag]
+enum Flags { a b }
+struct In { mut: a int }
+fn (mut t In) set(k int) { t.a = k }
+struct P { types In arr []In nums []int m map[string]int fl Flags mut: n int }
+fn main() {
+	BODY
+}
+---
+p := P{}\np.types.set(2)
+p := P{}\np.nums.clear()
+p := P{}\nfor mut e in p.arr { e.a = 2 }
+mut p := P{}\np.types.a = 2
+mut p := P{}\np.types.a++
+mut p := P{}\np.arr[0].a = 2
+mut p := P{}\np.nums << 2
+mut p := P{}\np.nums[0] = 2
+mut p := P{}\np.m["a"] = 2
+mut p := P{}\na := [p]\na[0].types.set(3)
+mut p := P{}\np.fl = .a

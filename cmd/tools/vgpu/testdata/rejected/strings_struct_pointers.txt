@@ -1,0 +1,36 @@
+struct N {
+mut:
+	a int
+	b string
+	c [3]int
+}
+struct W {
+mut:
+	p &N = unsafe { nil }
+	arr [4]voidptr
+}
+fn show(n &N) {
+	println('${n.a} ${n.b} ${n.c}')
+}
+fn run(data voidptr, mut w W) {
+	BODY
+}
+fn main() {
+	mut a := [N{1, 'x', [1, 2, 3]!}, N{2, 'y', [4, 5, 6]!}, N{3, 'z', [7, 8, 9]!}]
+	mut w := W{ p: unsafe { &a[0] } }
+	run(a.data, mut w)
+	for n in a { show(n) }
+}
+---
+p := unsafe { &N(data) } q := p + 1 show(q)
+p := unsafe { &N(data) } q := p[1] show(q)
+mut p := unsafe { &N(data) } p++ show(p)
+mut p := unsafe { &N(data) } p += 1 show(p)
+mut p := unsafe { &N(data) } p[1] = N{}
+p := unsafe { &N(data) } q := unsafe { p + 'a' }
+p := unsafe { &N(data) } q := unsafe { p * 2 }
+mut p := unsafe { &N(data) } unsafe { p += 'a' }
+mut p := unsafe { &N(data) } unsafe { p[1] = 5 }
+p := unsafe { &N(data) } q := unsafe { p['a'] }
+mut p := unsafe { &N(data) } unsafe { p += 1.5 }
+println(sizeof(w.zzz))

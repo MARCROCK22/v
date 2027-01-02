@@ -2,8 +2,9 @@ module builtin
 
 // Maps with keys of one word: a number, or the address of a string. The entries are in a list
 // in insertion order. A map with more than a few entries also has an index: a table with the
-// lists of the entries whose hashes end with the same bits. Only the functions that add an
-// entry change the index, so threads can read a map at the same time.
+// address of an entry at the place that its hash gives, or at the next free one, and the upper
+// bits of the hash above the address. Only the functions that add an entry change the index, so
+// threads can read a map at the same time.
 
 // Compiled code reads the first two words.
 struct VgpuMap {
@@ -12,21 +13,23 @@ mut:
 	count u64
 	last  &VgpuMapEntry = unsafe { nil }
 	index &u64          = unsafe { nil }
-	mask  u64
+	mask  u32
+	// The places of the index that are not empty, and above them whether the keys are strings.
+	used u32
 }
 
-// Compiled code reads the key, the value and the links. The chain of a deleted entry is the
-// entry itself, and its next entry stays for loops that are at the deleted one.
+// Compiled code reads all fields. A deleted entry is its own previous one, and its next entry
+// stays for loops that are at the deleted one.
 struct VgpuMapEntry {
 mut:
 	key      u64
 	value    u64
 	next     &VgpuMapEntry = unsafe { nil }
 	previous &VgpuMapEntry = unsafe { nil }
-	chain    &VgpuMapEntry = unsafe { nil }
-	hash     u64
 }
 
+const vgpu_map_text = u32(0x80000000)
+const vgpu_map_deleted = u64(1) // the place of a deleted entry in the index
 const vgpu_map_plain_entries = u64(8)
 const vgpu_map_factor = u64(0x9e3779b97f4a7c15)
 
@@ -82,11 +85,22 @@ fn vgpu_map_find(key u64, table &VgpuMap, text bool) &VgpuMapEntry {
 }
 
 fn vgpu_map_lookup(key u64, table &VgpuMap, text bool, hash u64) &VgpuMapEntry {
-	mut entry := unsafe { &VgpuMapEntry(voidptr(table.index[hash & table.mask])) }
-	for !isnil(entry) && !(entry.hash == hash && vgpu_map_same(key, entry.key, text)) {
-		entry = entry.chain
+	mask := u64(table.mask)
+	mut slot := hash & mask
+	for {
+		place := unsafe { table.index[slot] }
+		if place == 0 {
+			break
+		}
+		if place >> 48 == hash >> 48 && place != vgpu_map_deleted {
+			entry := unsafe { &VgpuMapEntry(voidptr(place << 16 >> 16)) }
+			if vgpu_map_same(key, entry.key, text) {
+				return entry
+			}
+		}
+		slot = (slot + 1) & mask
 	}
-	return entry
+	return unsafe { nil }
 }
 
 // vgpu_map_slot returns the entry with a key, which it adds if it is missing.
@@ -97,23 +111,39 @@ fn vgpu_map_slot(key u64, table &VgpuMap, text bool) &VgpuMapEntry {
 	}
 	hash := vgpu_map_hash(key, text)
 	entry := vgpu_map_lookup(key, table, text, hash)
-	return if isnil(entry) { vgpu_map_append(table, key, hash) } else { entry }
+	return if isnil(entry) { vgpu_map_append(table, key, text, hash) } else { entry }
 }
 
 // vgpu_map_add adds the entry of a key that the map does not have.
 fn vgpu_map_add(key u64, table &VgpuMap, text bool) &VgpuMapEntry {
-	return vgpu_map_append(table, key, vgpu_map_hash(key, text))
+	hash := if isnil(table.index) { u64(0) } else { vgpu_map_hash(key, text) }
+	return vgpu_map_append(table, key, text, hash)
 }
 
-fn vgpu_map_append(header &VgpuMap, key u64, hash u64) &VgpuMapEntry {
-	mut table := unsafe { header }
+// vgpu_map_append needs the hash only for a map with an index.
+fn vgpu_map_append(table &VgpuMap, key u64, text bool, hash u64) &VgpuMapEntry {
 	mut entry := unsafe { &VgpuMapEntry(C.malloc(sizeof(VgpuMapEntry))) }
 	entry.key = key
 	entry.value = 0
+	vgpu_map_link(table, entry)
+	if isnil(table.index) {
+		if table.count > vgpu_map_plain_entries {
+			vgpu_map_grow(table, text)
+		}
+	} else if (u64(table.used & ~vgpu_map_text) + 1) * 4 > (u64(table.mask) + 1) * 3 {
+		vgpu_map_grow(table, text)
+	} else {
+		vgpu_map_enter(table, entry, hash)
+	}
+	return entry
+}
+
+// vgpu_map_link puts an entry at the end of the list.
+fn vgpu_map_link(header &VgpuMap, added &VgpuMapEntry) {
+	mut table := unsafe { header }
+	mut entry := unsafe { added }
 	entry.next = unsafe { nil }
 	entry.previous = table.last
-	entry.chain = unsafe { nil }
-	entry.hash = hash
 	if isnil(table.last) {
 		table.first = entry
 	} else {
@@ -122,26 +152,24 @@ fn vgpu_map_append(header &VgpuMap, key u64, hash u64) &VgpuMapEntry {
 	}
 	table.last = entry
 	table.count++
-	if table.count > vgpu_map_plain_entries && table.count > table.mask {
-		vgpu_map_grow(table)
-	} else if !isnil(table.index) {
-		vgpu_map_enter(table, entry)
-	}
-	return entry
 }
 
 // vgpu_map_enter puts an entry in the index.
-fn vgpu_map_enter(table &VgpuMap, added &VgpuMapEntry) {
-	mut entry := unsafe { added }
-	slot := entry.hash & table.mask
+fn vgpu_map_enter(header &VgpuMap, entry &VgpuMapEntry, hash u64) {
+	mut table := unsafe { header }
+	mask := u64(table.mask)
+	mut slot := hash & mask
 	unsafe {
-		entry.chain = &VgpuMapEntry(voidptr(table.index[slot]))
-		table.index[slot] = u64(voidptr(entry))
+		for table.index[slot] != 0 {
+			slot = (slot + 1) & mask
+		}
+		table.index[slot] = u64(voidptr(entry)) | hash >> 48 << 48
 	}
+	table.used++
 }
 
-// vgpu_map_grow builds a new index with room for the entries to double.
-fn vgpu_map_grow(header &VgpuMap) {
+// vgpu_map_grow builds a new index with room for the entries to grow by half.
+fn vgpu_map_grow(header &VgpuMap, text bool) {
 	mut table := unsafe { header }
 	mut slots := u64(32)
 	for slots < 2 * table.count {
@@ -149,10 +177,11 @@ fn vgpu_map_grow(header &VgpuMap) {
 	}
 	unsafe { C.free(table.index) }
 	table.index = unsafe { &u64(C.calloc(slots, 8)) }
-	table.mask = slots - 1
+	table.mask = u32(slots - 1)
+	table.used = if text { vgpu_map_text } else { u32(0) }
 	mut entry := table.first
 	for !isnil(entry) {
-		vgpu_map_enter(table, entry)
+		vgpu_map_enter(table, entry, vgpu_map_hash(entry.key, text))
 		entry = entry.next
 	}
 }
@@ -165,17 +194,13 @@ fn vgpu_map_delete(key u64, header &VgpuMap, text bool) {
 		return
 	}
 	if !isnil(table.index) {
-		slot := entry.hash & table.mask
-		mut at := unsafe { &VgpuMapEntry(voidptr(table.index[slot])) }
-		if voidptr(at) == voidptr(entry) {
-			unsafe {
-				table.index[slot] = u64(voidptr(entry.chain))
+		mask := u64(table.mask)
+		mut slot := vgpu_map_hash(key, text) & mask
+		unsafe {
+			for table.index[slot] << 16 >> 16 != u64(voidptr(entry)) {
+				slot = (slot + 1) & mask
 			}
-		} else {
-			for voidptr(at.chain) != voidptr(entry) {
-				at = at.chain
-			}
-			at.chain = entry.chain
+			table.index[slot] = vgpu_map_deleted
 		}
 	}
 	mut previous := entry.previous
@@ -190,7 +215,7 @@ fn vgpu_map_delete(key u64, header &VgpuMap, text bool) {
 	} else {
 		next.previous = previous
 	}
-	entry.chain = entry
+	entry.previous = entry
 	table.count--
 }
 
@@ -200,7 +225,7 @@ fn vgpu_map_clear(header &VgpuMap) {
 	mut entry := table.first
 	for !isnil(entry) {
 		next := entry.next
-		entry.chain = entry
+		entry.previous = entry
 		entry = next
 	}
 	unsafe { C.free(table.index) }
@@ -209,16 +234,27 @@ fn vgpu_map_clear(header &VgpuMap) {
 	table.last = unsafe { nil }
 	table.index = unsafe { nil }
 	table.mask = 0
+	table.used = 0
 }
 
 // vgpu_map_clone returns a map with the same entries in the same order.
 fn vgpu_map_clone(table &VgpuMap) &VgpuMap {
 	mut copy := unsafe { &VgpuMap(C.calloc(1, sizeof(VgpuMap))) }
+	if table.count == 0 {
+		return copy
+	}
+	// Entries are never freed, so they can share an allocation.
+	mut added := unsafe { &VgpuMapEntry(C.malloc(table.count * sizeof(VgpuMapEntry))) }
 	mut entry := table.first
 	for !isnil(entry) {
-		mut added := vgpu_map_append(copy, entry.key, entry.hash)
+		added.key = entry.key
 		added.value = entry.value
+		vgpu_map_link(copy, added)
+		added = unsafe { &VgpuMapEntry(voidptr(u64(voidptr(added)) + sizeof(VgpuMapEntry))) }
 		entry = entry.next
+	}
+	if copy.count > vgpu_map_plain_entries {
+		vgpu_map_grow(copy, table.used & vgpu_map_text != 0)
 	}
 	return copy
 }

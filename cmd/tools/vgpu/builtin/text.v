@@ -587,9 +587,9 @@ fn compare_lower_strings(left string, right string) int {
 }
 
 fn f64_strg(x f64) string {
-	return x.str()
+	return if x == 0 { '0.0' } else { x.str() }
 }
 
 fn f32_strg(x f32) string {
-	return x.str()
+	return if x == 0 { '0.0' } else { x.str() }
 }

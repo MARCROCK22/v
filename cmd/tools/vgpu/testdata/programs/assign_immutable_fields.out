@@ -1,0 +1,188 @@
+P{
+    fl: Flags{}
+    types: In{
+        a: 3
+    }
+    arr: [In{
+        a: 0
+    }]
+    mid: Mid{
+        in2: In{
+            a: 0
+        }
+    }
+    m: {'a': 1}
+    nums: [3, 2, 1]
+    n: 0
+}
+P{
+    fl: Flags{}
+    types: In{
+        a: 3
+    }
+    arr: [In{
+        a: 0
+    }]
+    mid: Mid{
+        in2: In{
+            a: 4
+        }
+    }
+    m: {'a': 1}
+    nums: [3, 2, 1]
+    n: 0
+}
+P{
+    fl: Flags{}
+    types: In{
+        a: 4
+    }
+    arr: [In{
+        a: 0
+    }]
+    mid: Mid{
+        in2: In{
+            a: 4
+        }
+    }
+    m: {'a': 1}
+    nums: [3, 2, 1]
+    n: 0
+}
+P{
+    fl: Flags{}
+    types: In{
+        a: 4
+    }
+    arr: [In{
+        a: 4
+    }]
+    mid: Mid{
+        in2: In{
+            a: 4
+        }
+    }
+    m: {'a': 1}
+    nums: [3, 2, 1]
+    n: 0
+}
+P{
+    fl: Flags{}
+    types: In{
+        a: 4
+    }
+    arr: [In{
+        a: 4
+    }]
+    mid: Mid{
+        in2: In{
+            a: 4
+        }
+    }
+    m: {'a': 1}
+    nums: [1, 2, 3]
+    n: 0
+}
+4
+P{
+    fl: Flags{}
+    types: In{
+        a: 4
+    }
+    arr: [In{
+        a: 4
+    }]
+    mid: Mid{
+        in2: In{
+            a: 4
+        }
+    }
+    m: {'a': 1}
+    nums: [2, 16]
+    n: 0
+}
+[P{
+    fl: Flags{}
+    types: In{
+        a: 33
+    }
+    arr: [In{
+        a: 4
+    }]
+    mid: Mid{
+        in2: In{
+            a: 4
+        }
+    }
+    m: {'a': 1}
+    nums: [2, 16]
+    n: 0
+}]
+P{
+    fl: Flags{}
+    types: In{
+        a: 4
+    }
+    arr: [In{
+        a: 4
+    }]
+    mid: Mid{
+        in2: In{
+            a: 4
+        }
+    }
+    m: {}
+    nums: [2, 16]
+    n: 0
+}
+P{
+    fl: Flags{}
+    types: In{
+        a: 4
+    }
+    arr: [In{
+        a: 2
+    }]
+    mid: Mid{
+        in2: In{
+            a: 4
+        }
+    }
+    m: {}
+    nums: [2, 16]
+    n: 0
+}
+P{
+    fl: Flags{}
+    types: In{
+        a: 4
+    }
+    arr: [In{
+        a: 2
+    }]
+    mid: Mid{
+        in2: In{
+            a: 4
+        }
+    }
+    m: {}
+    nums: []
+    n: 0
+}
+9
+Flags{.a | .b}
+P{
+    fl: Flags{}
+    types: In{
+        a: 0
+    }
+    arr: []
+    mid: Mid{
+        in2: In{
+            a: 0
+        }
+    }
+    m: {}
+    nums: []
+    n: 0
+}

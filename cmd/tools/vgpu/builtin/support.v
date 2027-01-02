@@ -1,3 +1,4 @@
+@[has_globals]
 module builtin
 
 // Functions of vlib/builtin that the Metal compiler itself does not know. Each one
@@ -12,6 +13,7 @@ fn C.fseek(stream &C.FILE, offset C.ptrdiff_t, whence i32) i32
 fn C.ftell(stream &C.FILE) C.ptrdiff_t
 fn C.dlsym(handle voidptr, name &char) voidptr
 fn C.atomic_load_ptr(ptr voidptr) voidptr
+fn C.atomic_store_ptr(ptr voidptr, value voidptr)
 fn C.pthread_threadid_np(thread voidptr, id &u64) i32
 fn C._NSGetEnviron() voidptr
 fn C.write(fd i32, buf voidptr, count uint) isize
@@ -733,6 +735,7 @@ fn array_of_header(header &ArrayHeader, size int) voidptr {
 		array[2] = u64(header.cap)
 		array[3] = (u64(header.data) - u64(voidptr(array)) - 40) << 8 | u64(int(header.flags))
 		array[4] = 0
+		C.free(voidptr(header)) // the box of the literal
 		return voidptr(array)
 	}
 }
@@ -745,6 +748,30 @@ fn change_array_flags(slot &voidptr, cleared u64, added u64) {
 		C.memcpy(voidptr(array), voidptr(old), 32)
 		array[3] = (array[3] & ~cleared) | added
 		*slot = voidptr(array)
+	}
+}
+
+// keep_capacity puts the elements that are already in the memory behind an array in the values
+// that grow_len() is about to append there: V leaves that memory unchanged. Memory that nobody
+// wrote is zero, and gets the default values.
+fn keep_capacity(slot &voidptr, added &u64, size u64) {
+	unsafe {
+		old := &u64(*slot)
+		if old[3] & 64 != 0 || old[0] + added[0] > old[2] {
+			return
+		}
+		room := &u8(voidptr(old[1])) + old[0] * size
+		values := &u8(voidptr(added[1]))
+		for i := u64(0); i < added[0]; i++ {
+			at := i * size
+			mut n := u64(0)
+			for n < size && room[at + n] == 0 {
+				n++
+			}
+			if n < size {
+				C.memcpy(voidptr(values + at), voidptr(room + at), size)
+			}
+		}
 	}
 }
 
@@ -765,13 +792,34 @@ fn bytes_at(data voidptr, len int) voidptr {
 
 // string_of_header copies the bytes that a string{} literal describes, and keeps their address.
 fn string_of_header(header &StringHeader) string {
-	return flagged_string(header.str, header.len, header.is_lit)
+	text := flagged_string(header.str, header.len, header.is_lit)
+	unsafe { C.free(voidptr(header)) } // the box of the literal
+	return text
 }
 
+const vgpu_view_slots = 16384
+
+// vgpu_views holds the strings that flagged_string made last, by the address of their bytes.
+__global vgpu_views &u64
+
 // flagged_string copies len bytes at p to a string that keeps p and the flag in front of it. Bit 1 of
-// its address, which is clear in other strings, tells that they are there.
+// its address, which is clear in other strings, tells that they are there. A string is never freed or
+// changed, so the one that an earlier call made for the same bytes is used again.
 fn flagged_string(p &u8, len int, flag int) string {
 	unsafe {
+		mut views := &u64(C.atomic_load_ptr(voidptr(&vgpu_views)))
+		if isnil(views) {
+			views = &u64(C.calloc(vgpu_view_slots, 8))
+			C.atomic_store_ptr(voidptr(&vgpu_views), voidptr(views))
+		}
+		hash := (u64(p) ^ u64(len) << 48) * 0x9e3779b97f4a7c15
+		slot := voidptr(&views[hash >> 50])
+		old := &u8(C.atomic_load_ptr(slot))
+		if !isnil(old) && *(&u64(voidptr(old - 18))) == u64(p) && *(&i32(voidptr(old - 4))) == len
+			&& *(&i32(voidptr(old - 10))) == flag
+			&& (len <= 0 || C.memcmp(voidptr(old), voidptr(p), uint(len)) == 0) {
+			return *(&string(voidptr(&old)))
+		}
 		block := &u8(C.malloc(uint(len + 19)))
 		*(&u64(voidptr(block))) = u64(p)
 		*(&i32(voidptr(block + 8))) = i32(flag)
@@ -781,6 +829,7 @@ fn flagged_string(p &u8, len int, flag int) string {
 		}
 		C.memset(voidptr(block + 18 + len), 0, 1)
 		text := voidptr(block + 18)
+		C.atomic_store_ptr(slot, text)
 		return *(&string(voidptr(&text)))
 	}
 }

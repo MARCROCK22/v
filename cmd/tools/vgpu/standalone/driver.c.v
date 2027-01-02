@@ -22,7 +22,7 @@ fn C.vg_load_embed(start int, length int, tag int) int
 fn C.vg_finish(index int, rebuild int) int
 fn C.exit(code int)
 
-fn compile_program(files int, rebuild int) int {
+fn compile_program(files int, rebuild int, asked int) int {
 	n := C.vg_source_size()
 	capacity := if n / 8 + 256 < 65536 { n / 8 + 256 } else { 65536 }
 	requested := n * 48 + 512
@@ -37,6 +37,7 @@ fn compile_program(files int, rebuild int) int {
 	C.vg_state(4, files)
 	C.vg_state(5, capacity)
 	C.vg_state(6, object_bytes)
+	C.vg_state(7, asked)
 	C.vg_pass(0, c'lex_files', files)
 	C.vg_pass(1, c'index_functions', 32)
 	C.vg_pass(2, c'compile_functions', capacity)
@@ -63,17 +64,42 @@ fn run(input int, output int) int {
 		files = C.vg_load_arg(input)
 	}
 	if files <= 0 { return 1 }
+	mut asked := 0 // whether the GPU had its first list of files
 	for files > 0 {
-		status := compile_program(files, rebuild)
+		status := compile_program(files, rebuild, asked)
 		if status == 0 { return C.vg_finish(output, rebuild) }
 		if status == 24 {
 			C.vg_load_revision()
 			continue
 		}
 		if status == 23 {
-			pos := C.vg_result(1)
-			files = C.vg_load_embed(pos, C.vg_result(2), C.vg_result(3))
-			if files == 0 { diagnostics.diagnose(status, pos) }
+			count := C.vg_result(7)
+			if count == 0 { return 1 }
+			mut i := 0
+			for i < count {
+				pos := C.vg_import(i, 0)
+				length := C.vg_import(i, 1)
+				tag := C.vg_import(i, 2)
+				if tag == 24 {
+					C.vg_load_revision()
+					i++
+					continue
+				}
+				// The first list can have the builtin module, which has no name.
+				loaded := if length == 0 {
+					C.vg_load_module(pos, length, tag)
+				} else {
+					C.vg_load_embed(pos, length, tag)
+				}
+				if loaded > 0 {
+					files = loaded
+				} else if i == 0 && asked == 1 {
+					diagnostics.diagnose(status, pos)
+					return 1
+				}
+				i++
+			}
+			asked = 1
 			continue
 		}
 		if status != 16 { return 1 }

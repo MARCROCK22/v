@@ -1,0 +1,17 @@
+struct G {
+mut:
+	m &map[string]bool = unsafe { nil }
+}
+
+fn size(m &map[string]bool) int { return m.len }
+
+fn main() {
+	mut g := G{}
+	_ = g.m
+	BODY
+}
+---
+m := map[string]int{'a': 'x'}; println(m)
+m := map[string]int{1: 2}; println(m)
+m := map[string]int{'a': 1, 'a': 2}; println(m)
+u := &map[string]bool{'a': true}.clone(); println(u.len)

@@ -1,0 +1,15 @@
+nothing
+mid ['n', 'n'] {} 43 42 4 8 7
+9
+9
+big 2 y n21 true false true true 21
+[[1, 2], [3]] ['A', 'c'] [true, false] [4, 4, 4] p Value(3) [Value(3), Value('x')]
+{'a': Point{
+    x: 3
+    name: 'made'
+}}
+4
+21
+made
+4294967295 true ['b!', 'a!'] 0102 bc 1099511627779 3.0 3
+22 [high, low] {'one': 1, 'two': 2}

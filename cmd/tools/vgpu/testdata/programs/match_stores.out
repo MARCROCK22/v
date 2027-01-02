@@ -1,0 +1,17 @@
+[0, 1, 0, 2, 10, 3, 20, 0]
+[Named{
+    name: 'a'
+    items: [1]
+    span: Span{
+        offset: 7
+        len: 8
+    }
+}, Named{
+    name: 'c'
+    items: [3, 4]
+    span: Span{
+        offset: 5
+        len: 6
+    }
+}]
+[3, 4]

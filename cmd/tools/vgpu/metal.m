@@ -129,8 +129,8 @@ static int vgpu_submit(void *handle, const char *root, const char *revision,
             return 0;
         }
         memcpy(result, state, sizes[2]);
-        if (!result[0] || result[0] == 16) {
-            size_t length = result[0] == 16 ? (size_t)result[7] * 12 : result[2] + (size_t)result[1] * 8;
+        if (!result[0] || result[0] == 16 || result[0] == 23) { // an object, or a list of files
+            size_t length = result[0] ? (size_t)result[7] * 12 : result[2] + (size_t)result[1] * 8;
             if (length > sizes[6]) {
                 snprintf(message, 4096, "invalid object and link input size");
                 return 0;
