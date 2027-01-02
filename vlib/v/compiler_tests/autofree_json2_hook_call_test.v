@@ -46,3 +46,51 @@ fn test_autofree_does_not_redirect_module_calls_to_main() {
 	result := os.exec([@VEXE, '-autofree', '-gc', 'none', 'run', dir])
 	assert result.exit_code == 0, result.output
 }
+
+// An instance of a generic function of a module calls the `str` method of the type of main.
+fn test_autofree_module_calls_methods_of_main_types() {
+	dir := os.join_path(os.vtmp_dir(), 'autofree_main_method_${os.getpid()}')
+	os.mkdir_all(os.join_path(dir, 'show'))!
+	defer { os.rmdir_all(dir) or {} }
+	os.write_file(os.join_path(dir, 'v.mod'), "Module { name: 'main_method' }\n")!
+	os.write_file(os.join_path(dir, 'show', 'show.v'), "module show
+
+pub fn text[T](x T) string {
+	return '\${x}, ' + x.str()
+}
+")!
+	os.write_file(os.join_path(dir, 'main.v'), "module main
+
+import show
+
+type Id = int
+
+fn (i Id) str() string {
+	return 'Id(\${int(i)})'
+}
+
+type Tag = string
+
+fn (t Tag) str() string {
+	return '#' + string(t)
+}
+
+struct Point {
+	x int
+}
+
+fn (p Point) str() string {
+	return 'point \${p.x}'
+}
+
+fn main() {
+	println(show.text(Id(1)))
+	println(show.text(Tag('a')))
+	println(show.text(Point{2}))
+}
+")!
+	result := os.exec([@VEXE, '-autofree', 'run', dir])
+	assert result.exit_code == 0, result.output
+	assert result.output.trim_space().split_into_lines() == ['Id(1), Id(1)', '#a, #a',
+		'point 2, point 2'], result.output
+}

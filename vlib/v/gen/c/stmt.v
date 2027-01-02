@@ -4182,6 +4182,16 @@ fn (g &FlatGen) assert_value_ids(node flat.Node) ?(flat.NodeId, flat.NodeId) {
 	return g.a.child(&node, node.children_count - 2), g.a.child(&node, node.children_count - 1)
 }
 
+// assert_operand_types returns the types of the comparison operands of an assert as the source
+// names them, or 0 where the lowered operand has the same text (see `assert_operand_named_type`).
+fn assert_operand_types(node flat.Node) (u32, u32) {
+	parts := node.value.all_after(assert_infix_values_marker).split(':')
+	if parts.len != 7 {
+		return 0, 0
+	}
+	return flat.source_type_id(parts[5]), flat.source_type_id(parts[6])
+}
+
 // assert_message_id returns the message expression of `assert cond, message`.
 fn (g &FlatGen) assert_message_id(node flat.Node) ?flat.NodeId {
 	value_count := if node.value.starts_with(assert_infix_values_marker) { 2 } else { 0 }
@@ -4517,9 +4527,10 @@ fn (g &FlatGen) assert_source_detail(node flat.Node) ?AssertSourceDetail {
 	expression = format_assert_source_expression(expression)
 	mut lhs_label := ''
 	mut rhs_label := ''
-	// The marker is followed by `op:lhs_offset:lhs_end:rhs_offset:rhs_end`.
+	// The marker is followed by `op:lhs_offset:lhs_end:rhs_offset:rhs_end`, and by the types
+	// of assert_operand_types.
 	spans := node.value.all_after(assert_infix_values_marker).split(':')
-	if node.value.starts_with(assert_infix_values_marker) && spans.len == 5 {
+	if node.value.starts_with(assert_infix_values_marker) && spans.len >= 5 {
 		lhs_label = assert_operand_label(source, spans[1].int(), spans[2].int(), pos.offset,
 			pos.end)
 		rhs_label = assert_operand_label(source, spans[3].int(), spans[4].int(), pos.offset,
@@ -4621,7 +4632,9 @@ fn format_assert_source_expression(source string) string {
 	return result.str()
 }
 
-fn (mut g FlatGen) gen_assert_value_string(id flat.NodeId) {
+// gen_assert_value_string writes the text of an assert operand. `named_type` is its type as the
+// source names it, when that has an alias with its own `str` method, or 0.
+fn (mut g FlatGen) gen_assert_value_string(id flat.NodeId, named_type u32) {
 	node := g.a.node(id)
 	match node.kind {
 		.enum_val {
@@ -4666,10 +4679,34 @@ fn (mut g FlatGen) gen_assert_value_string(id flat.NodeId) {
 		g.write(value)
 		return
 	}
-	value := g.interface_implicit_str_expr(typ, expr, false, mut stack) or {
+	named := g.assert_operand_text_type(typ, named_type)
+	is_alias := named is types.Alias
+	if is_alias && g.interface_unaliased_type(named) !is types.ArrayFixed {
+		// The method can take the address of the value, which a cast like `Id(9)` does not have.
+		tmp := g.interface_tmp('assert_value')
+		text := g.interface_implicit_str_expr(named, tmp, false, mut stack) or {
+			g.interface_str_lit('<value>')
+		}
+		g.write('({ ${g.value_c_type(typ)} ${tmp} = ${expr}; ${text}; })')
+		return
+	}
+	value := g.interface_implicit_str_expr(named, expr, false, mut stack) or {
 		g.interface_str_lit('<value>')
 	}
 	g.write(value)
+}
+
+// assert_operand_text_type returns `named_type`, when it is another name of the type `typ` of the
+// value that a failed assert reads.
+fn (mut g FlatGen) assert_operand_text_type(typ &types.Type, named_type u32) &types.Type {
+	if named_type == 0 {
+		return typ
+	}
+	named := g.tc.parse_type(named_type)
+	if g.value_c_type(named) != g.value_c_type(typ) {
+		return typ
+	}
+	return named
 }
 
 fn (g &FlatGen) assert_value_type_is_compact(typ &types.Type) bool {
@@ -4790,13 +4827,14 @@ fn (mut g FlatGen) gen_test_assert_failure(node flat.Node) {
 		g.gen_test_assert_message(node)
 		return
 	}
+	lhs_type, rhs_type := assert_operand_types(node)
 	lhs := g.tmp_name()
 	rhs := g.tmp_name()
 	g.write('string ${lhs} = ')
-	g.gen_assert_value_string(lhs_id)
+	g.gen_assert_value_string(lhs_id, lhs_type)
 	g.writeln(';')
 	g.write('string ${rhs} = ')
-	g.gen_assert_value_string(rhs_id)
+	g.gen_assert_value_string(rhs_id, rhs_type)
 	g.writeln(';')
 	g.writeln('v_eprint_lit("   > assert ${c_escape(expression)}\\n");')
 	g.writeln('v_eprintf("     Left value (len: %lld): `%.*s`\\n", (long long)${lhs}.len, (int)${lhs}.len, (char*)${lhs}.str);')
@@ -4827,8 +4865,9 @@ fn (mut g FlatGen) gen_assert_failure(node flat.Node) {
 		header := '${detail.file}:${detail.line}: FAIL: fn ${g.assert_fn_name()}: assert ${detail.expression}'
 		g.writeln('v_eprint_lit("${c_escape(header)}\\n");')
 		if lhs_id, rhs_id := g.assert_reported_value_ids(node) {
-			g.gen_assert_failure_value('   left value', lhs_id, detail.lhs_label)
-			g.gen_assert_failure_value('  right value', rhs_id, detail.rhs_label)
+			lhs_type, rhs_type := assert_operand_types(node)
+			g.gen_assert_failure_value('   left value', lhs_id, lhs_type, detail.lhs_label)
+			g.gen_assert_failure_value('  right value', rhs_id, rhs_type, detail.rhs_label)
 		}
 	}
 	if message_id := g.assert_message_id(node) {
@@ -4854,7 +4893,7 @@ fn (g &FlatGen) assert_fn_name() string {
 
 // gen_assert_failure_value prints one operand of a failed comparison as
 // `label = value`, or just `label` when that already is the value, like for literals.
-fn (mut g FlatGen) gen_assert_failure_value(prefix string, id flat.NodeId, label string) {
+fn (mut g FlatGen) gen_assert_failure_value(prefix string, id flat.NodeId, named_type u32, label string) {
 	node := g.a.node(id)
 	if label.len > 0 && (g.is_numeric_literal_expr(id)
 		|| node.kind in [.bool_literal, .nil_literal, .none_expr]) {
@@ -4863,7 +4902,7 @@ fn (mut g FlatGen) gen_assert_failure_value(prefix string, id flat.NodeId, label
 	}
 	value := g.tmp_name()
 	g.write('string ${value} = ')
-	g.gen_assert_value_string(id)
+	g.gen_assert_value_string(id, named_type)
 	g.writeln(';')
 	if label.len == 0 {
 		g.writeln('v_eprintf("%s: %.*s\\n", "${c_escape(prefix)}", (int)${value}.len, (char*)${value}.str);')

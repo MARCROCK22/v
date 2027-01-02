@@ -30,6 +30,17 @@ fn test_array_operands() {
 	assert values == [1, 2]
 }
 
+type Id = int
+
+fn (i Id) str() string {
+	return 'Id(${int(i)})'
+}
+
+fn test_alias_operands() {
+	values := [Id(1)]
+	assert values == [Id(2), Id(3)]
+}
+
 fn test_message_without_values() {
 	ok := false
 	assert ok, 'ok is false'

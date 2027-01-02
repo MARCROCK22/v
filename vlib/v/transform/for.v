@@ -604,7 +604,9 @@ fn (mut t Transformer) rebuild_for_in_stmt(_id NodeId, node Node) []NodeId {
 		if map_iter_is_map {
 			// map[K]V: child0 (key) -> key type, child1 (val) -> value type
 			key_type := t.map_key_type(map_iter_type)
-			if key_name.len > 0 && key_type != 0 { t.set_var_type(key_name, key_type) }
+			if key_name.len > 0 && key_type != 0 {
+				t.set_var_type_with_raw(key_name, key_type, t.loop_value_alias_type(key_id, key_type))
+			}
 		} else if is_array_type(iter_value_type) || iter_value_type == flat.source_type_string {
 			// []E: child0 (index) -> 'int'
 			if key_name.len > 0 {
@@ -620,7 +622,8 @@ fn (mut t Transformer) rebuild_for_in_stmt(_id NodeId, node Node) []NodeId {
 			if elem_type != 0 {
 				val_type := t.for_in_binding_storage_type(val_id, elem_type, node.op == .amp, container_yields_ref)
 
-				t.set_var_type(val_name, val_type)
+				raw_type := t.loop_value_alias_type(val_id, val_type)
+				t.set_var_type_with_raw(val_name, val_type, raw_type)
 			}
 		}
 	} else {
@@ -636,7 +639,8 @@ fn (mut t Transformer) rebuild_for_in_stmt(_id NodeId, node Node) []NodeId {
 				if elem_type != 0 {
 					value_type_type := t.for_in_binding_storage_type(key_id, elem_type, node.op == .amp, container_yields_ref)
 
-					t.set_var_type(key_name, value_type_type)
+					raw_type := t.loop_value_alias_type(key_id, value_type_type)
+					t.set_var_type_with_raw(key_name, value_type_type, raw_type)
 				}
 			}
 		}
@@ -1320,11 +1324,18 @@ fn (mut t Transformer) lower_indexed_for_in(id NodeId, node Node, key_id NodeId,
 	}
 	mut elem_type := t.infer_for_in_elem_type(actual_iter_type, node)
 	if elem_type == 0 { return [id] }
+	mut named_elem_type := u32(0)
 	if declared_elem_id := t.declared_for_in_elem_type(container_id, node) {
 		if t.normalize_type_alias(declared_elem_id) == t.normalize_type_alias(elem_type) {
 			elem_type = declared_elem_id
+		} else {
+			// `type Ids = []Id` is an alias around another one: the element is lowered as
+			// `[]int`, but its text is the one of `Ids`.
+			named_elem_type = t.type_naming_str_aliases(declared_elem_id, elem_type) or { u32(0) }
 		}
 	}
+	elem_id := if has_index { val_id } else { key_id }
+	elem_type = t.loop_value_alias_type(elem_id, elem_type)
 	mut idx_name := key.value
 	escaping_index := has_index && t.guard_value_needs_heap_storage(key.value, flat.source_type_int)
 	if !has_index || key.value == '_' || escaping_index {
@@ -1429,6 +1440,7 @@ fn (mut t Transformer) lower_indexed_for_in(id NodeId, node Node, key_id NodeId,
 		index_decls << t.make_guard_value_decls(key.value, t.make_ident(idx_name), flat.source_type_int)
 	}
 	elem_decls := t.make_guard_value_decls(elem_name, elem_expr, elem_var_type)
+	if named_elem_type != 0 { t.name_container_variable(elem_name, named_elem_type) }
 	mut transformed_body := []NodeId{}
 	if elem_is_mut && elem_needs_ref {
 		had_pointer_value_lvalue := t.pointer_value_lvalues[elem_name] or { false }
@@ -1863,6 +1875,15 @@ fn (t &Transformer) declared_for_in_elem_type(container_id NodeId, node Node) ?u
 	elem_type := t.infer_for_in_elem_type(container_type, node)
 	if elem_type != 0 { return elem_type }
 	return none
+}
+
+// loop_value_alias_type returns the type with an alias that a generic clone recorded for the variable
+// `id` of a loop, as `Id` in `for v in h.all()` with a `Holder[Id]`. Without one, it is `typ`.
+fn (t &Transformer) loop_value_alias_type(id NodeId, typ u32) u32 {
+	if t.skip_generics || isnil(t.tc) { return typ }
+	variable := t.checked_node(id) or { return typ }
+	if t.is_alias_of_generic_with_alias(variable.typ) { return typ }
+	return t.type_with_more_aliases(variable.typ, typ, t.cur_module)
 }
 
 fn (t &Transformer) for_in_declared_ref_type(binding_id NodeId, elem_type_id u32) u32 {

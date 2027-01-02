@@ -2259,13 +2259,13 @@ fn (mut g FlatGen) direct_call_name_uncached(name string) string {
 			return candidate
 		}
 	}
-	// Comptime-expanded calls in a library module can name a method of a
-	// main-module type without the `main.` qualifier (e.g. `Name.from_json_string`).
-	// Under -autofree its definition is `main__Name_from_json_string`.
+	// Comptime-expanded calls and instances of generic functions in a library module can
+	// name a method of a main-module type without the `main.` qualifier (e.g.
+	// `Name.from_json_string`). Under -autofree its definition is `main__Name_from_json_string`.
 	if g.tc.autofree_mode && g.tc.cur_module !in ['', 'main'] {
 		legacy_name := name.trim_string_left('main.')
 		if legacy_name.count('.') == 1
-			&& flat.source_type_id(legacy_name.all_before('.')) in g.tc.structs {
+			&& g.is_type_with_methods(flat.source_type_id(legacy_name.all_before('.'))) {
 			candidate := g.qualified_fn_name_in_module_c('main', legacy_name)
 			if candidate != g.cname(name) && g.c_fn_symbol_exists(candidate) {
 				return candidate
@@ -2273,6 +2273,14 @@ fn (mut g FlatGen) direct_call_name_uncached(name string) string {
 		}
 	}
 	return g.cname(name)
+}
+
+// is_type_with_methods reports whether `name_id` is a struct, an alias, a sum type, an enum or an
+// interface.
+fn (g &FlatGen) is_type_with_methods(name_id u32) bool {
+	return name_id in g.tc.structs || g.tc.type_aliases.contains(name_id)
+		|| g.tc.sum_types.contains(name_id) || name_id in g.tc.enum_names
+		|| name_id in g.tc.interface_names
 }
 
 fn (g &FlatGen) enum_method_c_name_in_module(module_name string, name string) ?string {

@@ -394,7 +394,7 @@ fn (mut t Transformer) monomorphize_pass() []string {
 					decl := decls[decl_key] or { continue }
 					if !t.call_has_source_generic_args(node)
 						&& t.generic_args_contain_alias(args_source_ids, decl.module) {
-						t.set_node_call_type_args(i, args_source_ids)
+						t.record_inferred_call_type_args(i, decl, args_source_ids)
 					}
 					if i !in recorded_call_sites {
 						generic_call_sites << GenericCallSite{
@@ -1304,7 +1304,7 @@ fn (mut t Transformer) collect_generic_call_sites_after_type_refresh(generic_str
 
 		decl := decls[decl_key] or { continue }
 		if !t.call_has_source_generic_args(node) && t.generic_args_contain_alias(args_source_ids, decl.module) {
-			t.set_node_call_type_args(i, args_source_ids)
+			t.record_inferred_call_type_args(i, decl, args_source_ids)
 		}
 		if i !in recorded_call_sites {
 			sites << GenericCallSite{
@@ -6709,7 +6709,7 @@ fn (mut t Transformer) rewrite_generic_call_sites(decls map[string]GenericFnDecl
 
 		decl := decls[decl_key] or { continue }
 		if !t.call_has_source_generic_args(node) && t.generic_args_contain_alias(args_source_ids, decl.module) {
-			t.set_node_call_type_args(i, args_source_ids)
+			t.record_inferred_call_type_args(i, decl, args_source_ids)
 		}
 		concrete_args_source_ids := t.canonical_generic_specialization_args(args_source_ids)
 
@@ -6921,16 +6921,22 @@ fn (mut t Transformer) concrete_fn_alias_call_return_type(id int, node Node) ?u3
 }
 
 fn (mut t Transformer) concrete_generic_call_return_type(id NodeId, node Node) u32 {
-	if t.skip_generics || !is_call(node) { return 0 }
+	return t.normalize_type_alias(t.generic_call_return_type_with_aliases(id, node))
+}
+
+// generic_call_return_type_with_aliases is concrete_generic_call_return_type before the aliases
+// are replaced: `h.get()` of a `Holder[Id]` is an `Id`.
+fn (mut t Transformer) generic_call_return_type_with_aliases(id NodeId, call Node) u32 {
+	if t.skip_generics || !is_call(call) { return 0 }
+	node := t.call_with_recorded_type_args(id, call)
 	callee := t.first_child_node(node)
 	mut specialized_node_type := u32(0)
 	// The recorded type of the call is read first: most calls carry none, and telling a
 	// specialized callee apart takes several table lookups.
 	if callee.kind == .ident && generic_inference_arg_type_usable(node.typ)
 		&& (callee.value_text().contains('_T_') || t.generic_callee_is_specialization(callee.value_text())) {
-		concrete_node_type := t.normalize_type_alias(node.typ)
-		if !t.generic_arg_is_unresolved(concrete_node_type) {
-			specialized_node_type = concrete_node_type
+		if !t.generic_arg_is_unresolved(t.normalize_type_alias(node.typ)) {
+			specialized_node_type = node.typ
 		}
 	}
 	decls := t.cached_generic_fn_decls()
@@ -6943,9 +6949,7 @@ fn (mut t Transformer) concrete_generic_call_return_type(id NodeId, node Node) u
 		if exact_source_ids := t.recorded_generic_specialization_args(callee.value_text()) {
 			ret_id := t.specialized_fn_return_type_text(decl, exact_source_ids)
 
-			if ret_id != 0 && !t.generic_arg_is_unresolved(ret_id) {
-				return t.normalize_type_alias(ret_id)
-			}
+			if ret_id != 0 && !t.generic_arg_is_unresolved(ret_id) { return ret_id }
 		}
 	}
 	if specialized_node_type != 0 { return specialized_node_type }
@@ -6967,12 +6971,12 @@ fn (mut t Transformer) concrete_generic_call_return_type(id NodeId, node Node) u
 		args:     flat.TypeTextList{ ids: args.clone() }
 	}
 	if !t.call_has_source_generic_args(node) && t.generic_args_contain_alias(args, t.cur_module) {
-		t.set_node_call_type_args(int(id), args)
+		t.record_inferred_call_type_args(int(id), decl, args)
 	}
 	ret_type := t.specialized_fn_return_type_text(decl, args)
 
 	if ret_type == 0 || t.generic_arg_is_unresolved(ret_type) { return 0 }
-	return t.normalize_type_alias(ret_type)
+	return ret_type
 }
 
 // rewrite_contextual_generic_plain_call applies a specialization discovered
@@ -7037,10 +7041,11 @@ fn (mut t Transformer) raw_generic_call_return_type(id NodeId, node Node) u32 {
 	return ret_type
 }
 
-fn (mut t Transformer) concrete_generic_call_param_types(id NodeId, node Node) ?[]types.Type {
-	if t.skip_generics || !is_call(node) || isnil(t.tc) {
+fn (mut t Transformer) concrete_generic_call_param_types(id NodeId, call Node) ?[]types.Type {
+	if t.skip_generics || !is_call(call) || isnil(t.tc) {
 		return none
 	}
+	node := t.call_with_recorded_type_args(id, call)
 	decls := t.cached_generic_fn_decls()
 	if decls.len == 0 { return none }
 	decl_key := t.generic_call_decl_key(id, node, t.cur_module, decls) or { return none }
@@ -7069,7 +7074,7 @@ fn (mut t Transformer) concrete_generic_call_param_types(id NodeId, node Node) ?
 		args:     flat.TypeTextList{ ids: args.clone() }
 	}
 	if !t.call_has_source_generic_args(node) && t.generic_args_contain_alias(args, t.cur_module) {
-		t.set_node_call_type_args(int(id), args)
+		t.record_inferred_call_type_args(int(id), decl, args)
 	}
 	params := t.generic_fn_param_names(decl.node, decl.module)
 	mut result := []types.Type{}
@@ -7337,7 +7342,7 @@ fn (t &Transformer) generic_fn_value_base_may_match(id NodeId, base_id NodeId, b
 
 fn (mut t Transformer) inference_argument_type(child &Node, arg_id NodeId, inference_param_type u32,
 	is_recv_param bool, node Node, call_id NodeId, call_module string) u32 {
-	mut inferred_arg_type := t.generic_call_arg_type_for_inference(arg_id)
+	mut inferred_arg_type := t.argument_type_with_aliases(arg_id, call_module)
 	if !flat.source_type_query(inference_param_type).has(.generic_fn_name) {
 		inferred_arg_type = t.generic_composite_inference_alias_type(inferred_arg_type,
 			call_module)
@@ -7360,6 +7365,233 @@ fn (mut t Transformer) inference_argument_type(child &Node, arg_id NodeId, infer
 		}
 	}
 	return inferred_arg_type
+}
+
+// argument_type_with_aliases returns the type of the argument `id` for inference. The types of the
+// lowered nodes have the target of an alias, but `h.value` and `h.get()` of a `Holder[Id]` are an
+// `Id`.
+fn (mut t Transformer) argument_type_with_aliases(id NodeId, module_name string) u32 {
+	inferred := t.generic_call_arg_type_for_inference(id)
+	is_cloning := t.cloning_generic_fn_depth > 0
+	if isnil(t.tc) || (inferred == 0 && !is_cloning) { return inferred }
+	mut typ := inferred
+	if !is_cloning {
+		// In a cloned body, the types that the checker recorded are the ones of the template.
+		if replaced := t.replaced_alias_types[int(id)] {
+			typ = t.type_with_more_aliases(replaced, inferred, module_name)
+		} else if checked := t.tc.expr_type(id) {
+			typ = t.type_with_more_aliases(checked.source_type_id(), inferred, module_name)
+		}
+	}
+	if typ == inferred {
+		typ = t.type_with_more_aliases(t.passed_value_type(id, module_name), inferred, module_name)
+	}
+	if typ == inferred { return inferred }
+	return t.generic_inference_argument_type(typ, t.node_module_or(int(id), t.cur_module))
+}
+
+// passed_value_type returns the type of the value that an expression only passes on, with its
+// aliases, or of an operation on two values of one alias, and 0 for the other expressions. A branch
+// has the type of its first value.
+fn (mut t Transformer) passed_value_type(id NodeId, module_name string) u32 {
+	node := t.checked_node(id) or { return 0 }
+	if node.kind == .ident && node.value.starts_with('__')
+		&& (!t.in_monomorphize_scan || t.cloning_generic_fn_depth > 0) {
+		// The element that a callback gets is a temporary, with the lowered type on its node.
+		return t.raw_var_type(node.value)
+	}
+	if node.children_count == 0 { return 0 }
+	first := t.first_child(node)
+	if node.kind == .index && node.value != 'range' {
+		mut container := t.trim_pointer_type(t.argument_type_with_aliases(first, module_name))
+		container = t.inference_alias_structure(container, module_name) or { container }
+		if is_array_type(container) { return raw_base(container) }
+		if t.is_fixed_array_type(container) { return fixed_array_elem_type(container) }
+		return if is_map_type(container) { t.map_value_type(container) } else { u32(0) }
+	}
+	if node.kind == .prefix && node.op == .mul {
+		pointer := t.argument_type_with_aliases(first, module_name)
+		return if is_pointer_type(pointer) { raw_base(pointer) } else { u32(0) }
+	}
+	if node.kind == .prefix && node.op in [.minus, .bit_not] {
+		return t.argument_type_with_aliases(first, module_name)
+	}
+	if node.kind == .infix && node.children_count == 2 {
+		return t.operation_type_with_aliases(node, module_name)
+	}
+	if node.kind in [.or_expr, .postfix] {
+		return t.optional_base_type(t.argument_type_with_aliases(first, module_name))
+	}
+	tails := t.escape_value_tails(id)
+	if tails.len == 0 || tails[0] == id { return 0 }
+	return t.argument_type_with_aliases(tails[0], module_name)
+}
+
+// operation_type_with_aliases returns the alias of a number or a string that the result of an infix
+// expression has, and 0 without one. As in the checker, an operation on two values of one alias has
+// that alias, and a shift the one of its first operand. An integer literal takes the alias of a
+// float, but `id + 1` with an alias of `int` is an `int`.
+fn (mut t Transformer) operation_type_with_aliases(node Node, module_name string) u32 {
+	is_shift := node.op in [.left_shift, .right_shift]
+	if !is_shift && node.op !in [.plus, .minus, .mul, .div, .mod, .amp, .pipe, .xor] { return 0 }
+	mut value := t.first_child(node)
+	mut other := t.child(node, 1)
+	if !is_shift && t.a.nodes[int(value)].kind == .int_literal {
+		value, other = other, value
+	}
+	typ := t.argument_type_with_aliases(value, module_name)
+	target, steps := t.type_without_aliases(typ)
+	if steps == 0 { return 0 }
+	is_integer := t.is_integer_type_name(target)
+	is_float := is_float_type_name(target)
+	if is_shift { return if is_integer { typ } else { u32(0) } }
+	if !is_integer && !is_float && target != flat.source_type_string { return 0 }
+	if is_float && t.a.nodes[int(other)].kind == .int_literal { return typ }
+	return if t.argument_type_with_aliases(other, module_name) == typ { typ } else { u32(0) }
+}
+
+// type_with_more_aliases returns `candidate` if it names the same type as `typ` through more
+// aliases, and otherwise `typ`. For `type Score = Number` and `type Number = int`, this is `Score`
+// instead of `Number` or `int`.
+fn (t &Transformer) type_with_more_aliases(candidate u32, typ u32, module_name string) u32 {
+	if candidate == typ || !generic_inference_arg_type_usable(candidate)
+		|| t.generic_arg_is_unresolved(candidate)
+		|| !t.generic_type_text_contains_alias(candidate, module_name) {
+		return typ
+	}
+	if typ == 0 || t.generic_arg_is_unresolved(typ) { return candidate }
+	candidate_target, candidate_steps := t.type_without_aliases(candidate)
+	target, steps := t.type_without_aliases(typ)
+	if candidate_steps <= steps { return typ }
+	if candidate_target == target { return candidate }
+	// The same type can have more than one spelling, `main.Doc` and `Doc`.
+	same := types.semantic_types_equal(t.tc.parse_type(candidate_target), t.tc.parse_type(target))
+	return if same { candidate } else { typ }
+}
+
+// type_without_aliases replaces the aliases in a type, also in the type arguments, until there are
+// none, and returns the number of times too.
+fn (t &Transformer) type_without_aliases(typ u32) (u32, int) {
+	mut target := typ
+	for steps in 0 .. 16 {
+		next := t.normalize_field_type_with_owner_substitution(target, 0, false)
+		if next == target { return target, steps }
+		target = next
+	}
+	return target, 16
+}
+
+// field_type_with_aliases returns the type of the field `name` of a struct, with the aliases that
+// its declaration and the type arguments of `owner_type_id` have. Without them, it is `typ`.
+fn (t &Transformer) field_type_with_aliases(owner_type_id u32, name string, typ u32) u32 {
+	clean := t.trim_pointer_type(owner_type_id)
+	owner := t.inference_alias_structure(clean, t.cur_module) or { clean }
+	lookup := t.lookup_struct_info_for_field(owner, name) or { return typ }
+	field := lookup.info.field(name) or { return typ }
+	declared := t.struct_field_type_in_cur_module(lookup, t.embedded_receiver_field_type(owner, field))
+	return t.type_with_more_aliases(declared, typ, t.cur_module)
+}
+
+// array_call_type_with_aliases does the same for a call of a builtin method of an array, as
+// `h.values.clone()`.
+fn (mut t Transformer) array_call_type_with_aliases(call Node, typ u32) u32 {
+	callee := t.first_child_node(call)
+	if !is_selector(callee) { return typ }
+	mut returns_elem := false
+	match callee.value {
+		'keys', 'values' {
+			container := t.receiver_type_with_aliases(t.first_child(callee))
+			if !is_map_type(container) { return typ }
+			elem := if callee.value == 'keys' {
+				t.map_key_type(container)
+			} else {
+				t.map_value_type(container)
+			}
+			if t.is_alias_of_generic_with_alias(elem) { return typ }
+			return t.type_with_more_aliases(array_of(elem), typ, t.cur_module)
+		}
+		'first', 'last', 'pop', 'pop_left' {
+			returns_elem = true
+		}
+		'filter', 'clone', 'reverse', 'repeat', 'repeat_to_depth' {}
+		'sorted', 'sorted_with_compare' {}
+		'map' {
+			if call.children_count != 2 { return typ }
+			value := t.a.child_node(call, 1)
+			if value.kind != .ident || value.value_text() != 'it' { return typ }
+		}
+		else {
+			return typ
+		}
+	}
+	mut base := t.receiver_type_with_aliases(t.first_child(callee))
+	if !is_array_type(base) { return typ }
+	if returns_elem { base = raw_base(base) }
+	return t.type_with_more_aliases(base, typ, t.cur_module)
+}
+
+// receiver_elem_type_with_aliases does the same for the element of an array that is the receiver
+// of a builtin method.
+fn (mut t Transformer) receiver_elem_type_with_aliases(receiver NodeId, typ u32) u32 {
+	if t.skip_generics || isnil(t.tc) { return typ }
+	container := t.receiver_type_with_aliases(receiver)
+	elem := if is_array_type(container) {
+		raw_base(container)
+	} else if t.is_fixed_array_type(container) {
+		fixed_array_elem_type(container)
+	} else {
+		u32(0)
+	}
+	return t.type_with_more_aliases(elem, typ, t.cur_module)
+}
+
+// receiver_type_with_aliases returns the type of the receiver of a builtin method without its
+// pointer, and with the structure of an alias that names it.
+fn (mut t Transformer) receiver_type_with_aliases(id NodeId) u32 {
+	typ := t.trim_pointer_type(t.lowered_type_with_aliases(id))
+	return t.inference_alias_structure(typ, t.cur_module) or { typ }
+}
+
+// lowered_type_with_aliases returns the type of an expression that can be lowered, with its
+// aliases. A generic call that was lowered has the target of an alias on its node, but its type
+// arguments still have the alias.
+fn (mut t Transformer) lowered_type_with_aliases(id NodeId) u32 {
+	// The type from before the expression was lowered comes first.
+	if typ := t.replaced_alias_types[int(id)] { return typ }
+	node := t.checked_node(id) or { return 0 }
+	mut typ := t.generic_call_return_type_with_aliases(id, node)
+	if typ == 0 { typ = t.array_literal_type_with_aliases(id) }
+	return if typ == 0 { t.argument_type_with_aliases(id, t.cur_module) } else { typ }
+}
+
+// array_literal_type_with_aliases returns the type that the first element of an array literal gives
+// it, as `[]Id` for `[h.value]`, and 0 for a type without an alias and for other expressions.
+fn (mut t Transformer) array_literal_type_with_aliases(id NodeId) u32 {
+	mut literal := t.checked_node(t.array_literal_alias_expr_id(id)) or { return 0 }
+	if literal.kind == .postfix && literal.children_count > 0 {
+		// The elements of `[a, b]!` are the ones of `[a, b]`.
+		literal = t.node_value(t.first_child(literal))
+	}
+	if literal.kind != .array_literal || literal.children_count == 0 { return 0 }
+	elem := t.argument_type_with_aliases(t.first_child(literal), t.cur_module)
+	return if t.generic_type_text_contains_alias(elem, t.cur_module) {
+		array_of(elem)
+	} else {
+		u32(0)
+	}
+}
+
+// is_alias_of_generic_with_alias reports whether `typ`, or the element of an array `typ`, is an alias
+// of a generic struct with an alias in its type arguments, as `type Id = Box[Raw]`. In C, `Box[Raw]`
+// and `Box[int]` are two structs, so a lowered value has to keep the type that it has.
+fn (t &Transformer) is_alias_of_generic_with_alias(typ u32) bool {
+	mut elem := typ
+	for is_array_type(elem) {
+		elem = raw_base(elem)
+	}
+	structure := t.inference_alias_structure(elem, t.cur_module) or { return false }
+	return !is_map_type(structure) && source_type_syntax(structure).generic_app_valid()
+		&& t.generic_type_text_contains_alias(structure, t.cur_module)
 }
 
 fn (mut t Transformer) infer_generic_call_args_from_params(decl GenericFnDecl, call_id NodeId, node Node, call_module string) ?[]u32 {
@@ -7464,7 +7696,7 @@ fn (t &Transformer) generic_call_arg_ids_from_param(node Node, param_idx int, is
 
 fn (mut t Transformer) infer_generic_variadic_call_arg(param_type_id u32, elem_param_type_id u32, arg_id NodeId, mut inferred map[string]u32) {
 	inference_param_type, value_id := t.generic_variadic_arg_for_inference(param_type_id, elem_param_type_id, arg_id)
-	inferred_arg_type := t.generic_call_arg_type_for_inference(value_id)
+	inferred_arg_type := t.argument_type_with_aliases(value_id, t.cur_module)
 	arg_type := generic_arg_type_for_param(inference_param_type, inferred_arg_type)
 	if arg_type != 0 {
 		t.infer_generic_type_args(inference_param_type, arg_type, mut inferred)
@@ -10927,31 +11159,17 @@ fn (mut t Transformer) generic_call_arg_type_for_inference(id NodeId) u32 {
 		}
 	}
 	if is_selector(node) {
-		base_type := t.generic_call_arg_type_for_inference(t.first_child(node))
+		base_type := t.argument_type_with_aliases(t.first_child(node), t.node_module_or(int(id),
+			t.cur_module))
 
 		if base_type != 0 {
 			lookup_type := t.trim_pointer_type(t.normalize_type_alias(base_type))
-			// Resolve a generic field before normalization erases the owner's
-			// alias argument, e.g. the value of Box[Id].
-			if t.cloning_generic_fn_depth > 0 && has_shape(base_type, .bracketed)
-				&& t.generic_type_text_contains_alias(base_type, t.cur_module) {
-				owner := t.trim_pointer_type(base_type)
-				syntax := source_type_syntax(owner)
-				if syntax.generic_app_valid() {
-					if raw := t.lookup_struct_field_raw_type(owner, node.value_text()) {
-						params := t.generic_struct_param_names_for_base_id(syntax.generic_app_base())
-						field := substitute_generic_type_text_with_params(raw, syntax.generic_app_args(), params)
-						if field != raw && t.generic_arg_is_alias_name_id(field, t.cur_module) {
-							return field
-						}
-					}
-				}
-			}
 
 			if field_type := t.lookup_struct_field_type(lookup_type, node.value_text()) {
 				if generic_inference_arg_type_usable(field_type)
 					&& !t.generic_arg_is_unresolved(field_type) {
-					return t.generic_inference_argument_type(field_type, t.node_module_or(int(id),
+					typ := t.field_type_with_aliases(base_type, node.value, field_type)
+					return t.generic_inference_argument_type(typ, t.node_module_or(int(id),
 						t.cur_module))
 				}
 			}
@@ -10961,12 +11179,9 @@ fn (mut t Transformer) generic_call_arg_type_for_inference(id NodeId) u32 {
 		map_type := t.new_map_call_type(node)
 
 		if map_type != 0 { return map_type }
-		if array_type := t.array_call_type_name(id, node) {
-			if t.cloning_generic_fn_depth > 0 {
-				return t.generic_array_accessor_type(*t.first_child_node(node), array_type)
-			}
-			return array_type
-		}
+		builtin_type := t.array_call_type_name(id, node) or { u32(0) }
+		array_type := t.array_call_type_with_aliases(node, builtin_type)
+		if array_type != 0 { return array_type }
 		// A checked call can carry its base type after lowering. Preserve the
 		// declaration's alias identity when inferring a generic argument.
 		if !isnil(t.tc) {
@@ -10992,7 +11207,13 @@ fn (mut t Transformer) generic_call_arg_type_for_inference(id NodeId) u32 {
 				return concrete_node_type
 			}
 		}
-		concrete_ret_id := t.concrete_generic_call_return_type(id, node)
+		// The result of `h.get()` keeps the alias that `h`, a `Holder[Id]`, has for its `T`.
+		call_module := t.node_module_or(int(id), t.cur_module)
+		mut concrete_ret_id := t.generic_call_return_type_with_aliases(id, node)
+		if t.generic_type_text_contains_alias(concrete_ret_id, call_module) {
+			return t.generic_inference_argument_type(concrete_ret_id, call_module)
+		}
+		concrete_ret_id = t.normalize_type_alias(concrete_ret_id)
 
 		if concrete_ret_id != 0 && !t.generic_arg_is_unresolved(concrete_ret_id) {
 			return concrete_ret_id
@@ -11220,13 +11441,18 @@ fn (t &Transformer) generic_inference_alias_target(typ_id u32, module_name strin
 }
 
 fn (t &Transformer) direct_generic_inference_alias_target(typ_id u32, module_name string) ?u32 {
+	target_id := t.declared_generic_inference_alias_target(typ_id, module_name)?
+	return t.normalize_type_in_module(target_id, module_name)
+}
+
+// declared_generic_inference_alias_target returns the target of an alias as it is declared, with
+// the aliases inside of it: `Holder[Id]` for `type IdHolder = Holder[Id]`.
+fn (t &Transformer) declared_generic_inference_alias_target(typ_id u32, module_name string) ?u32 {
 	if isnil(t.tc) { return none }
-	if target_type := t.tc.type_aliases.type_id(typ_id) {
-		return t.normalize_type_in_module(target_type, module_name)
-	}
+	if target_type := t.tc.type_aliases.type_id(typ_id) { return target_type }
 	if module_name != '' && !is_dotted_type(typ_id) {
 		if target_type := t.tc.type_aliases.type_id(type_in_module(module_name, typ_id)) {
-			return t.normalize_type_in_module(target_type, module_name)
+			return target_type
 		}
 	}
 	if !is_dotted_type(typ_id) {
@@ -11238,9 +11464,50 @@ fn (t &Transformer) direct_generic_inference_alias_target(typ_id u32, module_nam
 			if unique_target != 0 && unique_target != target_id { return none }
 			unique_target = target_id
 		}
-		if unique_target != 0 { return t.normalize_type_in_module(unique_target, module_name) }
+		if unique_target != 0 { return unique_target }
 	}
 	return none
+}
+
+// inference_alias_structure returns what an alias, or an alias of an alias, names, with the
+// aliases inside of it: `[]Id` for `type Ids = []Id`. It is none for any other type.
+fn (t &Transformer) inference_alias_structure(typ_id u32, module_name string) ?u32 {
+	typ := t.trimmed_type_id(typ_id)
+	mut target := typ
+	for _ in 0 .. 16 {
+		if !t.generic_arg_is_alias_name_id(target, module_name) { break }
+		main_locked := flat.source_type_query(target).has(.main_prefix)
+		name := if main_locked { source_type_syntax(target).main_base() } else { target }
+		mut declared := t.declared_generic_inference_alias_target(name, module_name) or { break }
+		if main_locked {
+			// The types inside of an alias of `main` are the ones of `main` too.
+			declared = t.lock_colliding_main_generic_type_text(declared, module_name)
+		}
+		target = t.trimmed_type_id(declared)
+	}
+	if target == typ { return none }
+	return target
+}
+
+// alias_structure_for_param returns the structure of an alias if the composite parameter `param`
+// needs it. An element of a `[]Ids` has to be matched with the `[]U` of a `[][]U`.
+fn (t &Transformer) alias_structure_for_param(param u32, arg u32) ?u32 {
+	param_shape := source_type_shape(param)
+	if param_shape.has(.mutable_type) { return none }
+	if is_pointer_type(arg) {
+		// `&U` and `?U` are matched with `&Id` as it is. A receiver by value takes a pointer too.
+		if param_shape.has(.wrapped) { return none }
+		return t.inference_alias_structure(raw_base(arg), t.cur_module)
+	}
+	target := t.inference_alias_structure(arg, t.cur_module)?
+	target_shape := source_type_shape(target)
+	// `&U`, `?U` and `!U` take a plain value too: then `U` is the alias.
+	if (param_shape.has(.pointer) && !target_shape.has(.pointer))
+		|| (param_shape.has(.option_type) && !target_shape.has(.option_type))
+		|| (param_shape.has(.result_type) && !target_shape.has(.result_type)) {
+		return none
+	}
+	return target
 }
 
 fn (t &Transformer) local_decl_type_before(name string, before NodeId) ?u32 {
@@ -11581,6 +11848,10 @@ fn (t &Transformer) infer_generic_type_args(param_type_id u32, arg_type_id u32, 
 		same_placeholder := !t.is_known_concrete_type_name(source_type_name(arg))
 			&& flat.source_type_query(arg).has(.generic_fn_name) && arg == param
 		if key !in inferred && !same_placeholder { inferred[key] = arg }
+		return
+	}
+	if target := t.alias_structure_for_param(param, arg) {
+		t.infer_generic_type_args(param, target, mut inferred)
 		return
 	}
 	if p_shape.has(.pointer) {
@@ -12859,7 +13130,7 @@ fn (mut t Transformer) clone_generic_node_from(source_id NodeId, node Node, args
 	if node.kind == .struct_init && specialized_struct_type != 0 {
 		t.tc.check_specialized_struct_init(clone_id, cloned_node, specialized_struct_type, 0)
 	}
-	if node.kind in [.block, .index] {
+	if node.kind == .block || (node.kind == .index && node.value != 'range') {
 		nominal_type := t.generic_clone_decl_alias_type(clone_id)
 		if t.generic_type_text_contains_alias(nominal_type, t.cur_module) {
 			t.annotate(clone_id, nominal_type)
@@ -12959,15 +13230,6 @@ fn (mut t Transformer) validate_concrete_struct_map_keys(struct_type_id u32) {
 	}
 }
 
-// Array accessors can carry the normalized element type. Recover the
-// alias from the receiver for both direct arguments and local initializers.
-fn (t &Transformer) generic_array_accessor_type(callee Node, array_type u32) u32 {
-	if callee.value in ['first', 'last', 'pop', 'pop_left'] {
-		return t.array_receiver_raw_elem_type(callee, array_type)
-	}
-	return array_type
-}
-
 // Keep a call's nominal alias when the template annotation names its storage
 // type. Concrete instance checking runs before normal declaration lowering can
 // restore that alias, including after an Option/Result call is unwrapped.
@@ -12975,16 +13237,17 @@ fn (t &Transformer) generic_array_accessor_type(callee Node, array_type u32) u32
 // Keep an expression's nominal aliases when the template annotation names its
 // storage type. Concrete instance checking precedes normal declaration lowering,
 // so unsafe block tails, indexed elements and dereferenced containers need them too.
-fn (t &Transformer) generic_clone_decl_alias_type(id NodeId) u32 {
+fn (mut t Transformer) generic_clone_decl_alias_type(id NodeId) u32 {
 	node := t.checked_node(id) or { return 0 }
 	if node.kind == .call {
-		if node.children_count > 0 && is_selector(t.first_child_node(node)) {
-			if array_type := t.array_call_type_name(id, node) {
-				raw := t.generic_array_accessor_type(*t.first_child_node(node), array_type)
-				if raw != array_type { return raw }
-			}
+		return t.cloned_call_alias_type(id, node)
+	}
+	if node.kind == .index && node.value == 'range' && node.children_count > 0 {
+		// `h.values[1..]` has the elements of `h.values`.
+		container := t.generic_clone_decl_alias_type(t.first_child(node))
+		if is_array_type(container) && !t.is_alias_of_generic_with_alias(container) {
+			return container
 		}
-		return t.raw_call_decl_return_type(id, node) or { u32(0) }
 	}
 	if node.kind in [.paren, .expr_stmt] && node.children_count == 1 {
 		return t.generic_clone_decl_alias_type(t.first_child(node))
@@ -13021,6 +13284,24 @@ fn (t &Transformer) generic_clone_decl_alias_type(id NodeId) u32 {
 		if t.generic_type_text_contains_alias(raw_id, t.cur_module) { return raw_id }
 	}
 	return 0
+}
+
+// cloned_call_alias_type returns the type with an alias that a call in a generic clone has: the one
+// of its declaration, of a method such as `h.all()` of a `Holder[Id]`, or of a builtin method of an
+// array, as `h.all().clone()`.
+fn (mut t Transformer) cloned_call_alias_type(id NodeId, call Node) u32 {
+	declared := t.raw_call_decl_return_type(id, call) or { u32(0) }
+	callee := t.first_child_node(call)
+	mut typ := declared
+	if typ == 0 && (is_selector(callee) || t.generic_callee_is_specialization(callee.value_text())) {
+		typ = t.generic_call_return_type_with_aliases(id, call)
+	}
+	typ = t.array_call_type_with_aliases(call, typ)
+	if !t.generic_type_text_contains_alias(typ, t.cur_module)
+		|| t.is_alias_of_generic_with_alias(typ) {
+		return declared
+	}
+	return typ
 }
 
 fn comptime_pointer_type_binding(cond string) ?(string, string) {
@@ -13733,7 +14014,7 @@ fn (mut t Transformer) retarget_cloned_generic_call(node Node, mut children []No
 			}
 			inference_param_type := generic_inference_param_type(child)
 			arg_node := t.node_value(arg_id)
-			mut raw_arg_type := t.generic_call_arg_type_for_inference(arg_id)
+			mut raw_arg_type := t.argument_type_with_aliases(arg_id, t.cur_module)
 
 			value_arg_id := if arg_node.kind == .prefix && arg_node.op == .amp
 				&& arg_node.children_count > 0 {
@@ -13878,12 +14159,16 @@ fn (mut t Transformer) retarget_cloned_generic_call(node Node, mut children []No
 	return t.specialized_fn_return_type_text(decl, concrete_call_args_source_ids)
 }
 
+// generic_composite_inference_alias_type replaces an alias by its target, so that a composite
+// parameter (`[]T`, `Holder[T]`) can be matched with it. The aliases inside of the target are type
+// arguments and stay: a `type IdHolder = Holder[Id]` is a `Holder[Id]`, not a `Holder[int]`.
 fn (t &Transformer) generic_composite_inference_alias_type(typ_id u32, module_name string) u32 {
-	if !t.generic_arg_is_alias_name_id(typ_id, module_name)
-		&& t.generic_type_text_contains_alias(typ_id, module_name) {
-		return t.generic_arg_for_call_and_decl_module(typ_id, module_name, module_name)
+	composite_id := t.inference_alias_structure(typ_id, module_name) or { typ_id }
+	if !t.generic_arg_is_alias_name_id(composite_id, module_name)
+		&& t.generic_type_text_contains_alias(composite_id, module_name) {
+		return t.generic_arg_for_call_and_decl_module(composite_id, module_name, module_name)
 	}
-	return t.generic_inference_alias_target(typ_id, module_name)
+	return t.generic_inference_alias_target(composite_id, module_name)
 }
 
 fn (mut t Transformer) retarget_cloned_generic_fn_value(node Node, children []NodeId, final_typ_id u32) ?NodeId {
@@ -14547,6 +14832,65 @@ fn (t &Transformer) generic_decl_is_receiver_method(node Node) bool {
 	method_name := generic_fn_decl_base_value(node.value_text())
 	return t.receiver_param_matches_method_name(t.normalize_type_alias(first_type), method_name)
 		|| t.receiver_param_matches_method_name(first_type, method_name)
+}
+
+// record_inferred_call_type_args stores the inferred arguments of a call on its node, as if the
+// source had spelled them. `args` has the order of a specialization: the method's own parameters
+// come before those of its receiver. A full list on a node is not always read in that order, but a
+// list of the method's own ones is, so keep only them: the receiver value supplies the others.
+fn (mut t Transformer) record_inferred_call_type_args(idx int, decl GenericFnDecl, args []u32) {
+	if !t.generic_decl_is_receiver_method(decl.node) {
+		t.set_node_call_type_args(idx, args)
+		return
+	}
+	param_names := t.generic_fn_param_names(decl.node, decl.module)
+	receiver_params := t.generic_receiver_param_names(decl)
+	mut own_args := []u32{cap: args.len}
+	if param_names.len == args.len {
+		for i, name in param_names {
+			if name !in receiver_params {
+				own_args << args[i]
+			}
+		}
+	}
+	if own_args.len == 0 {
+		t.set_node_call_type_args(idx, args)
+		return
+	}
+	// The list exists to keep an alias that a later pass can not infer again. When only the
+	// receiver has one, there is nothing to keep, and that pass may know the types better.
+	if t.generic_args_contain_alias(own_args, decl.module) {
+		t.set_node_call_type_args(idx, own_args)
+	}
+}
+
+// call_with_recorded_type_args returns the call `call` with the list that an earlier inference
+// recorded on its node `id`: `call` can be a copy from before. The arguments may be lowered since
+// then, and their types do not have the aliases anymore.
+fn (t &Transformer) call_with_recorded_type_args(id NodeId, call Node) Node {
+	if call.call_type_args().len > 0 || !t.valid_node_id(id) { return call }
+	stored := t.a.node(id)
+	if stored.kind != .call || stored.children_start != call.children_start
+		|| stored.children_count != call.children_count || stored.call_type_args().len == 0 {
+		return call
+	}
+	mut recorded := call
+	recorded.set_call_type_args(stored.call_type_args())
+	return recorded
+}
+
+// inferred_call_type_args returns the inferred type arguments that a call has, or that the
+// inference records now, before the operands of the call are replaced by temporaries, which do not
+// have the aliases. It is empty for a call that spells them, or that is specialized already.
+fn (mut t Transformer) inferred_call_type_args(id NodeId, call Node) []u32 {
+	if t.skip_generics || t.call_has_source_generic_args(call) { return []u32{} }
+	callee := t.first_child_node(call)
+	if callee.kind == .ident && t.generic_callee_is_specialization(callee.value_text()) {
+		return []u32{}
+	}
+	if call.call_type_args().len > 0 { return call.call_type_args().clone() }
+	t.concrete_generic_call_return_type(id, call)
+	return t.a.nodes[int(id)].call_type_args().clone()
 }
 
 fn (mut t Transformer) generic_decl_has_method_level_params(decl GenericFnDecl) bool {

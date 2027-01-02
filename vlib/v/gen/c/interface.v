@@ -2614,10 +2614,8 @@ fn (mut g FlatGen) interface_implicit_str_expr(typ types.Type, expr string, quot
 	if types.is_custom_integer(clean) {
 		return '${raw_integer_name(clean)}__str(${expr})'
 	}
-	if typ is types.Alias {
-		if custom := g.interface_custom_str_expr(typ.source_type_id(), typ, expr) {
-			return custom
-		}
+	if custom := g.interface_alias_str_expr(typ, expr) {
+		return custom
 	}
 	match clean {
 		types.String {
@@ -2683,7 +2681,7 @@ fn (mut g FlatGen) interface_implicit_str_expr(typ types.Type, expr string, quot
 		types.Map {
 			key_kind := map_str_kind(g.tc, clean.key_type)
 			value_kind := map_str_kind(g.tc, clean.value_type)
-			if key_kind != 0 && value_kind != 0 {
+			if key_kind != 0 && value_kind != 0 && !g.interface_map_uses_alias_str(clean) {
 				fixed_len := map_str_fixed_len(clean.value_type)
 				return 'v_map_str(${expr}, ${key_kind}, ${value_kind}, ${fixed_len})'
 			}
@@ -2720,6 +2718,29 @@ fn (mut g FlatGen) interface_implicit_str_expr(typ types.Type, expr string, quot
 			return none
 		}
 	}
+}
+
+// interface_alias_str_expr calls the `str` method of an alias, or of the alias that it names.
+fn (mut g FlatGen) interface_alias_str_expr(typ types.Type, expr string) ?string {
+	mut current := typ
+	for _ in 0 .. 100 {
+		if current is types.Alias {
+			if custom := g.interface_custom_str_expr(current.source_type_id(), current, expr) {
+				return custom
+			}
+			current = current.base_type
+			continue
+		}
+		break
+	}
+	return none
+}
+
+// interface_map_uses_alias_str reports whether the text of a map uses the `str` method of an
+// alias, which the runtime helper for maps of numbers and strings does not know.
+fn (mut g FlatGen) interface_map_uses_alias_str(typ types.Map) bool {
+	return g.interface_alias_str_expr(typ.key_type, '') != none
+		|| g.interface_alias_str_expr(typ.value_type, '') != none
 }
 
 fn (g &FlatGen) interface_unaliased_type(typ types.Type) types.Type {
