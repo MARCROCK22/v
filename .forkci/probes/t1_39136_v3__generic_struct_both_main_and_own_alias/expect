@@ -1,0 +1,4 @@
+ids.Holder[Id]{
+    val: main(hi)
+    id: ids(7)
+}
