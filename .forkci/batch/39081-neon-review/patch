@@ -1,0 +1,102 @@
+diff --git a/vlib/v/tests/autofree_printed_generic_call_with_alias_test.v b/vlib/v/tests/autofree_printed_generic_call_with_alias_test.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..25100fc03d19977a9e2f81970eb2ec55e79fdd3a
+--- /dev/null
++++ b/vlib/v/tests/autofree_printed_generic_call_with_alias_test.v
+@@ -0,0 +1,53 @@
++// vtest vflags: -autofree
++// `println(same(Id(2)))` must use the `str` method of the alias `Id`, as without -autofree.
++import os
++
++type Id = int
++
++fn (i Id) str() string {
++	return 'Id(${int(i)})'
++}
++
++type Tag = string
++
++fn (t Tag) str() string {
++	return '#' + string(t)
++}
++
++type Ids = []int
++
++fn (i Ids) str() string {
++	return 'Ids ${i.len}'
++}
++
++type Plain = int
++
++struct Holder[T] {
++	value T
++}
++
++fn (h Holder[T]) get() T {
++	return h.value
++}
++
++fn same[T](x T) T {
++	return x
++}
++
++fn test_printed_generic_call() {
++	mut capture := os.stdio_capture() or { panic(err) }
++	println(same(Id(2)))
++	println(Holder[Id]{3}.get())
++	println(Holder[Id]{
++		value: 4
++	}.get())
++	println(same(same(Id(5))))
++	println(same(Tag('t')))
++	println(same(Ids([1, 2])))
++	println(same(Plain(6)))
++	println(same(7))
++	eprintln(same(Id(8)))
++	out, err := capture.finish()
++	assert out.join('') == 'Id(2)\nId(3)\nId(4)\nId(5)\n#t\nIds 2\n6\n7\n'
++	assert err.join('') == 'Id(8)\n'
++}
+diff --git a/vlib/v/transform/monomorphize.v b/vlib/v/transform/monomorphize.v
+index f745a6e6d8882cf746b99bd4c5fb5e1524fedc34..ea8b7f1c1459604d394246cb435fb1cb2e733d42 100644
+--- a/vlib/v/transform/monomorphize.v
++++ b/vlib/v/transform/monomorphize.v
+@@ -6695,7 +6695,7 @@ fn (mut t Transformer) concrete_generic_call_return_type(id NodeId, node Node) u
+ 		args:     flat.TypeTextList{ ids: args.clone() }
+ 	}
+ 	if !t.call_has_source_generic_args(node) && t.generic_args_contain_alias(args, t.cur_module) {
+-		t.set_node_call_type_args(int(id), args)
++		t.keep_inferred_call_type_args(int(id), args)
+ 	}
+ 	ret_type := t.specialized_fn_return_type_text(decl, args)
+ 
+@@ -6765,6 +6765,20 @@ fn (mut t Transformer) raw_generic_call_return_type(id NodeId, node Node) u32 {
+ 	return ret_type
+ }
+ 
++// keep_inferred_call_type_args stores the type arguments that the inference found for the call `idx`.
++// With -autofree the arguments of a call are inspected before they are lowered. The checker's type of
++// `same(Id(1))` is needed after that, because the lowered call has the type `int`, not `Id`.
++fn (mut t Transformer) keep_inferred_call_type_args(idx int, args []u32) {
++	if isnil(t.tc) || !t.tc.autofree_mode || !t.base_write_allowed(idx) {
++		t.set_node_call_type_args(idx, args)
++		return
++	}
++	// The call is the same as before, so its checked type stays valid.
++	t.invalidate_node_type_memo(idx)
++	t.a.nodes[idx].set_call_type_args(args)
++	t.mark_scoped_owned_base_node(idx)
++}
++
+ fn (mut t Transformer) concrete_generic_call_param_types(id NodeId, node Node) ?[]types.Type {
+ 	if t.skip_generics || !is_call(node) || isnil(t.tc) {
+ 		return none
+@@ -6797,7 +6811,7 @@ fn (mut t Transformer) concrete_generic_call_param_types(id NodeId, node Node) ?
+ 		args:     flat.TypeTextList{ ids: args.clone() }
+ 	}
+ 	if !t.call_has_source_generic_args(node) && t.generic_args_contain_alias(args, t.cur_module) {
+-		t.set_node_call_type_args(int(id), args)
++		t.keep_inferred_call_type_args(int(id), args)
+ 	}
+ 	params := t.generic_fn_param_names(decl.node, decl.module)
+ 	mut result := []types.Type{}
